@@ -13,11 +13,12 @@
     "v7": "A withdrawal paid on 2 of 3 signer keys through a gate anyone can submit to (Sepolia vault v7 + our public chain, 2026-11-18)",
     "v7-equivocation": "A double-signing signer ejected on Sepolia: a second v7 update staged, contested with a real evidence proof, the key ejected and the update cancelled (our own keys, a test-flag signature; 2026-11-18)",
     "lc-handoff": "The handoff-capable light client following Sepolia (from 2026-11-18, LEZ block 23258); its first committee handoff on our public chain, period 1416 to 1417, 2026-11-18",
+    "lc-041": "RFP-021 light client on the public Logos testnet (LEZ v0.4.1, from 2026-12-24, LEZ block 28651)",
     "deposit-page": "Deposit page for ordinary Ethereum wallets; takes an LNS name as the destination (live)"
   },
   "endpoints": {
     "sepolia": ["https://sepolia.gateway.tenderly.co", "https://11155111.rpc.thirdweb.com"],
-    "lez": "https://lez.nameswallet.app/"
+    "lez": "https://lez.nameswallet.app/", "lez041": "https://testnet.lez.logos.co"
   },
   "sepolia_chain_id": 11155111,
   "checks": [
@@ -137,6 +138,15 @@
     {"type": "lez_tx", "row": "lc-handoff", "label": "period update 1417, PeriodFinish", "tx": "f82ea1f8d4d246a06be2e146db912c6fb843f6104d9f62227e3607a03b8a110c", "block": 27984, "source": "docs/EVIDENCE.md (the follower's log, 2026-11-18) 20:17:10Z"},
     {"type": "lez_tx", "row": "lc-handoff", "label": "finality update signed by the period-1417 committee (slot 11608064 -> 11608192)", "tx": "58f58daa9ecf4cd55fea9b0010d8e99220e6f7e2740e2ab773d9f2857505492b", "block": 27985, "source": "docs/EVIDENCE.md (the follower's log, 2026-11-18) 20:17:23Z"},
     {"type": "lc_store", "row": "lc-handoff", "label": "handoff-capable instance's store", "program": "9Wb7sBxsHBV1RPhHj4qPhQaRaiNn72L7EFjAsQdmuhNR", "instance": "0xe4b7d26a10ec6c712759dc0ce887c57425901229bee42f7f6465683cc0363600", "chain_id": 11155111, "min_slot": 11608192, "not_current": "0x8fe228b96b168f5df8e5922be37e82b5f6d634979c965da29d0edb1e02f58891", "in_period": {"period": 1417, "current": "0x1f920a6725e14e46957a0db0c53e25e03d0d78ec3548e286e3ae6d38c2f4a0cc", "next": "0x80e21ba65f43f094893e4ec52075bdbfa0acc8ea6f24682dfbc57f59aeb1a9f8"}, "source": "docs/EVIDENCE.md (the follower's log, 2026-11-18T20:17:23Z: slot 11608064 -> 11608192, next committee 0x80e21ba6…a9f8; before the handoff its next committee was 0x1f920a67…a0cc); not_current = the store's current committee in docs/evidence-answers saved 2026-11-18T16:22:15Z, period 1416; store address derived from the program and instance"},
+    {"type": "lez_tx", "chain": "lez041", "row": "lc-041", "label": "first deploy transaction of eth_attest", "tx": "b2e637dd9ba89b4146ff1ffab5c1fa0cf069209071bd06e892640746e78ea45e", "block": 28613, "source": "docs/lc-testnet-20261224.md"},
+    {"type": "lez_tx", "chain": "lez041", "row": "lc-041", "label": "last deploy transaction of eth_attest", "tx": "dbfb141f61942c4c8a02df08b637ddec47efb2d92fcca84642ed78cbc85cde2c", "block": 28631, "source": "docs/lc-testnet-20261224.md"},
+    {"type": "lez_tx", "chain": "lez041", "row": "lc-041", "label": "Init at Sepolia's finalized checkpoint", "tx": "f26c34bc6b30afb78a107afc4833883a37d1edf5699a4145815f684fe92291e1", "block": 28651, "source": "docs/lc-testnet-20261224.md"},
+    {"type": "lez_tx", "chain": "lez041", "row": "lc-041", "label": "period 1448 update, Begin (public)", "tx": "a179ab69738e98b29d1591a63926155a763caff67858a8b7927af2c0bb55220c", "block": 28653, "source": "docs/lc-testnet-20261224.md"},
+    {"type": "lez_tx", "chain": "lez041", "row": "lc-041", "label": "period 1448 update, Finish (public)", "tx": "04b225dff8ba7841a1977e4669d3e747d5c36dff27ef421fb737f7d9f8e5017a", "block": 28654, "source": "docs/lc-testnet-20261224.md"},
+    {"type": "lez_tx", "chain": "lez041", "row": "lc-041", "label": "finality update (public)", "tx": "84b3d93b364233b63249c1d6fc5ab7f84a36a67fb3d352287fb8f562584b03e9", "block": 28657, "source": "docs/lc-testnet-20261224.md"},
+    {"type": "lez_tx", "chain": "lez041", "row": "lc-041", "label": "consumer statement under the finality update's anchor", "tx": "849fb5db4a68b5029a1684aca66a25867c51f02978e2874fd89751d7a5ac94ef", "block": 28683, "bytes": 6097, "source": "docs/lc-testnet-20261224.md"},
+    {"type": "lc_store", "chain": "lez041", "row": "lc-041", "label": "the instance's store", "program": "HmzVnCcry6iRVsZKV6EJJJ8GKTmErmSg9d4WgPgvKFS4", "instance": "0xf55aff0b2e22008dced7f4b1953fe6fd124f39a63d25005556292f929fc32b25", "store": "D5K6KC8BtHtg1CdHLqVN6EE6pgRc4tDZAEtwroDz5rJe", "chain_id": 11155111, "min_slot": 11864864, "source": "docs/lc-testnet-20261224.md"},
+    {"type": "lez_actor_state", "chain": "lez041", "row": "lc-041", "label": "the statement id the reference consumer holds for its sender", "account": "EaTvw3zK3ytDdSDckEdNM4ZHd4PW1eMyrfh3nx87HCXY", "program": "9n1Sa559gdR7AhjTGXc1SqNtsSBp28UyiRfZ33Tj9b7x", "state": "0101cacf21ba4a9da9b9c8a106101d58947d84584442b50cbe7e3faf3622ad3a", "source": "docs/lc-testnet-20261224.md"},
     {"type": "page", "row": "deposit-page", "label": "the deposit page", "url": "https://nameswallet.app/bridge/", "status": 200, "title": "Bridge Sepolia ETH to Logos · Names Wallet (Sepolia testnet)", "manifest": "web/deposit/MANIFEST.sha256", "source": "docs/EVIDENCE.md; web/deposit/index.html"}
   ]
 }

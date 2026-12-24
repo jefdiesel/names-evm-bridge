@@ -24,6 +24,9 @@
 #   POST; under 4 requests a second): each named transaction's block (and size where recorded), a
 #   claim nullifier's spent marker, and the two RFP-021 light-client stores (instance, chain, head slot
 #   and period; for the handoff-capable one, its committees after the handoff).
+# - The public Logos testnet (LEZ v0.4.1), LEZ041_RPC or by default https://testnet.lez.logos.co: the
+#   RFP-021 light client deployed there (its deploy, Init, updates and a consumer statement; its store's
+#   instance, chain and head slot). Checks name it with "chain": "lez041".
 # - The deposit page (HTTP 200 and its title).
 #
 # Output: one PASS/FAIL line per check, tagged with the EVIDENCE.md row it backs; INFO lines print

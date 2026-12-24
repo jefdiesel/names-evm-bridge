@@ -111,8 +111,9 @@ class NoAnswer(Exception):
 class Online:
     """Asks public endpoints through curl, rate-limited; remembers every normalised answer."""
 
-    def __init__(self, sepolia, lez):
+    def __init__(self, sepolia, lez, lez041=None):
         self.sepolia, self.lez = sepolia, lez
+        self.lez_urls = {"lez": lez, "lez041": lez041}
         self.last = {}
         self.misses = {}
         self.saved = {}
@@ -170,9 +171,12 @@ class Online:
                 self.saved[key] = {"answer": ans, "by": url}
                 return ans
             raise NoAnswer("; ".join(tried))
-        if kind == "lez":
-            ans = normalise(kind, method, self._rpc(self.lez, method, params, 0.25))
-            self.saved[key] = {"answer": ans, "by": self.lez}
+        if kind in LEZ_KINDS:
+            url = self.lez_urls.get(kind)
+            if not url:
+                raise NoAnswer("no endpoint for " + kind)
+            ans = normalise(kind, method, self._rpc(url, method, params, 0.25))
+            self.saved[key] = {"answer": ans, "by": url}
             return ans
         if kind == "http":
             code, text = self._curl(params[0], None, 0.5)
@@ -198,6 +202,11 @@ class Offline:
 
 def host_of(url):
     return url.split("//", 1)[-1].split("/", 1)[0]
+
+
+# The LEZ chains a check can name with "chain": "lez" (the default) is the team's own public chain (LEZ
+# v0.4.0-rc3), "lez041" the public Logos testnet (LEZ v0.4.1). Each has its own endpoint and saved answers.
+LEZ_KINDS = ("lez", "lez041")
 
 
 def request_key(kind, method, params):
@@ -243,7 +252,7 @@ def normalise(kind, method, resp):
             return {"block": int(r["number"], 16), "hash": lower(r["hash"]), "timestamp": int(r["timestamp"], 16)}
         if method == "eth_getTransactionByHash":
             return {"from": lower(r["from"]), "to": lower(r.get("to")), "input": lower(r["input"])}
-    if kind == "lez":
+    if kind in LEZ_KINDS:
         if method == "getTransaction":
             if not r:
                 return {"missing": True}
@@ -375,7 +384,7 @@ class Run:
                    "%s: hash %s (recorded %s…%s)" % (c["label"], h, c["prefix"], c["suffix"]))
 
     def c_lez_tx(self, c):
-        r = self.t.ask("lez", "getTransaction", [c["tx"]])
+        r = self.t.ask(c.get("chain", "lez"), "getTransaction", [c["tx"]])
         if r.get("missing"):
             self.check(False, c["row"], "%s: tx %s" % (c["label"], c["tx"][:8]), "not found")
             return
@@ -393,7 +402,7 @@ class Run:
         if "store" in c:
             self.check(addr == c["store"], row, "%s: the store address derived from program and instance is the recorded %s" % (c["label"], c["store"]),
                        "derived %s" % addr)
-        acct = self.t.ask("lez", "getAccount", [addr])
+        acct = self.t.ask(c.get("chain", "lez"), "getAccount", [addr])
         raw = acct["actor_states"].get(prog)
         if raw is None:
             self.check(False, row, "%s: account %s" % (c["label"], addr), "holds no state of program " + prog)
@@ -434,6 +443,14 @@ class Run:
         raw = self.t.ask("lez", "getAccount", [addr])["actor_states"].get(prog)
         self.check(raw == "01", c["row"], "%s: nullifier %s, PDA %s holds %s" % (c["label"], short(c["nullifier"]), addr,
                    "the bridge's spent marker" if raw == "01" else "state %s" % raw), "expected the spent marker 01")
+
+    def c_lez_actor_state(self, c):
+        """An account's state under one program equals a recorded value: for the reference consumer, the statement
+        id it holds for its sender (lez-bridge/attest/probe)."""
+        prog, want = c["program"], c["state"].lower()
+        raw = self.t.ask(c.get("chain", "lez"), "getAccount", [c["account"]])["actor_states"].get(prog)
+        self.check(raw == want, c["row"], "%s: account %s holds %s under program %s" % (c["label"], c["account"], short("0x" + raw) if raw else "nothing", prog),
+                   "expected %s" % short("0x" + want))
 
     def c_page(self, c):
         p = self.t.ask("http", "GET", [c["url"]])
@@ -535,8 +552,10 @@ def main():
     else:
         sep = [u.strip() for u in os.environ.get("SEPOLIA_RPC", "").split(",") if u.strip()] or data["endpoints"]["sepolia"]
         lez = os.environ.get("LEZ_RPC", "").strip() or data["endpoints"]["lez"]
-        t = Online(sep, lez)
-        print("online: Sepolia %s; LEZ %s" % (" then ".join(host_of(u) for u in sep), host_of(lez)))
+        lez041 = os.environ.get("LEZ041_RPC", "").strip() or data["endpoints"].get("lez041")
+        t = Online(sep, lez, lez041)
+        print("online: Sepolia %s; LEZ %s; public Logos testnet %s" % (" then ".join(host_of(u) for u in sep), host_of(lez),
+              host_of(lez041) if lez041 else "none"))
     run = Run(t, a.root, data)
     row = None
     for c in data["checks"]:

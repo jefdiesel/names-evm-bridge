@@ -250,6 +250,80 @@
    },
    "by": "https://lez.nameswallet.app/"
   },
+  "lez041 getAccount [\"D5K6KC8BtHtg1CdHLqVN6EE6pgRc4tDZAEtwroDz5rJe\"]": {
+   "answer": {
+    "actor_states": {
+     "HmzVnCcry6iRVsZKV6EJJJ8GKTmErmSg9d4WgPgvKFS4": "f55aff0b2e22008dced7f4b1953fe6fd124f39a63d25005556292f929fc32b25a736aa0000000000200bb5000000000019000000000000005c4d30d1120041ab4e1ce5409ab9bc433f8dc7c3477bd49df159ef801cb411741b89cf54a63b7689d6b0581440d5eea7ad90f98faa8d6c9adf78b6684dd989aa6c9b0db711b106f9c4e708e8a085083c933fe13a2be75e01ec65cb164a389994aae3152cc13e39ffec79539887e725b19ff6c214f2b9642d4ff7f8296fba0a493d994ccbbd421e7027b09537bd7e9f40a8cbf3d28876b9bff613445da223145400006d9e42abc76fd31378c7a1ca047b42fe7682de9097db746f6689202e652d282301470c9f41d55b91605e5600f4eb353f0fa17b60b5cb1d968d5d4e9fb70b0535cf0200000000000000"
+    }
+   },
+   "by": "https://testnet.lez.logos.co"
+  },
+  "lez041 getAccount [\"EaTvw3zK3ytDdSDckEdNM4ZHd4PW1eMyrfh3nx87HCXY\"]": {
+   "answer": {
+    "actor_states": {
+     "11111111111111111111111111111111": "342cc81d010000000000000000000000",
+     "4bfm5whUyngutaHD2uj1kwa6PWtKK6U7URfwq3vHypry": "008a1769358af49ca7e8f2873df03a16f1cca99fd26f934208ec389be04f725188",
+     "9n1Sa559gdR7AhjTGXc1SqNtsSBp28UyiRfZ33Tj9b7x": "0101cacf21ba4a9da9b9c8a106101d58947d84584442b50cbe7e3faf3622ad3a"
+    }
+   },
+   "by": "https://testnet.lez.logos.co"
+  },
+  "lez041 getTransaction [\"04b225dff8ba7841a1977e4669d3e747d5c36dff27ef421fb737f7d9f8e5017a\"]": {
+   "answer": {
+    "block": 28654,
+    "bytes": 29259,
+    "sha256": "da83d592a7c6135861e8f3dd66247f3fe948d634a9ba11eca4f418d5ac602003"
+   },
+   "by": "https://testnet.lez.logos.co"
+  },
+  "lez041 getTransaction [\"849fb5db4a68b5029a1684aca66a25867c51f02978e2874fd89751d7a5ac94ef\"]": {
+   "answer": {
+    "block": 28683,
+    "bytes": 6097,
+    "sha256": "3252aa1e664e9aab04f666ac05f47b32a146463531a8c8c76416b62b946087ea"
+   },
+   "by": "https://testnet.lez.logos.co"
+  },
+  "lez041 getTransaction [\"84b3d93b364233b63249c1d6fc5ab7f84a36a67fb3d352287fb8f562584b03e9\"]": {
+   "answer": {
+    "block": 28657,
+    "bytes": 30397,
+    "sha256": "a93ee6eb5ce57b00e3a8632b5bd33655f290f83a8d9a5cbb485336cf2536e6ae"
+   },
+   "by": "https://testnet.lez.logos.co"
+  },
+  "lez041 getTransaction [\"a179ab69738e98b29d1591a63926155a763caff67858a8b7927af2c0bb55220c\"]": {
+   "answer": {
+    "block": 28653,
+    "bytes": 27477,
+    "sha256": "f3564df4d4d7a5503951acb4ebe0d53e80c3ce35842f1b2042951f9c8d95b390"
+   },
+   "by": "https://testnet.lez.logos.co"
+  },
+  "lez041 getTransaction [\"b2e637dd9ba89b4146ff1ffab5c1fa0cf069209071bd06e892640746e78ea45e\"]": {
+   "answer": {
+    "block": 28613,
+    "bytes": 87240,
+    "sha256": "9a89974268f452c2a6ad871da49709203ee7e2ecb513487052fdb30f390fd34c"
+   },
+   "by": "https://testnet.lez.logos.co"
+  },
+  "lez041 getTransaction [\"dbfb141f61942c4c8a02df08b637ddec47efb2d92fcca84642ed78cbc85cde2c\"]": {
+   "answer": {
+    "block": 28631,
+    "bytes": 720,
+    "sha256": "df09f97c5e95646b0a6840e02dc21e2bd8d74c968dbcff20a1e71c40f8495304"
+   },
+   "by": "https://testnet.lez.logos.co"
+  },
+  "lez041 getTransaction [\"f26c34bc6b30afb78a107afc4833883a37d1edf5699a4145815f684fe92291e1\"]": {
+   "answer": {
+    "block": 28651,
+    "bytes": 26364,
+    "sha256": "c83788ad0763abd33452f3481403823ebc7c699a930429de51ff6aa0014f1e9f"
+   },
+   "by": "https://testnet.lez.logos.co"
+  },
   "sepolia eth_call [{\"to\":\"0x0f3f80d37b1616c0e9b182d3a87fe4f6220715d1\",\"data\":\"0x08c84e70\"},\"latest\"]": {
    "answer": {
     "reverted": false,
