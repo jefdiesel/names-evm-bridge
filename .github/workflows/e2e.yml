@@ -60,7 +60,7 @@ jobs:
           tc=$(sha256sum lez-bridge/rust-toolchain.toml | cut -c1-16)
           case "${{ matrix.part }}" in
             kit)      dir=run/e2e-ci/build/kit-bin;         bin=run/e2e-ci/build/kit-bin/bin;                       h=$KIT_COMMIT ;;
-            bridge)   dir=run/e2e-ci/build/target-bridge;   bin=run/e2e-ci/build/target-bridge/release/lez-bridge;  h=$(cat lez-bridge/Cargo.lock lez-bridge/methods/attest_guest/Cargo.lock lez-bridge/methods/attest_probe_guest/Cargo.lock | sha256sum | cut -c1-16)-$tc ;;
+            bridge)   dir=run/e2e-ci/build/target-bridge;   bin=run/e2e-ci/build/bridge-out;                        h=$(cat lez-bridge/Cargo.lock lez-bridge/methods/attest_guest/Cargo.lock lez-bridge/methods/attest_probe_guest/Cargo.lock | sha256sum | cut -c1-16)-$tc ;;
             outbound) dir=run/e2e-ci/build/target-outbound; bin=run/e2e-ci/build/target-outbound/release/outbound_host; h=$(cat lez-bridge/outbound/Cargo.lock lez-bridge/methods/outbound_guest*/Cargo.lock lez-bridge/methods/release_guest/Cargo.lock | sha256sum | cut -c1-16)-$tc ;;
           esac
           {
@@ -171,6 +171,17 @@ jobs:
             [ -f "$f" ] && { echo "== $f"; tail -60 "$f"; }
           done || true
 
+      # The bridge part hands over two files: the CLI and attest_guest_public.bin, which step 7b of the
+      # test deploys (built by the same --build-only bridge run, outside the cached target-bridge).
+      - name: Stage the bridge binaries
+        if: matrix.part == 'bridge'
+        run: |
+          elf=$(find run/e2e-ci/build/target-attest-public/riscv-guest -name attest_guest_public.bin | sed -n 1p)
+          [ -f "$elf" ] || { echo "attest_guest_public.bin not found"; exit 1; }
+          mkdir -p run/e2e-ci/build/bridge-out
+          cp run/e2e-ci/build/target-bridge/release/lez-bridge "$elf" run/e2e-ci/build/bridge-out/
+          ls -l run/e2e-ci/build/bridge-out
+
       - name: Upload the binaries
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -210,15 +221,19 @@ jobs:
 
       - name: Binaries
         run: |
-          chmod +x run/e2e-ci/bin/*
           ls -l run/e2e-ci/bin
-          for b in run/e2e-ci/bin/*; do echo "== $b"; ldd "$b" | grep -v -E '^\s*(linux-vdso|/lib64/ld-linux)' || true; done
-          if ldd run/e2e-ci/bin/* | grep 'not found'; then exit 1; fi
+          for b in sequencer_service wallet lez-bridge outbound_host; do
+            f=run/e2e-ci/bin/$b; chmod +x "$f"; echo "== $f"
+            ldd "$f" | grep -v -E '^\s*(linux-vdso|/lib64/ld-linux)' || true
+            if ldd "$f" | grep 'not found'; then exit 1; fi
+          done
+          [ -f run/e2e-ci/bin/attest_guest_public.bin ] || { echo "attest_guest_public.bin missing"; exit 1; }
           {
             echo "SEQ_BIN=$PWD/run/e2e-ci/bin/sequencer_service"
             echo "WALLET_BIN=$PWD/run/e2e-ci/bin/wallet"
             echo "LEZ_BRIDGE_BIN=$PWD/run/e2e-ci/bin/lez-bridge"
             echo "OUTBOUND_HOST_BIN=$PWD/run/e2e-ci/bin/outbound_host"
+            echo "ATTEST_PUBLIC_ELF=$PWD/run/e2e-ci/bin/attest_guest_public.bin"
           } >> "$GITHUB_ENV"
 
       - name: scripts/e2e-ci.sh
