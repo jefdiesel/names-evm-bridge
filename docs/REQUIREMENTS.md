@@ -24,11 +24,11 @@ Every numbered requirement of Logos RFP-022 (private wrapped ERC-20 and ETH brid
 |---|---:|---:|
 | PUB, a public network | 31 | 30 |
 | LOC, a local chain | 32 | 30 |
-| TST, tests only | 60 | 25 |
+| TST, tests only | 62 | 25 |
 | DES, designed (or a document written) | 0 | 23 |
-| NS, not started | 4 | 19 |
+| NS, not started | 2 | 19 |
 
-**Summary:** **63 of 127** hard requirements have run on a chain (31 PUB, 32 LOC) and **64** have not yet run on any chain (60 TST, 0 DES, 4 NS), as of 2026-12-24. Since 2026-11-18 almost every move is into TST: the bridge app's and the light-client follower's tests, the two SPEL IDLs, the two job modules, and the scripts that check the documents (`scripts/test_docs.py`, `scripts/test_lc_cost_model.py`). Per RFP (each row at the furthest state any part has reached): RFP-022 20 PUB, 20 LOC, 27 TST, 0 DES, 1 NS (S1, the audit); RFP-021 11 PUB, 12 LOC, 33 TST, 0 DES, 3 NS (Sup8, the audit, and Sup9–10, the catalog).
+**Summary:** **63 of 127** hard requirements have run on a chain (31 PUB, 32 LOC) and **64** have not yet run on any chain (62 TST, 0 DES, 2 NS), as of 2026-12-24. Since 2026-11-18 almost every move is into TST: the bridge app's and the light-client follower's tests, the two SPEL IDLs, the two job modules, and the scripts that check the documents (`scripts/test_docs.py`, `scripts/test_lc_cost_model.py`). Per RFP (each row at the furthest state any part has reached): RFP-022 20 PUB, 20 LOC, 27 TST, 0 DES, 1 NS (S1, the audit); RFP-021 11 PUB, 12 LOC, 35 TST, 0 DES, 1 NS (Sup8, the audit).
 
 Soft requirements (10): 5 offered (RFP-022 Soft1 as a written migration path only, Soft3, Soft4, Soft5; RFP-021 Soft5), 5 not offered (RFP-022 Soft2; RFP-021 Soft1–4).
 
@@ -162,7 +162,7 @@ Soft requirements (10): 5 offered (RFP-022 Soft1 as a written migration path onl
 | Sup6 | "trust assumptions document … the cost of the attack it admits" | In | 7 | TST: a section for each point the RFP lists (`scripts/test_docs.py::test_rfp021_sup6_trust_document_covers_each_listed_point`); `docs/rfp/SECURITY-AND-TRUST.md` (§5.3 gives the seat probability, not an ETH cost of the attack) |
 | Sup7 | "Document the operator role" | In | 3 | TST: the operator-role points covered, and the documented cadence equal to the follower's default (`scripts/test_docs.py::test_rfp021_sup7_operator_role_points_and_cadence_match_the_follower`); `docs/rfp/OPERATORS.md` §1–§2 |
 | Sup8 | "independent third-party security audit"; report published | Desc: Logos procures; we support (M8) | 8 | NS |
-| Sup9–10 | catalog, "logos-modules-release-action" | In | 5 | NS: `scripts/check-catalog.py lez_light_client` fails, the module is not in the catalog (on `l1sig-041`, not pushed) |
+| Sup9–10 | catalog, "logos-modules-release-action" | In | 5 | TST: `scripts/check-catalog.py lez_light_client` passes against the public catalog (size, sha256, manifest, macOS and Linux variants, release workflow): `lez_light_client` 0.2.0, released 2026-12-24 by the catalog's `release-lez_light_client.yml` (logos-modules-release-action v1, [run 51604025947](https://github.com/jefdiesel/logos-modules/actions/runs/51604025947)) from names-evm-bridge `7fe01b7`; the same source's build passes `modules/lez_light_client/scripts/headless-read-check.sh` against the instance on the public Logos testnet |
 | Sup11 | "design decision log in repo" | In | 1 | TST: every entry has its parts (`scripts/test_docs.py::test_rfp021_sup11_decision_log_entries_complete`); `docs/DECISIONS.md` |
 | VS1 | "reject a fabricated chain … exercised explicitly" | In | 1 | LOC; TST |
 | VS2 | the six named rejection cases | In | 1 | LOC E03, E07 and 341 of 512 refused on local chains (branch `public-update`); TST |
