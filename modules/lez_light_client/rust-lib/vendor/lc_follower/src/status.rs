@@ -192,6 +192,17 @@ impl Status {
         });
     }
 
+    /// A send that was applied: the `submitted` count and `last_tx` in ONE edit, so a reader of the
+    /// file or of `GET /status` never sees the new count without its transaction.
+    pub fn applied(&self, step: &str, tx: Option<&str>, block: Option<u64>, fee: Option<u128>, at_ms: u64) {
+        self.edit(|d| {
+            let c = d.get_mut("counts").and_then(Value::as_object_mut).unwrap();
+            let n = c.get("submitted").and_then(Value::as_u64).unwrap_or(0) + 1;
+            c.insert("submitted".into(), n.into());
+            d.insert("last_tx".into(), json!({"step": step, "tx": tx, "block": block, "fee": fee.map(|f| f.to_string()), "at": utc(at_ms)}));
+        });
+    }
+
     pub fn snapshot(&self) -> Value {
         self.doc.lock().unwrap().clone()
     }

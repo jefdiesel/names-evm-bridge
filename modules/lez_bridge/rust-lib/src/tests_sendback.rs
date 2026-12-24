@@ -3701,14 +3701,14 @@ fn r44_recover_exits_partial_registry_with_readable_logs() {
         let combos = res["scanned"]["combinations"].as_array().unwrap();
         assert_eq!(combos.len(), 4, "expected 0 + latest[0..2] + earlier: {combos:?}");
         assert_eq!((combos[0]["max_relay_fee"].as_str(), combos[0]["fee_choice"].as_u64(), combos[0]["fee_from"].is_null()), (Some("0"), Some(0), true));
-        assert_eq!((combos[1]["max_relay_fee"].as_str(), combos[1]["fee_choice"].as_u64(), combos[1]["fee_from"].is_null()), (Some("50000000000000"), Some(1), true));
-        assert_eq!((combos[2]["max_relay_fee"].as_str(), combos[2]["fee_choice"].as_u64(), combos[2]["fee_from"].is_null()), (Some("75000000000000"), Some(2), true));
+        assert_eq!((combos[1]["max_relay_fee"].as_str(), combos[1]["fee_choice"].is_null(), combos[1]["fee_from"].is_null()), (Some("50000000000000"), true, true));
+        assert_eq!((combos[2]["max_relay_fee"].as_str(), combos[2]["fee_choice"].is_null(), combos[2]["fee_from"].is_null()), (Some("75000000000000"), true, true));
         assert_eq!((combos[3]["max_relay_fee"].as_str(), combos[3]["fee_choice"].is_null(), combos[3]["fee_from"].as_str()), (Some("25000000000000"), true, Some("earlier menu")));
 
         let found = res["found"].as_array().unwrap();
         assert_eq!(found.len(), 2, "{res}");
         let f_cur2 = found.iter().find(|f| f["exit_commitment"] == hex0x(&e_cur2)).unwrap();
-        assert_eq!(f_cur2["fee_choice"], 2, "latest event value must be labelled as current menu choice 2: {f_cur2}");
+        assert!(f_cur2["fee_choice"].is_null(), "partial mode must leave unconfirmed fee_choice null: {f_cur2}");
         assert!(f_cur2["fee_from"].is_null(), "latest event value must not be labelled earlier menu: {f_cur2}");
         let f_earlier = found.iter().find(|f| f["exit_commitment"] == hex0x(&e_earlier)).unwrap();
         assert!(f_earlier["fee_choice"].is_null(), "{f_earlier}");
@@ -3716,16 +3716,18 @@ fn r44_recover_exits_partial_registry_with_readable_logs() {
 
         let sbs = w.b.store().load().unwrap()["send_backs"].as_array().cloned().unwrap();
         let sb_cur2 = sbs.iter().find(|r| r["exit_commitment"] == hex0x(&e_cur2)).unwrap();
-        let expected_cur2_words = crate::compare::words_text(
-            &WithdrawTo {
-                chain_id: w.b.cfg.deployment.chain_id,
-                vault: w.b.cfg.deployment.vault,
-                recipient,
-                fee_choice: 2,
-            }
-            .digest(),
+        assert!(sb_cur2["fee_choice"].is_null(), "partial mode must store fee_choice: null: {sb_cur2}");
+        assert!(
+            sb_cur2["words_text"].is_null(),
+            "partial mode must withhold compare words for non-zero menu fees: {sb_cur2}"
         );
-        assert_eq!(sb_cur2["words_text"], expected_cur2_words, "{sb_cur2}");
+        assert_eq!(sb_cur2["words_note"], names_mode::WORDS_NOTE_CURRENT_MENU_UNREAD, "{sb_cur2}");
+        let sb_earlier = sbs.iter().find(|r| r["exit_commitment"] == hex0x(&e_earlier)).unwrap();
+        assert!(
+            sb_earlier["words_text"].is_null(),
+            "partial mode must withhold compare words for earlier-menu fees: {sb_earlier}"
+        );
+        assert_eq!(sb_earlier["words_note"], names_mode::WORDS_NOTE_CURRENT_MENU_UNREAD, "{sb_earlier}");
         let note = res["note"].as_str().unwrap_or("");
         assert!(
             note.contains("timed out reading relay_fee_menu") && note.contains("vault logs were tried"),
@@ -3754,7 +3756,7 @@ fn r44_recover_exits_partial_registry_with_readable_logs() {
         let res = ok(&w.b.recover_exits(w.pub_written.clone(), json!([recipient_hex]).to_string(), "20".into()));
         let combos = res["scanned"]["combinations"].as_array().unwrap();
         assert_eq!(combos.len(), 2, "{combos:?}");
-        assert_eq!(combos[1]["fee_choice"], 1);
+        assert!(combos[1]["fee_choice"].is_null(), "partial mode must leave unconfirmed fee_choice null: {combos:?}");
         assert!(combos[1]["fee_from"].is_null());
         let note = res["note"].as_str().unwrap_or("");
         assert!(
@@ -5934,4 +5936,1396 @@ fn r48_recover_exits_earlier_menu_disagree_branch_gives_null_words_and_disagree_
     let stored2 = w.b.store().load().unwrap()["send_backs"][0].clone();
     assert_eq!(stored2["words_text"], expected_choice2, "{stored2}");
     assert!(stored2["words_note"].is_null(), "{stored2}");
+}
+
+// ── Round 49: follow-ups from the round 48 review (no guessed words anywhere) ──
+
+#[test]
+fn r49_unread_menu_row_withholds_words_and_later_normal_run_fills_them_in() {
+    let recipient = [0x91u8; 20];
+    let recipient_hex = util::checksum_address(&recipient);
+    let eth_addr = eth::addr_hex(&[0u8; 20]);
+    let denom0 = DENOM;
+    let denom1 = DENOM * 10;
+    let denom2 = DENOM * 100;
+    let denom3 = DENOM * 1000;
+    let fee_m = 10_000_000_000_000u128;
+    let fee_a = 25_000_000_000_000u128;
+    let fee_b = 50_000_000_000_000u128;
+    let fee_c = 75_000_000_000_000u128;
+
+    // 4-denomination case: LEZ is unreadable, so vault read fetched only 3 menus (lib.rs unwrap_or(3)),
+    // leaving denom3 marked relay_fee_menu_read: false and relay_fee_menu: [].
+    // E1 [[m],[m],[m],[a,b,c]], E2 [[m],[m],[m],[b,a,c]] (current).
+    // Run 1: LEZ unreadable, RPC returns only E1.
+    //   - denom3 fee a (which actually swapped to choice 2 in E2) must get words_text: null + unread note,
+    //     NEVER wrong choice-1 words;
+    //   - denom3 fee c (stable choice 3) also gets words_text: null + unread note because denom3's menu was not read;
+    //   - denom3 fee 0 keeps choice-0 words.
+    // Run 2: later normal run (LEZ readable, all 4 menus read, both E1 & E2 returned):
+    //   - fee c gets choice-3 words filled in through round 48's repair;
+    //   - fee a stays words_text: null (because a moved position between E1 and E2);
+    //   - fee 0 stays untouched.
+    {
+        let mut w = recover_world("r49-unread-4denom-swap", true);
+        let vault_3_menus = json!({
+            "exits_possible": true,
+            "tokens": [{
+                "eth_token": eth_addr,
+                "registered": true,
+                "denoms": [denom0.to_string(), denom1.to_string(), denom2.to_string(), denom3.to_string()],
+                "deposit_fees": ["0", "0", "0", "0"],
+                "withdraw_fees": ["0", "0", "0", "0"],
+                "relay_fee_menu": [
+                    [fee_m.to_string()],
+                    [fee_m.to_string()],
+                    [fee_m.to_string()],
+                ],
+                "counters": [{ "deposits": 0 }, { "deposits": 0 }, { "deposits": 0 }, { "deposits": 0 }],
+                "cap": {},
+            }]
+        });
+        let shaped_lez_down = crate::shape_registry(
+            &w.b.cfg.deployment,
+            None,
+            Some(&vault_3_menus),
+            None,
+            None,
+            None,
+            true,
+            None,
+            &["LEZ bridge: unreachable".to_owned()],
+            false,
+            "test-eth",
+            "test-lez",
+        );
+        let shaped_denoms = shaped_lez_down["tokens"][0]["denoms"].as_array().unwrap();
+        assert_eq!(shaped_denoms.len(), 4, "{shaped_lez_down}");
+        assert_eq!(shaped_denoms[0]["relay_fee_menu_read"], true);
+        assert_eq!(shaped_denoms[1]["relay_fee_menu_read"], true);
+        assert_eq!(shaped_denoms[2]["relay_fee_menu_read"], true);
+        assert_eq!(shaped_denoms[3]["relay_fee_menu_read"], false);
+        assert!(shaped_denoms[3]["relay_fee_menu"].as_array().unwrap().is_empty());
+
+        w.b.registry_cache = Some((util::now_ms(), shaped_lez_down.clone()));
+
+        let derive_d3 = |fee: u128| -> ([u8; 32], [u8; 32]) {
+            let ctx = wallet::exit_context(&w.cfg_id, &[0u8; 20], denom3, &recipient, fee);
+            let k = r40_exit_secret(&w.pub_written, &to_hex(&ctx), 0);
+            let e = wallet::exit_commitment(&k, &recipient, &[0u8; 20], denom3, fee, &w.cfg_id);
+            let leaf = exit_leaf(&w.cfg_id, &[0u8; 20], denom3, &e);
+            (e, leaf)
+        };
+        let (e_a, leaf_a) = derive_d3(fee_a);
+        let (e_c, leaf_c) = derive_d3(fee_c);
+        let (e_0, leaf_0) = derive_d3(0);
+
+        // LEZ is down and RPC returns only E1 [[m],[m],[m],[a,b,c]].
+        w.net
+            .0
+            .lock()
+            .unwrap()
+            .fail_next
+            .entry("getLastBlockId".into())
+            .or_default()
+            .push_back(Some(Problem::new("refused", "LEZ down".into())));
+        {
+            let mut x = w.eth.lock().unwrap();
+            x.logs.clear();
+            x.logs.push(relay_fee_menu_log(
+                &[0u8; 20],
+                &[&[fee_m], &[fee_m], &[fee_m], &[fee_a, fee_b, fee_c]],
+                BASE + 5,
+            ));
+            x.leaves.extend([leaf_a, leaf_c, leaf_0]);
+            let all = x.leaves.clone();
+            x.logs.push(update_log(0, &all, &[leaf_a, leaf_c, leaf_0], BASE + 50));
+        }
+
+        let r1 = ok(&w.b.recover_exits(w.pub_written.clone(), json!([recipient_hex]).to_string(), "20".into()));
+        assert_eq!(r1["added"], 3, "{r1}");
+        // Completeness check skips denom3 (unread), so no "log history looks incomplete" note fires.
+        assert!(
+            !r1["note"].as_str().unwrap_or("").contains("log history looks incomplete"),
+            "{r1}"
+        );
+
+        let sbs1 = w.b.store().load().unwrap()["send_backs"].as_array().cloned().unwrap();
+        let rec_a1 = sbs1.iter().find(|r| r["exit_commitment"] == hex0x(&e_a)).unwrap();
+        let rec_c1 = sbs1.iter().find(|r| r["exit_commitment"] == hex0x(&e_c)).unwrap();
+        let rec_01 = sbs1.iter().find(|r| r["exit_commitment"] == hex0x(&e_0)).unwrap();
+
+        assert!(rec_a1["fee_choice"].is_null(), "unread row fee a must store fee_choice: null: {rec_a1}");
+        assert_eq!(rec_a1["fee_from"], "earlier menu", "unread row fee a comes from earlier-menu history: {rec_a1}");
+        assert!(rec_a1["words_text"].is_null(), "unread row fee a must get null words: {rec_a1}");
+        assert_eq!(rec_a1["words_note"], names_mode::WORDS_NOTE_CURRENT_MENU_UNREAD, "{rec_a1}");
+        assert!(rec_c1["fee_choice"].is_null(), "unread row fee c must store fee_choice: null: {rec_c1}");
+        assert_eq!(rec_c1["fee_from"], "earlier menu", "unread row fee c comes from earlier-menu history: {rec_c1}");
+        assert!(rec_c1["words_text"].is_null(), "unread row fee c must get null words: {rec_c1}");
+        assert_eq!(rec_c1["words_note"], names_mode::WORDS_NOTE_CURRENT_MENU_UNREAD, "{rec_c1}");
+
+        let expected_0 = crate::compare::words_text(
+            &WithdrawTo {
+                chain_id: w.b.cfg.deployment.chain_id,
+                vault: w.b.cfg.deployment.vault,
+                recipient,
+                fee_choice: 0,
+            }
+            .digest(),
+        );
+        assert_eq!(rec_01["words_text"], expected_0, "fee 0 stays choice 0: {rec_01}");
+        assert!(rec_01["words_note"].is_null(), "{rec_01}");
+
+        let st_a1 = ok(&w.b.send_back_status(rec_a1["id"].as_str().unwrap().to_owned()));
+        assert!(st_a1["words_text"].is_null(), "{st_a1}");
+        assert_eq!(st_a1["words_note"], names_mode::WORDS_NOTE_CURRENT_MENU_UNREAD, "{st_a1}");
+        let rec_a_before_r2 = w.b.store().load().unwrap()["send_backs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["exit_commitment"] == hex0x(&e_a))
+            .unwrap()
+            .clone();
+
+        // Run 2: LEZ is back up, all 4 menus read ([m],[m],[m],[b,a,c]), and RPC returns E1 + E2.
+        let lez_up = json!({
+            "tokens": [{
+                "eth_token": eth_addr,
+                "registered": true,
+                "denoms": [denom0.to_string(), denom1.to_string(), denom2.to_string(), denom3.to_string()],
+                "claims": [0, 0, 0, 0],
+                "burns": [0, 0, 0, 0],
+            }]
+        });
+        let vault_4_menus = json!({
+            "exits_possible": true,
+            "tokens": [{
+                "eth_token": eth_addr,
+                "registered": true,
+                "denoms": [denom0.to_string(), denom1.to_string(), denom2.to_string(), denom3.to_string()],
+                "deposit_fees": ["0", "0", "0", "0"],
+                "withdraw_fees": ["0", "0", "0", "0"],
+                "relay_fee_menu": [
+                    [fee_m.to_string()],
+                    [fee_m.to_string()],
+                    [fee_m.to_string()],
+                    [fee_b.to_string(), fee_a.to_string(), fee_c.to_string()],
+                ],
+                "counters": [{ "deposits": 0 }, { "deposits": 0 }, { "deposits": 0 }, { "deposits": 0 }],
+                "cap": {},
+            }]
+        });
+        let shaped_normal = crate::shape_registry(
+            &w.b.cfg.deployment,
+            Some(&lez_up),
+            Some(&vault_4_menus),
+            None,
+            None,
+            None,
+            false,
+            None,
+            &[],
+            false,
+            "test-eth",
+            "test-lez",
+        );
+        w.b.registry_cache = Some((util::now_ms(), shaped_normal));
+        {
+            let mut x = w.eth.lock().unwrap();
+            x.logs.push(relay_fee_menu_log(
+                &[0u8; 20],
+                &[&[fee_m], &[fee_m], &[fee_m], &[fee_b, fee_a, fee_c]],
+                BASE + 15,
+            ));
+        }
+
+        let r2 = ok(&w.b.recover_exits(w.pub_written.clone(), json!([recipient_hex]).to_string(), "20".into()));
+        assert_eq!(r2["added"], 0, "{r2}");
+        assert!(r2["note"].is_null(), "{r2}");
+        let repaired = r2["repaired"].as_array().unwrap();
+        assert_eq!(repaired.len(), 1, "only stable fee c should be filled in: {r2}");
+        assert_eq!(repaired[0]["id"], rec_c1["id"]);
+        assert_eq!(repaired[0]["note"], "compare words filled in from the relay-fee menu history");
+
+        let sbs2 = w.b.store().load().unwrap()["send_backs"].as_array().cloned().unwrap();
+        let rec_a2 = sbs2.iter().find(|r| r["exit_commitment"] == hex0x(&e_a)).unwrap();
+        let rec_c2 = sbs2.iter().find(|r| r["exit_commitment"] == hex0x(&e_c)).unwrap();
+        let rec_02 = sbs2.iter().find(|r| r["exit_commitment"] == hex0x(&e_0)).unwrap();
+
+        assert!(rec_a2["words_text"].is_null(), "moved fee a must stay null: {rec_a2}");
+        assert_eq!(
+            rec_a2["words_note"],
+            names_mode::WORDS_NOTE_MOVED_POSITION,
+            "normal run that read the row must refresh stale words_note to moved position: {rec_a2}"
+        );
+        let mut a1_stripped = rec_a_before_r2.clone();
+        let mut a2_stripped = rec_a2.clone();
+        a1_stripped.as_object_mut().unwrap().remove("words_note");
+        a2_stripped.as_object_mut().unwrap().remove("words_note");
+        assert_eq!(
+            a2_stripped, a1_stripped,
+            "refreshing words_note must not change any other field on fee a"
+        );
+        let found_a2 = r2["found"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["exit_commitment"] == hex0x(&e_a))
+            .unwrap();
+        assert_eq!(found_a2["repaired"], false, "note-only refresh must not set repaired: {found_a2}");
+        assert!(found_a2["repair_note"].is_null(), "{found_a2}");
+        let st_a2 = ok(&w.b.send_back_status(rec_a2["id"].as_str().unwrap().to_owned()));
+        assert!(st_a2["words_text"].is_null(), "{st_a2}");
+        assert_eq!(st_a2["words_note"], names_mode::WORDS_NOTE_MOVED_POSITION, "{st_a2}");
+
+        let expected_c = crate::compare::words_text(
+            &WithdrawTo {
+                chain_id: w.b.cfg.deployment.chain_id,
+                vault: w.b.cfg.deployment.vault,
+                recipient,
+                fee_choice: 3,
+            }
+            .digest(),
+        );
+        assert_eq!(rec_c2["fee_choice"], 3, "stable fee c gets confirmed fee_choice 3: {rec_c2}");
+        assert!(
+            rec_c2["fee_from"].is_null(),
+            "stable fee c on current menu must clear stale earlier-menu fee_from to null: {rec_c2}"
+        );
+        assert_eq!(rec_c2["words_text"], expected_c, "stable fee c gets choice-3 words: {rec_c2}");
+        assert!(rec_c2["words_note"].is_null(), "{rec_c2}");
+        assert_eq!(rec_02["words_text"], expected_0, "{rec_02}");
+
+        let st_c2 = ok(&w.b.send_back_status(rec_c2["id"].as_str().unwrap().to_owned()));
+        assert!(st_c2["fee_from"].is_null(), "{st_c2}");
+        assert_eq!(st_c2["words_text"], expected_c, "{st_c2}");
+        assert!(st_c2["words_note"].is_null(), "{st_c2}");
+
+        // Run 3a: unread-row run (LEZ down again, relay_fee_menu_read: false on denom3) must leave
+        // fee a's refreshed words_note unchanged, change no other field, and add nothing to repaired.
+        w.b.registry_cache = Some((util::now_ms(), shaped_lez_down.clone()));
+        w.net
+            .0
+            .lock()
+            .unwrap()
+            .fail_next
+            .entry("getLastBlockId".into())
+            .or_default()
+            .push_back(Some(Problem::new("refused", "LEZ down again".into())));
+        let r3a = ok(&w.b.recover_exits(w.pub_written.clone(), json!([recipient_hex]).to_string(), "20".into()));
+        assert_eq!(r3a["added"], 0, "{r3a}");
+        assert!(r3a["repaired"].as_array().unwrap().is_empty(), "{r3a}");
+        let sbs3a = w.b.store().load().unwrap()["send_backs"].as_array().cloned().unwrap();
+        let rec_a3a = sbs3a.iter().find(|r| r["exit_commitment"] == hex0x(&e_a)).unwrap();
+        assert_eq!(rec_a3a, rec_a2, "unread-row run must leave fee a's record and words_note unchanged");
+
+        // Run 3b: partial-mode run (vault read failed) must also leave fee a's refreshed words_note
+        // unchanged, change no other field, and add nothing to repaired.
+        w.b.registry_cache = Some((
+            util::now_ms(),
+            json!({
+                "partial": true,
+                "vault": null,
+                "problems": ["Ethereum vault: timed out"],
+                "tokens": [{
+                    "symbol": "ETH",
+                    "denoms": [
+                        { "value": denom0.to_string(), "relay_fee_menu": [], "relay_fee_menu_read": false, "withdraw_fee": "0" },
+                        { "value": denom1.to_string(), "relay_fee_menu": [], "relay_fee_menu_read": false, "withdraw_fee": "0" },
+                        { "value": denom2.to_string(), "relay_fee_menu": [], "relay_fee_menu_read": false, "withdraw_fee": "0" },
+                        { "value": denom3.to_string(), "relay_fee_menu": [], "relay_fee_menu_read": false, "withdraw_fee": "0" }
+                    ]
+                }]
+            }),
+        ));
+        let r3b = ok(&w.b.recover_exits(w.pub_written.clone(), json!([recipient_hex]).to_string(), "20".into()));
+        assert_eq!(r3b["added"], 0, "{r3b}");
+        assert!(r3b["repaired"].as_array().unwrap().is_empty(), "{r3b}");
+        let sbs3b = w.b.store().load().unwrap()["send_backs"].as_array().cloned().unwrap();
+        let rec_a3b = sbs3b.iter().find(|r| r["exit_commitment"] == hex0x(&e_a)).unwrap();
+        assert_eq!(rec_a3b, rec_a2, "partial-mode run must leave fee a's record and words_note unchanged");
+    }
+}
+
+#[test]
+fn r49_partial_mode_withholds_words_and_later_normal_run_fills_them_in() {
+    let recipient = [0x92u8; 20];
+    let recipient_hex = util::checksum_address(&recipient);
+    let fee_a = 25_000_000_000_000u128;
+    let fee_b = 50_000_000_000_000u128;
+    let fee_c = 75_000_000_000_000u128;
+    let fee_old = 15_000_000_000_000u128;
+
+    let mut w = recover_world("r49-partial-mode-words", true);
+    // Run 1: partial mode (vault read failed -> vault: null, partial: true).
+    // History has E0 [[old]], E1 [[a, b, c]], and E2 [[b, a, c]] (current) — lagging RPC returns only E0 and E1.
+    // In partial mode, latest event E1 is treated as the current menu for fee scanning,
+    // so fee a would wrongly get choice 1 unless partial mode withholds words for all non-zero fees.
+    w.b.registry_cache = Some((
+        util::now_ms(),
+        json!({
+            "partial": true,
+            "vault": null,
+            "problems": ["Ethereum vault: timed out"],
+            "tokens": [{
+                "symbol": "ETH",
+                "denoms": [{
+                    "value": DENOM.to_string(),
+                    "relay_fee_menu": [],
+                    "relay_fee_menu_read": false,
+                    "withdraw_fee": "0"
+                }]
+            }]
+        }),
+    ));
+    let (_, e_a, _, leaf_a) = r40_derive(&w, &w.pub_written, &recipient, fee_a, 0);
+    let (_, e_c, _, leaf_c) = r40_derive(&w, &w.pub_written, &recipient, fee_c, 0);
+    let (_, e_old, _, leaf_old) = r40_derive(&w, &w.pub_written, &recipient, fee_old, 0);
+    let (_, e_0, _, leaf_0) = r40_derive(&w, &w.pub_written, &recipient, 0, 0);
+    {
+        let mut x = w.eth.lock().unwrap();
+        x.logs.clear();
+        x.logs.push(relay_fee_menu_log(&[0u8; 20], &[&[fee_old]], BASE + 2));
+        x.logs.push(relay_fee_menu_log(&[0u8; 20], &[&[fee_a, fee_b, fee_c]], BASE + 5));
+        x.leaves.extend([leaf_a, leaf_c, leaf_old, leaf_0]);
+        let all = x.leaves.clone();
+        x.logs.push(update_log(0, &all, &[leaf_a, leaf_c, leaf_old, leaf_0], BASE + 50));
+    }
+
+    let r1 = ok(&w.b.recover_exits(w.pub_written.clone(), json!([recipient_hex]).to_string(), "20".into()));
+    assert_eq!(r1["added"], 4, "{r1}");
+
+    let sbs1 = w.b.store().load().unwrap()["send_backs"].as_array().cloned().unwrap();
+    let rec_a1 = sbs1.iter().find(|r| r["exit_commitment"] == hex0x(&e_a)).unwrap();
+    let rec_c1 = sbs1.iter().find(|r| r["exit_commitment"] == hex0x(&e_c)).unwrap();
+    let rec_old1 = sbs1.iter().find(|r| r["exit_commitment"] == hex0x(&e_old)).unwrap();
+    let rec_01 = sbs1.iter().find(|r| r["exit_commitment"] == hex0x(&e_0)).unwrap();
+
+    for (label, rec) in [("a", rec_a1), ("c", rec_c1), ("old", rec_old1)] {
+        assert!(rec["fee_choice"].is_null(), "partial mode must store fee_choice: null for fee {label}: {rec}");
+        assert!(rec["words_text"].is_null(), "partial mode must withhold words for fee {label}: {rec}");
+        assert_eq!(
+            rec["words_note"],
+            names_mode::WORDS_NOTE_CURRENT_MENU_UNREAD,
+            "partial mode must set current-menu-unread words_note for fee {label}: {rec}"
+        );
+        let st = ok(&w.b.send_back_status(rec["id"].as_str().unwrap().to_owned()));
+        assert!(st["words_text"].is_null(), "{st}");
+        assert_eq!(st["words_note"], names_mode::WORDS_NOTE_CURRENT_MENU_UNREAD, "{st}");
+    }
+    let expected_0 = crate::compare::words_text(
+        &WithdrawTo {
+            chain_id: w.b.cfg.deployment.chain_id,
+            vault: w.b.cfg.deployment.vault,
+            recipient,
+            fee_choice: 0,
+        }
+        .digest(),
+    );
+    assert_eq!(rec_01["fee_choice"], 0, "fee 0 keeps choice 0 in partial mode: {rec_01}");
+    assert_eq!(rec_01["words_text"], expected_0, "fee 0 stays choice 0 in partial mode: {rec_01}");
+    assert!(rec_01["words_note"].is_null(), "{rec_01}");
+
+    // Run 2: later normal run (vault readable with current menu [b, a, c], RPC returns E0 + E1 + E2).
+    // Round 48's repair fills in words for fee c (choice 3) and fee old (earlier menu, unique choice 1),
+    // while fee a (moved between E1 and E2) stays null and fee 0 stays untouched.
+    w.b.registry_cache = Some((
+        util::now_ms(),
+        json!({
+            "vault": { "exits_possible": true },
+            "tokens": [{
+                "symbol": "ETH",
+                "denoms": [{
+                    "value": DENOM.to_string(),
+                    "relay_fee_menu": [
+                        { "value": fee_b.to_string() },
+                        { "value": fee_a.to_string() },
+                        { "value": fee_c.to_string() }
+                    ],
+                    "relay_fee_menu_read": true,
+                    "withdraw_fee": "0"
+                }]
+            }]
+        }),
+    ));
+    {
+        let mut x = w.eth.lock().unwrap();
+        x.logs.push(relay_fee_menu_log(&[0u8; 20], &[&[fee_b, fee_a, fee_c]], BASE + 15));
+    }
+
+    let r2 = ok(&w.b.recover_exits(w.pub_written.clone(), json!([recipient_hex]).to_string(), "20".into()));
+    assert_eq!(r2["added"], 0, "{r2}");
+    assert!(r2["note"].is_null(), "{r2}");
+    let repaired = r2["repaired"].as_array().unwrap();
+    assert_eq!(repaired.len(), 2, "expected c and old filled in: {r2}");
+    let repaired_ids: Vec<&str> = repaired.iter().filter_map(|e| e["id"].as_str()).collect();
+    assert!(repaired_ids.contains(&rec_c1["id"].as_str().unwrap()), "{repaired:?}");
+    assert!(repaired_ids.contains(&rec_old1["id"].as_str().unwrap()), "{repaired:?}");
+    for entry in repaired {
+        assert_eq!(entry["note"], "compare words filled in from the relay-fee menu history", "{entry}");
+    }
+
+    let sbs2 = w.b.store().load().unwrap()["send_backs"].as_array().cloned().unwrap();
+    let rec_a2 = sbs2.iter().find(|r| r["exit_commitment"] == hex0x(&e_a)).unwrap();
+    let rec_c2 = sbs2.iter().find(|r| r["exit_commitment"] == hex0x(&e_c)).unwrap();
+    let rec_old2 = sbs2.iter().find(|r| r["exit_commitment"] == hex0x(&e_old)).unwrap();
+
+    assert!(rec_a2["fee_choice"].is_null(), "moved fee a must keep fee_choice: null after normal run: {rec_a2}");
+    assert!(rec_a2["words_text"].is_null(), "moved fee a must stay null after normal run: {rec_a2}");
+    assert_eq!(rec_a2["words_note"], names_mode::WORDS_NOTE_MOVED_POSITION, "{rec_a2}");
+    let expected_c = crate::compare::words_text(
+        &WithdrawTo {
+            chain_id: w.b.cfg.deployment.chain_id,
+            vault: w.b.cfg.deployment.vault,
+            recipient,
+            fee_choice: 3,
+        }
+        .digest(),
+    );
+    let expected_old = crate::compare::words_text(
+        &WithdrawTo {
+            chain_id: w.b.cfg.deployment.chain_id,
+            vault: w.b.cfg.deployment.vault,
+            recipient,
+            fee_choice: 1,
+        }
+        .digest(),
+    );
+    assert_eq!(rec_c2["fee_choice"], 3, "words repair must fill null fee_choice to confirmed choice 3: {rec_c2}");
+    assert_eq!(rec_c2["words_text"], expected_c, "{rec_c2}");
+    assert!(rec_c2["words_note"].is_null(), "{rec_c2}");
+    assert!(rec_old2["fee_choice"].is_null(), "earlier-menu fee old keeps fee_choice: null: {rec_old2}");
+    assert_eq!(rec_old2["words_text"], expected_old, "{rec_old2}");
+    assert!(rec_old2["words_note"].is_null(), "{rec_old2}");
+}
+
+#[test]
+fn r49_recover_exits_repairs_both_reverted_and_missing_words_lists_both_in_repaired() {
+    let recipient = [0x93u8; 20];
+    let recipient_hex = util::checksum_address(&recipient);
+    let fee_a = 25_000_000_000_000u128;
+    let fee_b = 50_000_000_000_000u128;
+
+    let mut w = recover_world("r49-both-repairs", true);
+    w.b.registry_cache = Some((
+        util::now_ms(),
+        json!({
+            "vault": { "exits_possible": true },
+            "tokens": [{
+                "symbol": "ETH",
+                "denoms": [{
+                    "value": DENOM.to_string(),
+                    "relay_fee_menu": [
+                        { "value": fee_a.to_string() },
+                        { "value": fee_b.to_string() }
+                    ],
+                    "relay_fee_menu_read": true,
+                    "withdraw_fee": "0"
+                }]
+            }]
+        }),
+    ));
+
+    let (_, e_b, nf_b, leaf_b) = r40_derive(&w, &w.pub_written, &recipient, fee_b, 0);
+    {
+        let mut x = w.eth.lock().unwrap();
+        x.logs.clear();
+        x.logs.push(relay_fee_menu_log(&[0u8; 20], &[&[fee_a, fee_b]], BASE + 5));
+        x.leaves.push(leaf_b);
+        let all = x.leaves.clone();
+        x.logs.push(update_log(0, &all, &[leaf_b], BASE + 50));
+    }
+
+    // Stored recovered send-back currently stuck at "reverted" AND missing compare words.
+    let existing_rec = json!({
+        "id": "sb-reverted-and-nowords",
+        "created": 123456,
+        "deployment": w.b.cfg.deployment.name,
+        "account": w.pub_written,
+        "symbol": "ETH",
+        "decimals": 18,
+        "eth_token": eth::addr_hex(&[0u8; 20]),
+        "definition": w.b.cfg.deployment.tokens[0].definition,
+        "denom_index": 0,
+        "denom": DENOM.to_string(),
+        "recipient": recipient_hex,
+        "fee_choice": 2,
+        "fee_from": Value::Null,
+        "max_relay_fee": fee_b.to_string(),
+        "withdraw_fee": "0",
+        "key_index": 0,
+        "index_key": format!(
+            "sendback/{}/{}/{}/{}/{}",
+            w.pub_written,
+            eth::addr_hex(&[0u8; 20]),
+            DENOM,
+            eth::addr_hex(&recipient),
+            fee_b
+        ),
+        "exit_commitment": hex0x(&e_b),
+        "release_nullifier": hex0x(&nf_b),
+        "exit_leaf": hex0x(&leaf_b),
+        "words_text": Value::Null,
+        "words_note": names_mode::WORDS_NOTE_CURRENT_MENU_UNREAD,
+        "burn_block": 120,
+        "scanned_to": 120,
+        "stage": "reverted",
+        "source": "recovered",
+    });
+    {
+        let mut all = w.b.store().load().unwrap();
+        all["send_backs"] = json!([existing_rec]);
+        w.b.store().save(&all).unwrap();
+    }
+
+    let res = ok(&w.b.recover_exits(w.pub_written.clone(), json!([recipient_hex]).to_string(), "20".into()));
+    assert_eq!(res["added"], 0, "{res}");
+    let repaired = res["repaired"].as_array().unwrap();
+    assert_eq!(repaired.len(), 2, "must list BOTH reverted and missing-words repairs in repaired: {res}");
+
+    assert_eq!(repaired[0]["id"], "sb-reverted-and-nowords");
+    assert_eq!(repaired[0]["kind"], "send_back");
+    assert_eq!(repaired[0]["from_stage"], "reverted");
+    assert_eq!(repaired[0]["stage"], "burned");
+    assert_eq!(repaired[0]["note"], "this send-back was shown as reverted; its burn did apply");
+    assert!(repaired[0].get("repair_note").is_none(), "repaired entry must use note, not repair_note: {repaired:?}");
+
+    assert_eq!(repaired[1]["id"], "sb-reverted-and-nowords");
+    assert_eq!(repaired[1]["kind"], "send_back");
+    assert_eq!(repaired[1]["from_stage"], "burned");
+    assert_eq!(repaired[1]["stage"], "burned");
+    assert_eq!(repaired[1]["note"], "compare words filled in from the relay-fee menu history");
+    assert!(repaired[1].get("repair_note").is_none(), "repaired entry must use note, not repair_note: {repaired:?}");
+
+    assert_eq!(res["found"][0]["repaired"], true, "{res}");
+    let found_note = res["found"][0]["repair_note"].as_str().unwrap_or("");
+    assert_eq!(
+        found_note,
+        "this send-back was shown as reverted; its burn did apply; compare words filled in from the relay-fee menu history",
+        "found[0].repair_note should be the two repair notes joined with '; ': {res}"
+    );
+
+    let stored = w.b.store().load().unwrap()["send_backs"][0].clone();
+    assert_eq!(stored["stage"], "burned", "{stored}");
+    let expected_choice2 = crate::compare::words_text(
+        &WithdrawTo {
+            chain_id: w.b.cfg.deployment.chain_id,
+            vault: w.b.cfg.deployment.vault,
+            recipient,
+            fee_choice: 2,
+        }
+        .digest(),
+    );
+    assert_eq!(stored["words_text"], expected_choice2, "{stored}");
+    assert!(stored["words_note"].is_null(), "{stored}");
+
+    // Subsequent run is idempotent.
+    let res2 = ok(&w.b.recover_exits(w.pub_written.clone(), json!([recipient_hex]).to_string(), "20".into()));
+    assert!(res2["repaired"].as_array().unwrap().is_empty(), "{res2}");
+}
+
+#[test]
+fn r49_exit_recovery_limits_three_copies_are_equal_and_docs_match() {
+    let code_limits = names_mode::exit_recovery_limits();
+
+    let fx_path = format!("{}/../../fixtures/v2-demo/recover_exits.json", env!("CARGO_MANIFEST_DIR"));
+    let fx: Value = serde_json::from_str(&std::fs::read_to_string(&fx_path).unwrap()).unwrap();
+    let fx_limits = fx["value"]["limits"].clone();
+
+    let dev_md_path = format!("{}/../DEVELOPER.md", env!("CARGO_MANIFEST_DIR"));
+    let dev_md = std::fs::read_to_string(&dev_md_path).unwrap();
+    let marker = "Example answer (`modules/fixtures/v2-demo/recover_exits.json`):";
+    let after_marker = dev_md
+        .split_once(marker)
+        .expect("DEVELOPER.md must contain recover_exits example marker")
+        .1;
+    let json_start = after_marker
+        .find("```json\n")
+        .expect("recover_exits example must have a ```json block")
+        + "```json\n".len();
+    let json_end = after_marker[json_start..]
+        .find("\n```")
+        .expect("recover_exits ```json block must close");
+    let dev_example: Value = serde_json::from_str(&after_marker[json_start..json_start + json_end])
+        .expect("recover_exits example JSON in DEVELOPER.md must parse");
+    let dev_limits = dev_example["value"]["limits"].clone();
+
+    assert_eq!(code_limits, fx_limits, "exit_recovery_limits() must equal recover_exits.json");
+    assert_eq!(code_limits, dev_limits, "exit_recovery_limits() must equal DEVELOPER.md example");
+
+    let limit1 = code_limits[1].as_str().unwrap_or("");
+    assert!(
+        !limit1.contains("if a token with a non-empty current menu has no event"),
+        "limits[1] must no longer imply the incomplete note requires a non-empty current menu: {limit1}"
+    );
+    assert!(
+        limit1.contains("Compare words") && limit1.contains("withheld"),
+        "limits[1] must say compare words are withheld: {limit1}"
+    );
+    assert!(
+        limit1.contains("final") && limit1.contains("does not take them back"),
+        "limits[1] must state that filled-in words are final: {limit1}"
+    );
+
+    assert!(
+        !dev_md.contains("listed in `repaired` with `repair_note:"),
+        "DEVELOPER.md must use the real field name `note` on `repaired` entries"
+    );
+    assert!(
+        dev_md.contains("listed in `repaired` with `note:") || dev_md.contains("lists it in `repaired` with `note:"),
+        "DEVELOPER.md must document `note` on `repaired` entries"
+    );
+    assert!(
+        dev_md.contains("Filled-in compare words are final"),
+        "DEVELOPER.md must include the known limit that filled-in words are final"
+    );
+    assert!(
+        dev_md.contains("found[].repair_note") && dev_md.contains("joined with `\"; \"`"),
+        "DEVELOPER.md must state that found[].repair_note joins both notes with '; '"
+    );
+    assert!(
+        !dev_md.contains("until a later normal run fills them in"),
+        "DEVELOPER.md must not promise words for a fee that moved position"
+    );
+    assert!(
+        dev_md.matches("fills them in only when it confirms one choice").count() >= 3,
+        "DEVELOPER.md must state in all three places that a later normal run fills in words only when it confirms one choice"
+    );
+    assert!(
+        dev_md.contains("treating each token's latest event returned as its current menu"),
+        "DEVELOPER.md must state that partial mode treats each token's latest event returned as its current menu"
+    );
+    assert!(
+        dev_md.contains("its `fee_choice` and `fee_from` set to the values a freshly recovered record would get"),
+        "DEVELOPER.md must state that null-fee_choice repair sets both fee_choice and fee_from to match a freshly recovered record"
+    );
+    assert!(
+        dev_md.contains("read the token's menu history in full (passing the per-token completeness check) and read that row's menu"),
+        "DEVELOPER.md must state that words_note refresh requires both a complete per-token history read and a read row menu"
+    );
+}
+
+// ── Round 50: follow-ups from the round 49 review ───────────────────────────
+
+#[test]
+fn r50_refresh_stale_words_note_only_saves_without_repaired() {
+    let recipient = [0xa1u8; 20];
+    let recipient_hex = util::checksum_address(&recipient);
+    let fee_a = 25_000_000_000_000u128;
+    let fee_b = 50_000_000_000_000u128;
+
+    let mut w = recover_world("r50-note-only-save", true);
+    let (_, e_a, _, leaf_a) = r40_derive(&w, &w.pub_written, &recipient, fee_a, 0);
+
+    // Run 1: partial mode with only E1 [[a, b]] -> stores words_text: null and current-menu-unread note.
+    w.b.registry_cache = Some((
+        util::now_ms(),
+        json!({
+            "partial": true,
+            "vault": null,
+            "problems": ["Ethereum vault: timed out"],
+            "tokens": [{
+                "symbol": "ETH",
+                "denoms": [{
+                    "value": DENOM.to_string(),
+                    "relay_fee_menu": [],
+                    "relay_fee_menu_read": false,
+                    "withdraw_fee": "0"
+                }]
+            }]
+        }),
+    ));
+    {
+        let mut x = w.eth.lock().unwrap();
+        x.logs.clear();
+        x.logs.push(relay_fee_menu_log(&[0u8; 20], &[&[fee_a, fee_b]], BASE + 5));
+        x.leaves.push(leaf_a);
+        let all = x.leaves.clone();
+        x.logs.push(update_log(0, &all, &[leaf_a], BASE + 50));
+    }
+
+    let r1 = ok(&w.b.recover_exits(w.pub_written.clone(), json!([recipient_hex]).to_string(), "20".into()));
+    assert_eq!(r1["added"], 1, "{r1}");
+    let rec1 = w.b.store().load().unwrap()["send_backs"][0].clone();
+    assert_eq!(rec1["exit_commitment"], hex0x(&e_a));
+    assert!(rec1["words_text"].is_null(), "{rec1}");
+    assert_eq!(rec1["words_note"], names_mode::WORDS_NOTE_CURRENT_MENU_UNREAD, "{rec1}");
+
+    // Run 2: normal run (row menu read: [b, a], E1 + E2) with NO other exits to add or repair.
+    // Even with added == 0 and repaired == [], the refreshed words_note must be persisted to disk.
+    w.b.registry_cache = Some((
+        util::now_ms(),
+        json!({
+            "vault": { "exits_possible": true },
+            "tokens": [{
+                "symbol": "ETH",
+                "denoms": [{
+                    "value": DENOM.to_string(),
+                    "relay_fee_menu": [
+                        { "value": fee_b.to_string() },
+                        { "value": fee_a.to_string() }
+                    ],
+                    "relay_fee_menu_read": true,
+                    "withdraw_fee": "0"
+                }]
+            }]
+        }),
+    ));
+    {
+        let mut x = w.eth.lock().unwrap();
+        x.logs.push(relay_fee_menu_log(&[0u8; 20], &[&[fee_b, fee_a]], BASE + 15));
+    }
+
+    let r2 = ok(&w.b.recover_exits(w.pub_written.clone(), json!([recipient_hex]).to_string(), "20".into()));
+    assert_eq!(r2["added"], 0, "{r2}");
+    assert!(r2["repaired"].as_array().unwrap().is_empty(), "note-only refresh must not list in repaired: {r2}");
+    assert_eq!(r2["found"][0]["repaired"], false, "{r2}");
+    assert!(r2["found"][0]["repair_note"].is_null(), "{r2}");
+
+    let rec2 = w.b.store().load().unwrap()["send_backs"][0].clone();
+    assert!(rec2["words_text"].is_null(), "{rec2}");
+    assert_eq!(rec2["words_note"], names_mode::WORDS_NOTE_MOVED_POSITION, "{rec2}");
+    let mut rec1_stripped = rec1.clone();
+    let mut rec2_stripped = rec2.clone();
+    rec1_stripped.as_object_mut().unwrap().remove("words_note");
+    rec2_stripped.as_object_mut().unwrap().remove("words_note");
+    assert_eq!(rec2_stripped, rec1_stripped, "only words_note may change on a note-only refresh");
+}
+
+#[test]
+fn r50_partial_mode_null_fee_choice_and_words_repair_fills_only_nulls() {
+    let recipient = [0xa2u8; 20];
+    let recipient_hex = util::checksum_address(&recipient);
+    let fee_a = 25_000_000_000_000u128;
+    let fee_b = 50_000_000_000_000u128;
+
+    // Case A: partial mode with E1 [[a, b]], E2 [[b, a]] current, only E1 returned.
+    // Neither a nor b may store an unconfirmed fee_choice (both must be null with null words),
+    // while fee 0 keeps fee_choice: 0 and choice-0 words. Readers (found[], sb_view/send_back_status)
+    // work cleanly with fee_choice: null and keep max_relay_fee intact.
+    {
+        let mut w = recover_world("r50-partial-swap-null-choice", true);
+        w.b.registry_cache = Some((
+            util::now_ms(),
+            json!({
+                "partial": true,
+                "vault": null,
+                "problems": ["Ethereum vault: timed out"],
+                "tokens": [{
+                    "symbol": "ETH",
+                    "denoms": [{
+                        "value": DENOM.to_string(),
+                        "relay_fee_menu": [],
+                        "relay_fee_menu_read": false,
+                        "withdraw_fee": "0"
+                    }]
+                }]
+            }),
+        ));
+        let (_, e_a, _, leaf_a) = r40_derive(&w, &w.pub_written, &recipient, fee_a, 0);
+        let (_, e_b, _, leaf_b) = r40_derive(&w, &w.pub_written, &recipient, fee_b, 0);
+        let (_, e_0, _, leaf_0) = r40_derive(&w, &w.pub_written, &recipient, 0, 0);
+        {
+            let mut x = w.eth.lock().unwrap();
+            x.logs.clear();
+            x.logs.push(relay_fee_menu_log(&[0u8; 20], &[&[fee_a, fee_b]], BASE + 5));
+            x.leaves.extend([leaf_a, leaf_b, leaf_0]);
+            let all = x.leaves.clone();
+            x.logs.push(update_log(0, &all, &[leaf_a, leaf_b, leaf_0], BASE + 50));
+        }
+
+        let r1 = ok(&w.b.recover_exits(w.pub_written.clone(), json!([recipient_hex]).to_string(), "20".into()));
+        assert_eq!(r1["added"], 3, "{r1}");
+        let found1 = r1["found"].as_array().unwrap();
+        let fa1 = found1.iter().find(|f| f["exit_commitment"] == hex0x(&e_a)).unwrap();
+        let fb1 = found1.iter().find(|f| f["exit_commitment"] == hex0x(&e_b)).unwrap();
+        let f01 = found1.iter().find(|f| f["exit_commitment"] == hex0x(&e_0)).unwrap();
+        assert!(fa1["fee_choice"].is_null(), "found[] must have fee_choice: null for a: {fa1}");
+        assert!(fb1["fee_choice"].is_null(), "found[] must have fee_choice: null for b: {fb1}");
+        assert_eq!(f01["fee_choice"], 0, "found[] must keep fee_choice: 0 for fee 0: {f01}");
+
+        let sbs1 = w.b.store().load().unwrap()["send_backs"].as_array().cloned().unwrap();
+        let rec_a1 = sbs1.iter().find(|r| r["exit_commitment"] == hex0x(&e_a)).unwrap();
+        let rec_b1 = sbs1.iter().find(|r| r["exit_commitment"] == hex0x(&e_b)).unwrap();
+        let rec_01 = sbs1.iter().find(|r| r["exit_commitment"] == hex0x(&e_0)).unwrap();
+
+        assert!(rec_a1["fee_choice"].is_null(), "{rec_a1}");
+        assert!(rec_a1["words_text"].is_null(), "{rec_a1}");
+        assert_eq!(rec_a1["max_relay_fee"], fee_a.to_string(), "{rec_a1}");
+        assert!(rec_b1["fee_choice"].is_null(), "{rec_b1}");
+        assert!(rec_b1["words_text"].is_null(), "{rec_b1}");
+        assert_eq!(rec_b1["max_relay_fee"], fee_b.to_string(), "{rec_b1}");
+
+        let expected_0 = crate::compare::words_text(
+            &WithdrawTo {
+                chain_id: w.b.cfg.deployment.chain_id,
+                vault: w.b.cfg.deployment.vault,
+                recipient,
+                fee_choice: 0,
+            }
+            .digest(),
+        );
+        assert_eq!(rec_01["fee_choice"], 0, "{rec_01}");
+        assert_eq!(rec_01["words_text"], expected_0, "{rec_01}");
+        assert!(rec_01["words_note"].is_null(), "{rec_01}");
+
+        // sb_view (via send_back_status and send_backs) works cleanly with fee_choice: null.
+        let st_a1 = ok(&w.b.send_back_status(rec_a1["id"].as_str().unwrap().to_owned()));
+        assert_eq!(st_a1["stage"], "recorded", "{st_a1}");
+        assert_eq!(st_a1["relay_fee_text"], "0.000025 ETH", "{st_a1}");
+        assert!(st_a1["words_text"].is_null(), "{st_a1}");
+        let list = ok(&w.b.send_backs());
+        assert_eq!(list["send_backs"].as_array().unwrap().len(), 3, "{list}");
+
+        // Later normal run with E2 [[b, a]] current: both a and b moved position, so both keep
+        // fee_choice: null and words_text: null, with words_note refreshed to moved position.
+        w.b.registry_cache = Some((
+            util::now_ms(),
+            json!({
+                "vault": { "exits_possible": true },
+                "tokens": [{
+                    "symbol": "ETH",
+                    "denoms": [{
+                        "value": DENOM.to_string(),
+                        "relay_fee_menu": [
+                            { "value": fee_b.to_string() },
+                            { "value": fee_a.to_string() }
+                        ],
+                        "relay_fee_menu_read": true,
+                        "withdraw_fee": "0"
+                    }]
+                }]
+            }),
+        ));
+        {
+            let mut x = w.eth.lock().unwrap();
+            x.logs.push(relay_fee_menu_log(&[0u8; 20], &[&[fee_b, fee_a]], BASE + 15));
+        }
+        let r2 = ok(&w.b.recover_exits(w.pub_written.clone(), json!([recipient_hex]).to_string(), "20".into()));
+        assert_eq!(r2["added"], 0, "{r2}");
+        assert!(r2["repaired"].as_array().unwrap().is_empty(), "{r2}");
+        let sbs2 = w.b.store().load().unwrap()["send_backs"].as_array().cloned().unwrap();
+        let rec_a2 = sbs2.iter().find(|r| r["exit_commitment"] == hex0x(&e_a)).unwrap();
+        let rec_b2 = sbs2.iter().find(|r| r["exit_commitment"] == hex0x(&e_b)).unwrap();
+        assert!(rec_a2["fee_choice"].is_null(), "{rec_a2}");
+        assert!(rec_a2["words_text"].is_null(), "{rec_a2}");
+        assert_eq!(rec_a2["words_note"], names_mode::WORDS_NOTE_MOVED_POSITION, "{rec_a2}");
+        assert!(rec_b2["fee_choice"].is_null(), "{rec_b2}");
+        assert!(rec_b2["words_text"].is_null(), "{rec_b2}");
+        assert_eq!(rec_b2["words_note"], names_mode::WORDS_NOTE_MOVED_POSITION, "{rec_b2}");
+    }
+
+    // Case B: partial mode -> later normal run confirms choice -> words repair fills BOTH null
+    // words_text AND null fee_choice; non-null fee_choice on an existing record is NOT overwritten
+    // ("same rule: only nulls"), and private redeem in partial mode gets relay_fee_index: null.
+    {
+        let mut w = recover_world("r50-partial-confirm-and-only-nulls", true);
+        w.b.registry_cache = Some((
+            util::now_ms(),
+            json!({
+                "partial": true,
+                "vault": null,
+                "problems": ["Ethereum vault: timed out"],
+                "tokens": [{
+                    "symbol": "ETH",
+                    "denoms": [{
+                        "value": DENOM.to_string(),
+                        "relay_fee_menu": [],
+                        "relay_fee_menu_read": false,
+                        "withdraw_fee": "0"
+                    }]
+                }]
+            }),
+        ));
+        let (_, e_b0, _, leaf_b0) = r40_derive(&w, &w.pub_written, &recipient, fee_b, 0);
+        let (_, e_b1, nf_b1, leaf_b1) = r40_derive(&w, &w.pub_written, &recipient, fee_b, 1);
+        let (_, e_priv, _, leaf_priv) = r40_derive(&w, &w.priv_written, &recipient, fee_b, 0);
+        {
+            let mut x = w.eth.lock().unwrap();
+            x.logs.clear();
+            x.logs.push(relay_fee_menu_log(&[0u8; 20], &[&[fee_a, fee_b]], BASE + 5));
+            x.leaves.extend([leaf_b0, leaf_b1, leaf_priv]);
+            let all = x.leaves.clone();
+            x.logs.push(update_log(0, &all, &[leaf_b0, leaf_b1, leaf_priv], BASE + 50));
+        }
+
+        // Pre-seed index 1 as a recovered record with words_text: null AND non-null fee_choice: 1
+        // to verify the repair never overwrites a non-null fee_choice.
+        let seeded_nonnull_fc = json!({
+            "id": "sb-seeded-nonnull-fc",
+            "created": 123456,
+            "deployment": w.b.cfg.deployment.name,
+            "account": w.pub_written,
+            "symbol": "ETH",
+            "decimals": 18,
+            "eth_token": eth::addr_hex(&[0u8; 20]),
+            "definition": w.b.cfg.deployment.tokens[0].definition,
+            "denom_index": 0,
+            "denom": DENOM.to_string(),
+            "recipient": recipient_hex,
+            "fee_choice": 1,
+            "fee_from": Value::Null,
+            "max_relay_fee": fee_b.to_string(),
+            "withdraw_fee": "0",
+            "key_index": 1,
+            "index_key": format!("sendback/{}/{}/{}/{}/{}", w.pub_written, eth::addr_hex(&[0u8; 20]), DENOM, eth::addr_hex(&recipient), fee_b),
+            "exit_commitment": hex0x(&e_b1),
+            "release_nullifier": hex0x(&nf_b1),
+            "exit_leaf": hex0x(&leaf_b1),
+            "words_text": Value::Null,
+            "words_note": names_mode::WORDS_NOTE_CURRENT_MENU_UNREAD,
+            "burn_block": Value::Null,
+            "scanned_to": 0,
+            "stage": "burned",
+            "source": "recovered",
+        });
+        {
+            let mut all = w.b.store().load().unwrap();
+            all["send_backs"] = json!([seeded_nonnull_fc]);
+            w.b.store().save(&all).unwrap();
+        }
+
+        // Run 1 (partial mode): index 0 is recovered with fee_choice: null and words_text: null.
+        let r1 = ok(&w.b.recover_exits(w.pub_written.clone(), json!([recipient_hex]).to_string(), "20".into()));
+        assert_eq!(r1["added"], 1, "{r1}");
+        let sbs1 = w.b.store().load().unwrap()["send_backs"].as_array().cloned().unwrap();
+        let rec0_before = sbs1.iter().find(|r| r["exit_commitment"] == hex0x(&e_b0)).unwrap().clone();
+        assert!(rec0_before["fee_choice"].is_null(), "{rec0_before}");
+        assert!(rec0_before["words_text"].is_null(), "{rec0_before}");
+
+        // Private redeem in partial mode also gets relay_fee_index: null and found[].fee_choice: null.
+        let pr1 = ok(&w.b.recover_exits(w.priv_written.clone(), json!([recipient_hex]).to_string(), "20".into()));
+        assert_eq!(pr1["added"], 1, "{pr1}");
+        assert_eq!(pr1["found"][0]["exit_commitment"], hex0x(&e_priv));
+        assert!(pr1["found"][0]["fee_choice"].is_null(), "{pr1}");
+        let plan = w.b.store().load().unwrap()["redeems"][0].clone();
+        assert!(plan["relay_fee_index"].is_null(), "partial-mode redeem must store relay_fee_index: null: {plan}");
+
+        // Run 2 (normal mode, current [a, b], E1 [[a, b]]): confirms choice 2 for fee_b.
+        w.b.registry_cache = Some((
+            util::now_ms(),
+            json!({
+                "vault": { "exits_possible": true },
+                "tokens": [{
+                    "symbol": "ETH",
+                    "denoms": [{
+                        "value": DENOM.to_string(),
+                        "relay_fee_menu": [
+                            { "value": fee_a.to_string() },
+                            { "value": fee_b.to_string() }
+                        ],
+                        "relay_fee_menu_read": true,
+                        "withdraw_fee": "0"
+                    }]
+                }]
+            }),
+        ));
+        let r2 = ok(&w.b.recover_exits(w.pub_written.clone(), json!([recipient_hex]).to_string(), "20".into()));
+        assert_eq!(r2["added"], 0, "{r2}");
+        assert_eq!(r2["repaired"].as_array().unwrap().len(), 2, "{r2}");
+
+        let expected_2 = crate::compare::words_text(
+            &WithdrawTo {
+                chain_id: w.b.cfg.deployment.chain_id,
+                vault: w.b.cfg.deployment.vault,
+                recipient,
+                fee_choice: 2,
+            }
+            .digest(),
+        );
+        let sbs2 = w.b.store().load().unwrap()["send_backs"].as_array().cloned().unwrap();
+        let rec0_after = sbs2.iter().find(|r| r["exit_commitment"] == hex0x(&e_b0)).unwrap().clone();
+        let rec1_after = sbs2.iter().find(|r| r["exit_commitment"] == hex0x(&e_b1)).unwrap().clone();
+
+        // Index 0 (was fee_choice: null) gets BOTH words_text AND fee_choice: 2 filled in.
+        assert_eq!(rec0_after["fee_choice"], 2, "words repair must fill null fee_choice: {rec0_after}");
+        assert_eq!(rec0_after["words_text"], expected_2, "{rec0_after}");
+        assert!(rec0_after["words_note"].is_null(), "{rec0_after}");
+        let mut r0_before_s = rec0_before.clone();
+        let mut r0_after_s = rec0_after.clone();
+        for k in ["words_text", "words_note", "fee_choice"] {
+            r0_before_s.as_object_mut().unwrap().remove(k);
+            r0_after_s.as_object_mut().unwrap().remove(k);
+        }
+        assert_eq!(r0_after_s, r0_before_s, "only words_text, words_note, and null fee_choice may change");
+
+        // Index 1 (already had non-null fee_choice: 1) gets words_text filled in, keeping fee_choice: 1.
+        assert_eq!(rec1_after["fee_choice"], 1, "repair must not overwrite a non-null fee_choice: {rec1_after}");
+        assert_eq!(rec1_after["words_text"], expected_2, "{rec1_after}");
+        assert!(rec1_after["words_note"].is_null(), "{rec1_after}");
+    }
+}
+
+// ── Round 51: follow-ups from the round 50 review ───────────────────────────
+
+#[test]
+fn r51_words_repair_syncs_fee_from_only_when_fee_choice_is_null() {
+    let recipient = [0xb1u8; 20];
+    let recipient_hex = util::checksum_address(&recipient);
+    let fee_old = 15_000_000_000_000u128;
+    let fee_a = 25_000_000_000_000u128;
+    let fee_b = 50_000_000_000_000u128;
+
+    let mut w = recover_world("r51-fee-from-sync-and-numeric-guard", true);
+    let (_, e_old, _, leaf_old) = r40_derive(&w, &w.pub_written, &recipient, fee_old, 0);
+    let (_, e_b_num, nf_b_num, leaf_b_num) = r40_derive(&w, &w.pub_written, &recipient, fee_b, 0);
+    let (_, e_old_num, nf_old_num, leaf_old_num) = r40_derive(&w, &w.pub_written, &recipient, fee_old, 1);
+
+    // Run 1: partial mode where E1 [[old, b]] is the latest event returned.
+    // fee_old (index 0) is recovered as fee_choice: null, fee_from: null (treated as latest event).
+    // Meanwhile, pre-seed two recovered records with numeric fee_choice values AND contrasting fee_from
+    // values so we verify repair never touches either fee_choice or fee_from when fee_choice is a number:
+    //   - e_b_num: fee_choice: 1, fee_from: "earlier menu" (confirmed current-menu spec has Some(2), None)
+    //   - e_old_num: fee_choice: 4, fee_from: null (confirmed earlier-menu spec has None, Some("earlier menu"))
+    w.b.registry_cache = Some((
+        util::now_ms(),
+        json!({
+            "partial": true,
+            "vault": null,
+            "problems": ["Ethereum vault: timed out"],
+            "tokens": [{
+                "symbol": "ETH",
+                "denoms": [{
+                    "value": DENOM.to_string(),
+                    "relay_fee_menu": [],
+                    "relay_fee_menu_read": false,
+                    "withdraw_fee": "0"
+                }]
+            }]
+        }),
+    ));
+    {
+        let mut x = w.eth.lock().unwrap();
+        x.logs.clear();
+        x.logs.push(relay_fee_menu_log(&[0u8; 20], &[&[fee_old, fee_b]], BASE + 5));
+        x.leaves.extend([leaf_old, leaf_b_num, leaf_old_num]);
+        let all = x.leaves.clone();
+        x.logs.push(update_log(0, &all, &[leaf_old, leaf_b_num, leaf_old_num], BASE + 50));
+    }
+    {
+        let seeded = json!([
+            {
+                "id": "sb-r51-num-current",
+                "created": 123456,
+                "deployment": w.b.cfg.deployment.name,
+                "account": w.pub_written,
+                "symbol": "ETH",
+                "decimals": 18,
+                "eth_token": eth::addr_hex(&[0u8; 20]),
+                "definition": w.b.cfg.deployment.tokens[0].definition,
+                "denom_index": 0,
+                "denom": DENOM.to_string(),
+                "recipient": recipient_hex,
+                "fee_choice": 1,
+                "fee_from": "earlier menu",
+                "max_relay_fee": fee_b.to_string(),
+                "withdraw_fee": "0",
+                "key_index": 0,
+                "index_key": format!("sendback/{}/{}/{}/{}/{}", w.pub_written, eth::addr_hex(&[0u8; 20]), DENOM, eth::addr_hex(&recipient), fee_b),
+                "exit_commitment": hex0x(&e_b_num),
+                "release_nullifier": hex0x(&nf_b_num),
+                "exit_leaf": hex0x(&leaf_b_num),
+                "words_text": Value::Null,
+                "words_note": names_mode::WORDS_NOTE_CURRENT_MENU_UNREAD,
+                "burn_block": Value::Null,
+                "scanned_to": 0,
+                "stage": "burned",
+                "source": "recovered",
+            },
+            {
+                "id": "sb-r51-num-earlier",
+                "created": 123457,
+                "deployment": w.b.cfg.deployment.name,
+                "account": w.pub_written,
+                "symbol": "ETH",
+                "decimals": 18,
+                "eth_token": eth::addr_hex(&[0u8; 20]),
+                "definition": w.b.cfg.deployment.tokens[0].definition,
+                "denom_index": 0,
+                "denom": DENOM.to_string(),
+                "recipient": recipient_hex,
+                "fee_choice": 4,
+                "fee_from": Value::Null,
+                "max_relay_fee": fee_old.to_string(),
+                "withdraw_fee": "0",
+                "key_index": 1,
+                "index_key": format!("sendback/{}/{}/{}/{}/{}", w.pub_written, eth::addr_hex(&[0u8; 20]), DENOM, eth::addr_hex(&recipient), fee_old),
+                "exit_commitment": hex0x(&e_old_num),
+                "release_nullifier": hex0x(&nf_old_num),
+                "exit_leaf": hex0x(&leaf_old_num),
+                "words_text": Value::Null,
+                "words_note": names_mode::WORDS_NOTE_CURRENT_MENU_UNREAD,
+                "burn_block": Value::Null,
+                "scanned_to": 0,
+                "stage": "burned",
+                "source": "recovered",
+            }
+        ]);
+        let mut all = w.b.store().load().unwrap();
+        all["send_backs"] = seeded;
+        w.b.store().save(&all).unwrap();
+    }
+
+    let r1 = ok(&w.b.recover_exits(w.pub_written.clone(), json!([recipient_hex]).to_string(), "20".into()));
+    assert_eq!(r1["added"], 1, "{r1}");
+    let sbs1 = w.b.store().load().unwrap()["send_backs"].as_array().cloned().unwrap();
+    let rec_old1 = sbs1.iter().find(|r| r["exit_commitment"] == hex0x(&e_old)).unwrap();
+    assert!(rec_old1["fee_choice"].is_null(), "{rec_old1}");
+    assert!(rec_old1["fee_from"].is_null(), "partial mode latest-event fee starts with fee_from: null: {rec_old1}");
+    assert!(rec_old1["words_text"].is_null(), "{rec_old1}");
+
+    // Run 2: normal run where E2 [[a, b]] is current (so fee_b is confirmed current choice 2 and
+    // fee_old is confirmed earlier-menu choice 1).
+    w.b.registry_cache = Some((
+        util::now_ms(),
+        json!({
+            "vault": { "exits_possible": true },
+            "tokens": [{
+                "symbol": "ETH",
+                "denoms": [{
+                    "value": DENOM.to_string(),
+                    "relay_fee_menu": [
+                        { "value": fee_a.to_string() },
+                        { "value": fee_b.to_string() }
+                    ],
+                    "relay_fee_menu_read": true,
+                    "withdraw_fee": "0"
+                }]
+            }]
+        }),
+    ));
+    {
+        let mut x = w.eth.lock().unwrap();
+        x.logs.push(relay_fee_menu_log(&[0u8; 20], &[&[fee_a, fee_b]], BASE + 15));
+    }
+
+    let r2 = ok(&w.b.recover_exits(w.pub_written.clone(), json!([recipient_hex]).to_string(), "20".into()));
+    assert_eq!(r2["added"], 0, "{r2}");
+    assert_eq!(r2["repaired"].as_array().unwrap().len(), 3, "{r2}");
+
+    let expected_1 = crate::compare::words_text(
+        &WithdrawTo {
+            chain_id: w.b.cfg.deployment.chain_id,
+            vault: w.b.cfg.deployment.vault,
+            recipient,
+            fee_choice: 1,
+        }
+        .digest(),
+    );
+    let expected_2 = crate::compare::words_text(
+        &WithdrawTo {
+            chain_id: w.b.cfg.deployment.chain_id,
+            vault: w.b.cfg.deployment.vault,
+            recipient,
+            fee_choice: 2,
+        }
+        .digest(),
+    );
+
+    let sbs2 = w.b.store().load().unwrap()["send_backs"].as_array().cloned().unwrap();
+    let rec_old2 = sbs2.iter().find(|r| r["exit_commitment"] == hex0x(&e_old)).unwrap();
+    let rec_b_num2 = sbs2.iter().find(|r| r["exit_commitment"] == hex0x(&e_b_num)).unwrap();
+    let rec_old_num2 = sbs2.iter().find(|r| r["exit_commitment"] == hex0x(&e_old_num)).unwrap();
+
+    // Null fee_choice record whose fee moved off the current menu gets words_text + matching
+    // earlier-menu pair (fee_choice: null, fee_from: "earlier menu").
+    assert!(rec_old2["fee_choice"].is_null(), "{rec_old2}");
+    assert_eq!(
+        rec_old2["fee_from"], "earlier menu",
+        "null fee_choice repair must sync fee_from to match freshly recovered earlier-menu record: {rec_old2}"
+    );
+    assert_eq!(rec_old2["words_text"], expected_1, "{rec_old2}");
+    assert!(rec_old2["words_note"].is_null(), "{rec_old2}");
+
+    // Numeric fee_choice records keep BOTH fee_choice AND fee_from untouched even when spec differs.
+    assert_eq!(rec_b_num2["fee_choice"], 1, "numeric fee_choice must be kept: {rec_b_num2}");
+    assert_eq!(rec_b_num2["fee_from"], "earlier menu", "fee_from beside numeric fee_choice must be kept: {rec_b_num2}");
+    assert_eq!(rec_b_num2["words_text"], expected_2, "{rec_b_num2}");
+    assert!(rec_b_num2["words_note"].is_null(), "{rec_b_num2}");
+
+    assert_eq!(rec_old_num2["fee_choice"], 4, "numeric fee_choice must be kept: {rec_old_num2}");
+    assert!(rec_old_num2["fee_from"].is_null(), "fee_from beside numeric fee_choice must be kept: {rec_old_num2}");
+    assert_eq!(rec_old_num2["words_text"], expected_1, "{rec_old_num2}");
+    assert!(rec_old_num2["words_note"].is_null(), "{rec_old_num2}");
+}
+
+#[test]
+fn r51_words_note_refreshes_only_from_complete_history_read() {
+    let recipient = [0xb2u8; 20];
+    let recipient_hex = util::checksum_address(&recipient);
+    let fee_a = 25_000_000_000_000u128;
+    let fee_b = 50_000_000_000_000u128;
+    let fee_m1 = 10_000_000_000_000u128;
+    let fee_m2 = 20_000_000_000_000u128;
+    let denom1 = DENOM * 10;
+
+    let mut w = recover_world("r51-words-note-complete-history-only", true);
+    let (_, e_a, _, leaf_a) = r40_derive(&w, &w.pub_written, &recipient, fee_a, 0);
+
+    let set_reg_1denom = |w: &mut RecoverWorld| {
+        w.b.registry_cache = Some((
+            util::now_ms(),
+            json!({
+                "vault": { "exits_possible": true },
+                "tokens": [{
+                    "symbol": "ETH",
+                    "denoms": [{
+                        "value": DENOM.to_string(),
+                        "relay_fee_menu": [
+                            { "value": fee_b.to_string() },
+                            { "value": fee_a.to_string() }
+                        ],
+                        "relay_fee_menu_read": true,
+                        "withdraw_fee": "0"
+                    }]
+                }]
+            }),
+        ));
+    };
+    set_reg_1denom(&mut w);
+
+    // Run 1: normal run with eth_getLogs failing -> stores words_text: null and HISTORY_UNREAD note.
+    {
+        let mut x = w.eth.lock().unwrap();
+        x.logs.clear();
+        x.fail_logs_topic.insert(
+            crate::vault::relay_fee_menu_set_topic(),
+            "eth_getLogs temporary error".to_owned(),
+        );
+        x.leaves.push(leaf_a);
+        let all = x.leaves.clone();
+        x.logs.push(update_log(0, &all, &[leaf_a], BASE + 50));
+    }
+    let r1 = ok(&w.b.recover_exits(w.pub_written.clone(), json!([recipient_hex]).to_string(), "20".into()));
+    assert_eq!(r1["added"], 1, "{r1}");
+    let rec1 = w.b.store().load().unwrap()["send_backs"][0].clone();
+    assert_eq!(rec1["exit_commitment"], hex0x(&e_a));
+    assert!(rec1["words_text"].is_null(), "{rec1}");
+    assert_eq!(rec1["words_note"], names_mode::WORDS_NOTE_HISTORY_UNREAD, "{rec1}");
+
+    // Run 2: normal run whose RPC history lags (only E1 [[a, b]] returned vs current [b, a]).
+    // History is incomplete -> must NOT refresh stored HISTORY_UNREAD note to HISTORY_DISAGREES.
+    {
+        let mut x = w.eth.lock().unwrap();
+        x.fail_logs_topic.clear();
+        x.logs.clear();
+        x.logs.push(relay_fee_menu_log(&[0u8; 20], &[&[fee_a, fee_b]], BASE + 5));
+        let all = x.leaves.clone();
+        x.logs.push(update_log(0, &all, &[leaf_a], BASE + 50));
+    }
+    let r2 = ok(&w.b.recover_exits(w.pub_written.clone(), json!([recipient_hex]).to_string(), "20".into()));
+    assert_eq!(r2["added"], 0, "{r2}");
+    assert!(r2["repaired"].as_array().unwrap().is_empty(), "{r2}");
+    let rec2 = w.b.store().load().unwrap()["send_backs"][0].clone();
+    assert_eq!(rec2, rec1, "incomplete history run must leave stale words_note unchanged");
+
+    // Run 3: normal run with complete history (E1 [[a, b]] + E2 [[b, a]], matching current [b, a]).
+    // Must refresh the stale note to WORDS_NOTE_MOVED_POSITION and persist it without adding to repaired.
+    {
+        let mut x = w.eth.lock().unwrap();
+        x.logs.push(relay_fee_menu_log(&[0u8; 20], &[&[fee_b, fee_a]], BASE + 15));
+    }
+    let r3 = ok(&w.b.recover_exits(w.pub_written.clone(), json!([recipient_hex]).to_string(), "20".into()));
+    assert_eq!(r3["added"], 0, "{r3}");
+    assert!(r3["repaired"].as_array().unwrap().is_empty(), "{r3}");
+    let rec3 = w.b.store().load().unwrap()["send_backs"][0].clone();
+    assert!(rec3["words_text"].is_null(), "{rec3}");
+    assert_eq!(
+        rec3["words_note"],
+        names_mode::WORDS_NOTE_MOVED_POSITION,
+        "complete history run must refresh stale words_note to moved position: {rec3}"
+    );
+    let mut rec1_stripped = rec1.clone();
+    let mut rec3_stripped = rec3.clone();
+    rec1_stripped.as_object_mut().unwrap().remove("words_note");
+    rec3_stripped.as_object_mut().unwrap().remove("words_note");
+    assert_eq!(rec3_stripped, rec1_stripped, "note-only refresh must change only words_note");
+
+    // Run 4a: normal run where eth_getLogs fails again -> must leave MOVED_POSITION unchanged
+    // (never flip back to HISTORY_UNREAD).
+    {
+        let mut x = w.eth.lock().unwrap();
+        x.fail_logs_topic.insert(
+            crate::vault::relay_fee_menu_set_topic(),
+            "eth_getLogs down again".to_owned(),
+        );
+    }
+    let r4a = ok(&w.b.recover_exits(w.pub_written.clone(), json!([recipient_hex]).to_string(), "20".into()));
+    assert_eq!(r4a["added"], 0, "{r4a}");
+    assert!(r4a["repaired"].as_array().unwrap().is_empty(), "{r4a}");
+    let rec4a = w.b.store().load().unwrap()["send_backs"][0].clone();
+    assert_eq!(rec4a, rec3, "failed eth_getLogs run must leave stored moved-position note unchanged");
+
+    // Run 4b: normal run where RPC lags (only E1 [[a, b]] returned vs current [b, a]) ->
+    // must leave MOVED_POSITION unchanged (never flip to HISTORY_DISAGREES).
+    {
+        let mut x = w.eth.lock().unwrap();
+        x.fail_logs_topic.clear();
+        x.logs.clear();
+        x.logs.push(relay_fee_menu_log(&[0u8; 20], &[&[fee_a, fee_b]], BASE + 5));
+        let all = x.leaves.clone();
+        x.logs.push(update_log(0, &all, &[leaf_a], BASE + 50));
+    }
+    let r4b = ok(&w.b.recover_exits(w.pub_written.clone(), json!([recipient_hex]).to_string(), "20".into()));
+    assert_eq!(r4b["added"], 0, "{r4b}");
+    assert!(r4b["repaired"].as_array().unwrap().is_empty(), "{r4b}");
+    let rec4b = w.b.store().load().unwrap()["send_backs"][0].clone();
+    assert_eq!(rec4b, rec3, "lagging history run must leave stored moved-position note unchanged");
+
+    // Run 4c: normal run where RPC returns zero menu events while current menu is non-empty ->
+    // must leave MOVED_POSITION unchanged (never flip to HISTORY_UNREAD).
+    {
+        let mut x = w.eth.lock().unwrap();
+        x.logs.clear();
+        let all = x.leaves.clone();
+        x.logs.push(update_log(0, &all, &[leaf_a], BASE + 50));
+    }
+    let r4c = ok(&w.b.recover_exits(w.pub_written.clone(), json!([recipient_hex]).to_string(), "20".into()));
+    assert_eq!(r4c["added"], 0, "{r4c}");
+    assert!(r4c["repaired"].as_array().unwrap().is_empty(), "{r4c}");
+    let rec4c = w.b.store().load().unwrap()["send_backs"][0].clone();
+    assert_eq!(rec4c, rec3, "empty-events incomplete run must leave stored moved-position note unchanged");
+
+    // Run 4d: per-token completeness check with two denominations: denom 0 matches latest event
+    // ([b, a]) while denom 1 disagrees (vault [m2] vs event [m1]). Even though denom 0's own row
+    // matches, the token's history is incomplete, so denom 0's moved-position note must stay intact.
+    w.b.registry_cache = Some((
+        util::now_ms(),
+        json!({
+            "vault": { "exits_possible": true },
+            "tokens": [{
+                "symbol": "ETH",
+                "denoms": [
+                    {
+                        "value": DENOM.to_string(),
+                        "relay_fee_menu": [
+                            { "value": fee_b.to_string() },
+                            { "value": fee_a.to_string() }
+                        ],
+                        "relay_fee_menu_read": true,
+                        "withdraw_fee": "0"
+                    },
+                    {
+                        "value": denom1.to_string(),
+                        "relay_fee_menu": [{ "value": fee_m2.to_string() }],
+                        "relay_fee_menu_read": true,
+                        "withdraw_fee": "0"
+                    }
+                ]
+            }]
+        }),
+    ));
+    {
+        let mut x = w.eth.lock().unwrap();
+        x.logs.clear();
+        x.logs.push(relay_fee_menu_log(&[0u8; 20], &[&[fee_a, fee_b], &[fee_m1]], BASE + 5));
+        x.logs.push(relay_fee_menu_log(&[0u8; 20], &[&[fee_b, fee_a], &[fee_m1]], BASE + 15));
+        let all = x.leaves.clone();
+        x.logs.push(update_log(0, &all, &[leaf_a], BASE + 50));
+    }
+    let r4d = ok(&w.b.recover_exits(w.pub_written.clone(), json!([recipient_hex]).to_string(), "20".into()));
+    assert_eq!(r4d["added"], 0, "{r4d}");
+    assert!(r4d["repaired"].as_array().unwrap().is_empty(), "{r4d}");
+    let rec4d = w.b.store().load().unwrap()["send_backs"][0].clone();
+    assert_eq!(rec4d, rec3, "per-token incomplete history must leave stored moved-position note unchanged");
 }

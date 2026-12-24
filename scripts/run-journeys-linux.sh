@@ -193,7 +193,7 @@ step_tools() {
 # ------------------------------------------------------------------------------------------------------ runtime
 glibc_ok() {  # the portable bundle needs glibc >= 2.38
   local v; v=$(getconf GNU_LIBC_VERSION 2>/dev/null | awk '{print $2}')
-  [ -n "$v" ] && [ "$(printf '%s\n2.38\n' "$v" | sort -V | head -1)" = 2.38 ]
+  [ -n "$v" ] && [ "$(printf '%s\n2.38\n' "$v" | sort -V | sed -n 1p)" = 2.38 ]
 }
 runtime() {
   case "${RUNTIME:-auto}" in
@@ -322,7 +322,7 @@ step_setup() {
   sleep 8
   "$NODE" "$KIT/ui.mjs" "shot:$WORK/setup/first-start.png" >/dev/null 2>&1
   "$NODE" "$KIT/ui.mjs" obj:sidebar.section.2 >/dev/null 2>&1; sleep 5
-  mod=$(ls "$WORK/out"/*.lgx | grep -v lez_bridge_ui | head -1); ui=$(ls "$WORK/out"/*lez_bridge_ui*.lgx | head -1)
+  mod=$(ls "$WORK/out"/*.lgx | grep -v lez_bridge_ui | sed -n 1p); ui=$(ls "$WORK/out"/*lez_bridge_ui*.lgx | sed -n 1p)
   deps=$(ls "$WORK/deps"/*.lgx 2>/dev/null | paste -sd, -)
   "$NODE" "$WORK/setup/pm-install.mjs" --local "${deps:+$deps,}$mod,$ui" 2>&1 | cut -c1-240
   "$NODE" "$KIT/ui.mjs" "shot:$WORK/setup/installed.png" >/dev/null 2>&1
@@ -437,9 +437,9 @@ step_journeys() {
   from=$(cat "$WORK/profile/home-from")
   for j in "$JD"/*.journey; do
     name=$(basename "$j" .journey); total=$((total + 1))
-    size=$(sed -n 's/^# *size: *//p' "$j" | head -1); [ -n "$size" ] || size="1280 800"
-    seed=$(sed -n 's/^# *seed-positions: *//p' "$j" | head -1)
-    blk=$(sed -n 's/^# *seed-lez-blocks: *//p' "$j" | head -1)
+    size=$(sed -n 's/^# *size: *//p' "$j" | sed -n 1p); [ -n "$size" ] || size="1280 800"
+    seed=$(sed -n 's/^# *seed-positions: *//p' "$j" | sed -n 1p)
+    blk=$(sed -n 's/^# *seed-lez-blocks: *//p' "$j" | sed -n 1p)
     # Its own HOME: a fresh copy of the setup HOME, with the setup run's path in its .config text files rewritten.
     H=$WORK/homes/$name; rm -rf "$H"; cp -a "$WORK/profile/home" "$H"; chmod -R u+w "$H"
     if [ -d "$H/.config" ]; then

@@ -689,7 +689,7 @@ mod tests {
         assert!(st1.waiting(now_s()));
 
         // Reload / subsequent read keeps exact same draw.
-        clock.advance_s(60);
+        clock.advance_s(st1.remaining_s(now_s()).saturating_sub(1).min(60));
         let (st2, changed2) = ensure_exit_release_after(&mut exit, 1_000, now_s()).unwrap();
         assert!(!changed2);
         assert_eq!(st2.ready_at, st1.ready_at);

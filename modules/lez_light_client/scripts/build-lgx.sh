@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 # Builds the lez_light_client module lgx with its build identity, the same way as
 # modules/build-lgx.sh does for lez_bridge: the short git commit and the UTC date go into
-# rust-lib/build-id.txt (config().build; a module build refuses to run without it). Nix builds a
+# rust-lib/build-id.txt (config().build; without it a module build is named v<version>, as the
+# catalog's release build is). Nix builds a
 # git checkout from its tracked files only, and build-id.txt is not tracked, so the module
 # folder is copied to a scratch directory (no .git) and built there. Build host only (Nix).
 #

@@ -375,8 +375,7 @@ impl<C: Chain, B: Beacon, S: Submitter, K: Clock> Follower<C, B, S, K> {
         let now = self.clock.now_ms();
         match sent {
             Sent::Applied { tx, block, fee } => {
-                self.status.count("submitted");
-                self.status.last_tx(what, tx.as_deref(), block, fee, now);
+                self.status.applied(what, tx.as_deref(), block, fee, now);
                 let (after, s) = self.read_store()?;
                 let prev_slot = Store::decode(raw).map(|p| p.slot).unwrap_or(0);
                 // the slots let anyone compute latency from the log alone (README, R10)

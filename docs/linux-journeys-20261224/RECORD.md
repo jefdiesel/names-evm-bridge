@@ -5,7 +5,8 @@
 - Date: 2026-12-24. Final run 11:24:37 to 11:33:13 UTC.
 - Script: `scripts/run-journeys-linux.sh`, run as `KIT=<kit scripts folder> scripts/run-journeys-linux.sh modules all` (the run used an archive of commit 56847771's `modules/`).
   - After the final run, only comments in its header changed (the result-line wording and the "Needs" list).
-  - The copy that ran has md5 `78a35392e0c0878cb559a8e57c4560c4`; this copy has `bd657e4d9dc1c7f2ba1cd9e823d5c872`.
+  - Later the same day, five lines that took a first line with `| head -1` were changed to `| sed -n 1p`, which reads to the end (the repository's pipe check, `lez-bridge/scripts/test-pipe-readers.sh`, refuses a reader that exits early). They pick the same line, so the run would be the same.
+  - The copy that ran has md5 `78a35392e0c0878cb559a8e57c4560c4`; this copy has `31cd88da251a19d4c53916629b5ea9dd`.
 - Logs: `logs/` in this folder.
 
 ## Box

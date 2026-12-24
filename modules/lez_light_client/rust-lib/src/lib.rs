@@ -50,11 +50,13 @@ use std::sync::Arc;
 pub const MODULE_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const FEATURES: [&str; 9] = ["read", "is_recorded", "follower", "submit_update", "attest_storage", "attest_account", "attest_log", "follower_job", "build_id"];
 
-/// The handoff-capable instance on the bridge's public demo chain (its follower runs there), the
-/// default until a LEZ testnet 0.4 instance exists.
-pub const DEFAULT_SEQUENCER: &str = "https://lez.nameswallet.app/";
-pub const DEFAULT_PROGRAM: &str = "9Wb7sBxsHBV1RPhHj4qPhQaRaiNn72L7EFjAsQdmuhNR";
-pub const DEFAULT_INSTANCE: &str = "0xe4b7d26a10ec6c712759dc0ce887c57425901229bee42f7f6465683cc0363600";
+/// The instance on the public Logos testnet (LEZ v0.4.1), deployed 2026-12-24 (`docs/lc-testnet-20261224.md`;
+/// program and endpoint as in `networks/logos-testnet.json`); a follower keeps it following Sepolia. The
+/// earlier default, the bridge demo chain's instance (`https://lez.nameswallet.app/`, program
+/// `9Wb7sBxs…NR`, instance `0xe4b7d26a…3600`), is still read with `set_sequencer` and `set_instance`.
+pub const DEFAULT_SEQUENCER: &str = "https://testnet.lez.logos.co";
+pub const DEFAULT_PROGRAM: &str = "HmzVnCcry6iRVsZKV6EJJJ8GKTmErmSg9d4WgPgvKFS4";
+pub const DEFAULT_INSTANCE: &str = "0xf55aff0b2e22008dced7f4b1953fe6fd124f39a63d25005556292f929fc32b25";
 pub const DEFAULT_BEACON: &str = "https://lodestar-sepolia.chainsafe.io";
 
 

@@ -2185,6 +2185,7 @@ impl Bridge {
         let exits_possible = reg["vault"]["exits_possible"] == true;
         let mut paid_dropped = 0u64;
         let mut added = 0u64;
+        let mut notes_refreshed = false;
         let mut repaired_out: Vec<Value> = Vec::new();
         let mut found_out = Vec::new();
         let mut handled_e: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -2218,7 +2219,7 @@ impl Bridge {
                 Value,
                 bool,
                 bool,
-                Option<&'static str>,
+                Option<String>,
             ) = if let Some(existing) = existing_by_e.get(&e_key).cloned() {
                 match existing {
                     ExistingExit::SendBack { idx, id: existing_id, stage: existing_stage } => {
@@ -2273,21 +2274,33 @@ impl Bridge {
                             (existing_stage, bb, false)
                         };
                         let mut words_repaired = false;
-                        if let Some(choice) = spec.words_fee_choice {
+                        {
                             let sb = &mut all["send_backs"][idx];
                             if sb["source"] == "recovered" && sb["words_text"].is_null() {
-                                let w = crate::withdraw::WithdrawTo {
-                                    chain_id: d.chain_id,
-                                    vault: d.vault,
-                                    recipient: spec.recipient,
-                                    fee_choice: choice,
-                                };
-                                sb["words_text"] = json!(crate::compare::words_text(&w.digest()));
-                                sb["words_note"] = Value::Null;
-                                words_repaired = true;
+                                if let Some(choice) = spec.words_fee_choice {
+                                    let w = crate::withdraw::WithdrawTo {
+                                        chain_id: d.chain_id,
+                                        vault: d.vault,
+                                        recipient: spec.recipient,
+                                        fee_choice: choice,
+                                    };
+                                    sb["words_text"] = json!(crate::compare::words_text(&w.digest()));
+                                    sb["words_note"] = Value::Null;
+                                    if sb["fee_choice"].is_null() {
+                                        sb["fee_choice"] = json!(spec.fee_choice);
+                                        sb["fee_from"] = json!(spec.fee_from);
+                                    }
+                                    words_repaired = true;
+                                } else if spec.menu_read && spec.history_complete {
+                                    let new_note = json!(spec.words_note.unwrap_or(WORDS_NOTE_HISTORY_UNREAD));
+                                    if sb["words_note"] != new_note {
+                                        sb["words_note"] = new_note;
+                                        notes_refreshed = true;
+                                    }
+                                }
                             }
                         }
-                        if words_repaired && !reverted_repaired {
+                        if words_repaired {
                             repaired_out.push(json!({
                                 "id": existing_id,
                                 "kind": "send_back",
@@ -2297,12 +2310,16 @@ impl Bridge {
                                 "note": REPAIRED_MISSING_WORDS_NOTE,
                             }));
                         }
-                        let (was_repaired, repair_note) = if reverted_repaired {
-                            (true, Some(REPAIRED_REVERTED_SEND_BACK_NOTE))
-                        } else if words_repaired {
-                            (true, Some(REPAIRED_MISSING_WORDS_NOTE))
-                        } else {
-                            (false, None)
+                        let (was_repaired, repair_note) = match (reverted_repaired, words_repaired) {
+                            (true, true) => (
+                                true,
+                                Some(format!(
+                                    "{REPAIRED_REVERTED_SEND_BACK_NOTE}; {REPAIRED_MISSING_WORDS_NOTE}"
+                                )),
+                            ),
+                            (true, false) => (true, Some(REPAIRED_REVERTED_SEND_BACK_NOTE.to_owned())),
+                            (false, true) => (true, Some(REPAIRED_MISSING_WORDS_NOTE.to_owned())),
+                            (false, false) => (false, None),
                         };
                         (existing_id, "send_back".to_owned(), out_stage, bb, false, was_repaired, repair_note)
                     }
@@ -2336,7 +2353,7 @@ impl Bridge {
                                     json!(b),
                                     false,
                                     true,
-                                    Some(REPAIRED_UNANSWERED_REDEEM_NOTE),
+                                    Some(REPAIRED_UNANSWERED_REDEEM_NOTE.to_owned()),
                                 )
                             } else {
                                 let bb = all["redeems"][plan_idx]["pieces"][piece_idx]["burn_block"].clone();
@@ -2598,7 +2615,7 @@ impl Bridge {
             }));
         }
 
-        if added > 0 || !repaired_out.is_empty() {
+        if added > 0 || !repaired_out.is_empty() || notes_refreshed {
             store.save(&all)?;
         }
 
@@ -2768,7 +2785,7 @@ pub(crate) fn parse_recover_eth_dests(eth_dests: &str, vault: &[u8; 20]) -> Resu
 pub(crate) fn exit_recovery_limits() -> Value {
     json!([
         "Recovery needs your Names Wallet credentials plus the Ethereum withdrawal address(es) you sent back to (1 to 8 addresses): nothing on chain names the Ethereum recipient.",
-        "Fee choices from every relay-fee menu the vault's history shows (up to 16 newest earlier values per token and denomination, plus the current menu and 0 for self-relay) are tried, at the cost of one Ethereum log read per deployment and extra wallet calls for any earlier menu values. If the menu history cannot be read or is malformed, recovery falls back to the current menu plus 0 and says so; if a token with a non-empty current menu has no event or its latest event differs from the current menu, recovery notes that the RPC's log history looks incomplete (an RPC that kept the latest event but pruned older ones is not detected).",
+        "Fee choices from every relay-fee menu the vault's history shows (up to 16 newest earlier values per token and denomination, plus the current menu and 0 for self-relay) are tried, at the cost of one Ethereum log read per deployment and extra wallet calls for any earlier menu values. If the menu history cannot be read or is malformed, recovery falls back to the current menu plus 0 and says so. If a token has events whose latest event differs from its read current menus (including when the current menu is now empty), or has no events while a read current menu is non-empty, recovery notes that the RPC's log history looks incomplete (an RPC that kept the latest event but pruned older ones is not detected). Compare words for menu fees are withheld when the history or the vault's current menu could not be read, the history looks incomplete, or a fee moved position (fee 0 stays choice 0); a later run fills in missing words once confirmed, and filled-in words are final (a later run with fuller history does not take them back).",
         "A burn's result is decided from its LEZ transaction receipt where the transaction hash is known and the network gives receipts, otherwise from the Ethereum vault/gate check (never from the account balance). A burn that was included in a LEZ block but reverted is found too: for a public send-back it starts in the checking stage without a transaction hash and settles by the Ethereum vault/gate check (on a bridge without a committee gate, such a burn that didn't apply stays in checking, even where the network serves receipts); for a private account it is listed as burned on LEZ (found by recovery) until Ethereum records it."
     ])
 }
@@ -2818,7 +2835,7 @@ fn read_current_menus(denoms: &[Value]) -> Vec<Option<Vec<u128>>> {
 /// Decides completeness once per token over every denomination row whose menu was read.
 ///
 /// - In partial mode (`partial_no_vault == true`), the vault's current menus weren't read directly,
-///   so this returns `true` (as before).
+///   so completeness cannot be confirmed and this returns `false`.
 /// - When the token has no `RelayFeeMenuSet` events at all (`token_hist.is_none()`), the all-empty
 ///   shortcut applies: returns `true` iff every read current menu is empty.
 /// - When the token has events (`Some(th)`), requires `menus_match_current` over every read row
@@ -2829,7 +2846,7 @@ fn token_menu_history_complete(
     partial_no_vault: bool,
 ) -> bool {
     if partial_no_vault {
-        return true;
+        return false;
     }
     let current_menus = read_current_menus(denoms);
     match token_hist {
@@ -2867,6 +2884,8 @@ fn incomplete_menu_history_tokens(
 
 pub(crate) const WORDS_NOTE_HISTORY_UNREAD: &str =
     "Compare words can't be rebuilt because the relay-fee menu history could not be read in full.";
+pub(crate) const WORDS_NOTE_CURRENT_MENU_UNREAD: &str =
+    "Compare words can't be rebuilt because the vault's current relay-fee menu could not be read.";
 pub(crate) const WORDS_NOTE_MOVED_POSITION: &str =
     "Compare words can't be rebuilt because this fee sat at more than one menu position.";
 pub(crate) const WORDS_NOTE_HISTORY_DISAGREES: &str =
@@ -2883,6 +2902,8 @@ pub(crate) struct ExitCandidateSpec {
     pub(crate) fee_from: Option<&'static str>,
     pub(crate) words_fee_choice: Option<u8>,
     pub(crate) words_note: Option<&'static str>,
+    pub(crate) menu_read: bool,
+    pub(crate) history_complete: bool,
     pub(crate) fee: u128,
     pub(crate) ctx: Vec<u8>,
 }
@@ -2989,8 +3010,8 @@ pub(crate) fn build_exit_candidate_specs(
             continue;
         };
         let token_hist = menu_history.and_then(|h| h.get(&t.eth_token));
-        let token_complete =
-            token_menu_history_complete(denoms, token_hist, use_latest_history_as_current);
+        let token_complete = menu_history.is_some()
+            && token_menu_history_complete(denoms, token_hist, use_latest_history_as_current);
         for (denom_index, drow) in denoms.iter().enumerate() {
             let Some(denom) = drow["value"].as_str().and_then(|s| units(s).ok()) else {
                 continue;
@@ -2998,6 +3019,8 @@ pub(crate) fn build_exit_candidate_specs(
             let withdraw_fee = drow["withdraw_fee"].as_str().and_then(|s| units(s).ok()).unwrap_or(0);
             let mut fees: Vec<(Option<u8>, Option<&'static str>, Option<u8>, Option<&'static str>, u128)> =
                 vec![(Some(0), None, Some(0), None, 0)];
+            let menu_was_read = drow["relay_fee_menu_read"].as_bool() != Some(false);
+            let row_menu_read = !use_latest_history_as_current && menu_was_read;
             let reg_menu: Vec<u128> = drow["relay_fee_menu"]
                 .as_array()
                 .map(|m| m.iter().filter_map(|item| item["value"].as_str().and_then(|s| units(s).ok())).collect())
@@ -3015,18 +3038,27 @@ pub(crate) fn build_exit_candidate_specs(
             for (mi, &f) in current_menu.iter().enumerate() {
                 if !fees.iter().any(|(_, _, _, _, existing)| *existing == f) {
                     let choice = u8::try_from(mi + 1).unwrap_or(u8::MAX);
-                    let (words_choice, words_note) = match menu_history {
-                        None => (None, Some(WORDS_NOTE_HISTORY_UNREAD)),
-                        Some(_) => match token_hist {
+                    let (words_choice, words_note) = if use_latest_history_as_current || !menu_was_read {
+                        (None, Some(WORDS_NOTE_CURRENT_MENU_UNREAD))
+                    } else {
+                        match menu_history {
                             None => (None, Some(WORDS_NOTE_HISTORY_UNREAD)),
-                            Some(th) => match th.unique_position_for(denom_index, f) {
-                                Some(None) => (None, Some(WORDS_NOTE_MOVED_POSITION)),
-                                Some(Some(pos)) if pos == mi && token_complete => (Some(choice), None),
-                                Some(Some(_)) | None => (None, Some(WORDS_NOTE_HISTORY_DISAGREES)),
+                            Some(_) => match token_hist {
+                                None => (None, Some(WORDS_NOTE_HISTORY_UNREAD)),
+                                Some(th) => match th.unique_position_for(denom_index, f) {
+                                    Some(None) => (None, Some(WORDS_NOTE_MOVED_POSITION)),
+                                    Some(Some(pos)) if pos == mi && token_complete => (Some(choice), None),
+                                    Some(Some(_)) | None => (None, Some(WORDS_NOTE_HISTORY_DISAGREES)),
+                                },
                             },
-                        },
+                        }
                     };
-                    fees.push((Some(choice), None, words_choice, words_note, f));
+                    let fee_choice = if use_latest_history_as_current || !menu_was_read {
+                        words_choice
+                    } else {
+                        Some(choice)
+                    };
+                    fees.push((fee_choice, None, words_choice, words_note, f));
                 }
             }
             if let Some(hist_fees) = token_hist.and_then(|th| th.by_denom_newest.get(denom_index)) {
@@ -3034,13 +3066,17 @@ pub(crate) fn build_exit_candidate_specs(
                 for entry in hist_fees {
                     if !fees.iter().any(|(_, _, _, _, existing)| *existing == entry.fee) {
                         if earlier_added < MAX_EARLIER_MENU_FEES {
-                            let (words_choice, words_note) = match entry.unique_position {
-                                None => (None, Some(WORDS_NOTE_MOVED_POSITION)),
-                                Some(_) if !token_complete => (None, Some(WORDS_NOTE_HISTORY_DISAGREES)),
-                                Some(pos) => match u8::try_from(pos + 1).ok() {
-                                    Some(c) => (Some(c), None),
+                            let (words_choice, words_note) = if use_latest_history_as_current || !menu_was_read {
+                                (None, Some(WORDS_NOTE_CURRENT_MENU_UNREAD))
+                            } else {
+                                match entry.unique_position {
                                     None => (None, Some(WORDS_NOTE_MOVED_POSITION)),
-                                },
+                                    Some(_) if !token_complete => (None, Some(WORDS_NOTE_HISTORY_DISAGREES)),
+                                    Some(pos) => match u8::try_from(pos + 1).ok() {
+                                        Some(c) => (Some(c), None),
+                                        None => (None, Some(WORDS_NOTE_MOVED_POSITION)),
+                                    },
+                                }
                             };
                             fees.push((None, Some("earlier menu"), words_choice, words_note, entry.fee));
                             earlier_added += 1;
@@ -3063,6 +3099,8 @@ pub(crate) fn build_exit_candidate_specs(
                         fee_from,
                         words_fee_choice,
                         words_note,
+                        menu_read: row_menu_read,
+                        history_complete: token_complete,
                         fee,
                         ctx,
                     });

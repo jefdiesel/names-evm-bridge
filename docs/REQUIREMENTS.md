@@ -22,13 +22,13 @@ Every numbered requirement of Logos RFP-022 (private wrapped ERC-20 and ETH brid
 
 | Furthest state any part has reached today (2026-12-24) | Count | On 2026-11-18 |
 |---|---:|---:|
-| PUB, a public network | 30 | 30 |
+| PUB, a public network | 31 | 30 |
 | LOC, a local chain | 32 | 30 |
-| TST, tests only | 59 | 25 |
+| TST, tests only | 60 | 25 |
 | DES, designed (or a document written) | 0 | 23 |
-| NS, not started | 6 | 19 |
+| NS, not started | 4 | 19 |
 
-**Summary:** **63 of 127** hard requirements have run on a chain (31 PUB, 32 LOC) and **64** have not yet run on any chain (60 TST, 0 DES, 4 NS), as of 2026-12-24. Since 2026-11-18 almost every move is into TST: the bridge app's and the light-client follower's tests, the two SPEL IDLs, the two job modules, and the scripts that check the documents (`scripts/test_docs.py`, `scripts/test_lc_cost_model.py`). Per RFP: RFP-022 20 PUB, 20 LOC, 24 TST, 1 DES, 3 NS; RFP-021 11 PUB, 12 LOC, 33 TST, 0 DES, 3 NS.
+**Summary:** **63 of 127** hard requirements have run on a chain (31 PUB, 32 LOC) and **64** have not yet run on any chain (60 TST, 0 DES, 4 NS), as of 2026-12-24. Since 2026-11-18 almost every move is into TST: the bridge app's and the light-client follower's tests, the two SPEL IDLs, the two job modules, and the scripts that check the documents (`scripts/test_docs.py`, `scripts/test_lc_cost_model.py`). Per RFP (each row at the furthest state any part has reached): RFP-022 20 PUB, 20 LOC, 27 TST, 0 DES, 1 NS (S1, the audit); RFP-021 11 PUB, 12 LOC, 33 TST, 0 DES, 3 NS (Sup8, the audit, and Sup9–10, the catalog).
 
 Soft requirements (10): 5 offered (RFP-022 Soft1 as a written migration path only, Soft3, Soft4, Soft5; RFP-021 Soft5), 5 not offered (RFP-022 Soft2; RFP-021 Soft1–4).
 

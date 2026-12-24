@@ -3600,3 +3600,425 @@ fn r39_item3_recover_marks_previously_claimed_deposit_in_both_wallet_modes() {
     let _ = std::fs::remove_dir_all(root);
     let _ = std::fs::remove_dir_all(root_cli);
 }
+
+// ── Round 52: real RFP-021 light client on public Logos testnet (LEZ v0.4.1, 2026-12-24) ──────────
+
+const REAL_LC_STORE_JSON: &str = include_str!("../testdata/lez041-lc-store-20261224.json");
+const REAL_LC_ANCHOR_JSON: &str = include_str!("../testdata/lez041-lc-anchor-20261224.json");
+const REAL_LC_MISSING_JSON: &str = include_str!("../testdata/lez041-missing-account-20261224.json");
+const REAL_LC_PROGRAM: &str = "HmzVnCcry6iRVsZKV6EJJJ8GKTmErmSg9d4WgPgvKFS4";
+const REAL_LC_INSTANCE: &str = "0xf55aff0b2e22008dced7f4b1953fe6fd124f39a63d25005556292f929fc32b25";
+const REAL_LC_CHAIN_ID: u64 = 11_155_111;
+const REAL_LC_STORE_ID: &str = "D5K6KC8BtHtg1CdHLqVN6EE6pgRc4tDZAEtwroDz5rJe";
+const REAL_LC_ANCHOR_ID: &str = "HaGh66kEiKiRFXPvoPkFa8r345pHGSmU2Mw4KvtmnPTo";
+const REAL_LC_BEACON_SLOT: u64 = 11_864_864;
+const REAL_LC_BEACON_ROOT: &str = "0xaae3152cc13e39ffec79539887e725b19ff6c214f2b9642d4ff7f8296fba0a49";
+const REAL_LC_ANCHOR_HASH: &str = "0x3d994ccbbd421e7027b09537bd7e9f40a8cbf3d28876b9bff613445da2231454";
+const REAL_LC_ANCHOR_BLOCK: u64 = 12_402_678;
+const REAL_LC_ANCHOR_TIMESTAMP: u64 = 1_798_111_944;
+const REAL_LC_UPDATES: u64 = 2;
+
+fn real_testnet_v8_deployment_value() -> Value {
+    let mut v: Value = serde_json::from_str(V8_FIXTURE).unwrap();
+    v["attest_program"] = json!(REAL_LC_PROGRAM);
+    v["attest_instance"] = json!(REAL_LC_INSTANCE);
+    v["chain_id"] = json!(REAL_LC_CHAIN_ID);
+    v
+}
+
+fn real_testnet_v8_deployment() -> Deployment {
+    Deployment::from_json(&real_testnet_v8_deployment_value()).unwrap()
+}
+
+struct RealLcAccountRpc {
+    accounts: std::collections::HashMap<String, Value>,
+    requested_ids: Arc<Mutex<Vec<String>>>,
+}
+
+impl RealLcAccountRpc {
+    fn new(entries: impl IntoIterator<Item = (&'static str, Value)>) -> Self {
+        let mut accounts = std::collections::HashMap::new();
+        for (id, result) in entries {
+            accounts.insert(id.to_owned(), result);
+        }
+        Self {
+            accounts,
+            requested_ids: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+}
+
+impl LezRpc for RealLcAccountRpc {
+    fn call(&self, method: &str, params: Value) -> Result<Value, Problem> {
+        assert_eq!(method, "getAccount", "unexpected LEZ RPC method {method}");
+        let id = params.get(0).and_then(Value::as_str).unwrap_or("").to_owned();
+        self.requested_ids.lock().unwrap().push(id.clone());
+        Ok(self.accounts.get(&id).cloned().unwrap_or(Value::Null))
+    }
+
+    fn describe(&self) -> String {
+        "real-lc-testnet-20261224".into()
+    }
+}
+
+#[test]
+fn r52_real_testnet_light_client_read_pins_ids_and_fields() {
+    let store_rpc: Value = serde_json::from_str(REAL_LC_STORE_JSON).unwrap();
+    let anchor_rpc: Value = serde_json::from_str(REAL_LC_ANCHOR_JSON).unwrap();
+    let store_result = store_rpc["result"].clone();
+    let anchor_result = anchor_rpc["result"].clone();
+
+    let store_bytes = lez::actor_state(&store_result, REAL_LC_PROGRAM).unwrap();
+    let anchor_bytes = lez::actor_state(&anchor_result, REAL_LC_PROGRAM).unwrap();
+    assert_eq!(store_bytes.len(), 291, "recorded store state must be 291 bytes");
+    assert_eq!(anchor_bytes.len(), 114, "recorded anchor state must be 114 bytes");
+
+    let dep = real_testnet_v8_deployment();
+    let prog = util::lez_account(&dep.attest_program).unwrap();
+    let inst = util::hex32(&dep.attest_instance).unwrap();
+    let anchor_hash = util::hex32(REAL_LC_ANCHOR_HASH).unwrap();
+    assert_eq!(lez::b58(&lez::attest_store_pda(&prog, &inst)), REAL_LC_STORE_ID);
+    assert_eq!(
+        lez::b58(&lez::attest_anchor_pda(&prog, &inst, lez::ANCHOR_KIND_BLOCK_HASH, &anchor_hash)),
+        REAL_LC_ANCHOR_ID
+    );
+
+    let rpc = RealLcAccountRpc::new([
+        (REAL_LC_STORE_ID, store_result),
+        (REAL_LC_ANCHOR_ID, anchor_result),
+    ]);
+    let mut reads = 0u32;
+    let head = lez::read_light_client_counted_detailed(&rpc, &dep, &mut reads).unwrap();
+
+    assert_eq!(reads, 2, "must perform exactly two getAccount reads (store + anchor)");
+    assert_eq!(
+        *rpc.requested_ids.lock().unwrap(),
+        vec![REAL_LC_STORE_ID.to_owned(), REAL_LC_ANCHOR_ID.to_owned()],
+        "module must derive and query the exact testnet store and anchor PDAs"
+    );
+    assert_eq!(head.program, REAL_LC_PROGRAM);
+    assert_eq!(lez::hex32_text(&head.instance), REAL_LC_INSTANCE);
+    assert_eq!(head.evm_chain_id, REAL_LC_CHAIN_ID);
+    assert_eq!(head.beacon_slot, REAL_LC_BEACON_SLOT);
+    assert_eq!(lez::hex32_text(&head.beacon_root), REAL_LC_BEACON_ROOT);
+    assert!(lez::hex32_text(&head.beacon_root).starts_with("0xaae3152cc13e39ffec79"));
+    assert_eq!(lez::hex32_text(&head.anchor_block_hash), REAL_LC_ANCHOR_HASH);
+    assert_eq!(head.updates, REAL_LC_UPDATES);
+    assert!(head.anchor_recorded);
+    assert_eq!(head.anchor_block_number, None);
+
+    // Cross-check decoded store and anchor records agree on beacon_root and absent block_number.
+    let summary = lez::decode_lc_summary(&store_bytes).unwrap();
+    let rec = lez::decode_anchor_record(&anchor_bytes).unwrap();
+    assert_eq!(lez::hex32_text(&summary.finalized.beacon_root), REAL_LC_BEACON_ROOT);
+    assert_eq!(rec.beacon_root, summary.finalized.beacon_root);
+    assert_eq!(summary.finalized.execution.block_number, None);
+    assert_eq!(rec.block_number, None);
+}
+
+#[test]
+fn r52_deposit_light_client_stage_resolves_real_anchor_block_number_from_sepolia() {
+    let store_rpc: Value = serde_json::from_str(REAL_LC_STORE_JSON).unwrap();
+    let anchor_rpc: Value = serde_json::from_str(REAL_LC_ANCHOR_JSON).unwrap();
+    let store_result = store_rpc["result"].clone();
+    let anchor_result = anchor_rpc["result"].clone();
+
+    struct RealLcStageEth {
+        inner: V8MockEth,
+        block_by_hash_queries: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl EthSource for RealLcStageEth {
+        fn describe(&self) -> String {
+            "mock Sepolia (real testnet anchor 12402678)".into()
+        }
+        fn call(&self, to: &[u8; 20], data: &[u8]) -> Result<Vec<u8>, String> {
+            self.inner.call(to, data)
+        }
+        fn block(&self, tag: &str) -> Result<eth::BlockInfo, String> {
+            self.inner.block(tag)
+        }
+        fn block_by_hash(&self, hash: &str) -> Result<Option<eth::BlockInfo>, String> {
+            self.block_by_hash_queries.lock().unwrap().push(hash.to_owned());
+            if hash.eq_ignore_ascii_case(REAL_LC_ANCHOR_HASH) {
+                return Ok(Some(eth::BlockInfo {
+                    number: REAL_LC_ANCHOR_BLOCK,
+                    hash: REAL_LC_ANCHOR_HASH.to_owned(),
+                    timestamp: REAL_LC_ANCHOR_TIMESTAMP,
+                }));
+            }
+            Ok(None)
+        }
+        fn logs(&self, to: &[u8; 20], topic0: &[u8; 32], from: u64, to_blk: u64) -> Result<Vec<Value>, String> {
+            self.inner.logs(to, topic0, from, to_blk)
+        }
+        fn code_len(&self, to: &[u8; 20]) -> Result<usize, String> {
+            self.inner.code_len(to)
+        }
+        fn chain_id(&self) -> Result<u64, String> {
+            self.inner.chain_id()
+        }
+    }
+
+    struct RealLcStageLez {
+        inner: V8MockLez,
+        store_result: Value,
+        anchor_result: Value,
+    }
+
+    impl LezRpc for RealLcStageLez {
+        fn call(&self, method: &str, params: Value) -> Result<Value, Problem> {
+            if method == "getAccount" {
+                let id = params.get(0).and_then(Value::as_str).unwrap_or("");
+                if id == REAL_LC_STORE_ID {
+                    return Ok(self.store_result.clone());
+                }
+                if id == REAL_LC_ANCHOR_ID {
+                    return Ok(self.anchor_result.clone());
+                }
+            }
+            self.inner.call(method, params)
+        }
+        fn describe(&self) -> String {
+            "mock v8 LEZ (real testnet lc answers)".into()
+        }
+    }
+
+    let seed_deposit = |b: &mut Bridge, v8: &Deployment| -> String {
+        let mut dep = store::new_deposit(
+            &eth::addr_hex(&v8.tokens[1].eth_token),
+            "dUSDC",
+            0,
+            100_000_000,
+            "2if1EJVcZwFT3oXxF4uewB2mk2XDXpmCWwTtBwUQ6HUC",
+            "private",
+            DEPOSIT_COMMITMENT,
+            "0x1111111111111111111111111111111111111111111111111111111111111111",
+            "wallet",
+        );
+        dep["chain_id"] = json!(v8.chain_id);
+        dep["vault"] = json!(eth::addr_hex(&v8.vault));
+        dep["deployment"] = json!(v8.name);
+        dep["nullifier"] = json!("0x2222222222222222222222222222222222222222222222222222222222222222");
+        dep["nullifier_pre_fix"] = json!("0x3333333333333333333333333333333333333333333333333333333333333333");
+        let dep_id = dep["id"].as_str().unwrap().to_owned();
+        b.store().put_deposit(dep).unwrap();
+        dep_id
+    };
+
+    // A. Deposit after the real anchor block (12_402_700 > 12_402_678): waits for light client,
+    //    resolving 12_402_678 from Sepolia via block_by_hash(0x3d99...1454).
+    let (mut b, root) = fresh_bridge("r52-lc-stage-behind");
+    ok(&b.use_deployment(real_testnet_v8_deployment_value().to_string()));
+    let v8 = b.deployment().clone();
+    assert!(b.cfg.cli.is_none(), "stock install uses native light-client read");
+
+    let mut eth_inner = V8MockEth::new(&v8);
+    eth_inner.deposit_block = 12_402_700;
+    eth_inner.finalized_block = 12_402_800;
+    eth_inner.latest_block = 12_402_850;
+    let queries = Arc::new(Mutex::new(Vec::new()));
+    b.eth_override = Some(Box::new(RealLcStageEth {
+        inner: eth_inner,
+        block_by_hash_queries: queries.clone(),
+    }));
+    b.relayed.rpc_override = Some(Arc::new(RealLcStageLez {
+        inner: V8MockLez::new(&v8),
+        store_result: store_result.clone(),
+        anchor_result: anchor_result.clone(),
+    }));
+    let dep_id = seed_deposit(&mut b, &v8);
+
+    let reg = ok(&b.registry());
+    assert_eq!(reg["attestation"]["anchor_block"], REAL_LC_ANCHOR_BLOCK);
+    assert_eq!(reg["attestation"]["finalized_slot"], REAL_LC_BEACON_SLOT);
+    assert_eq!(reg["attestation"]["updates"], REAL_LC_UPDATES);
+    assert_eq!(reg["attestation"]["anchor_recorded"], true);
+    assert_eq!(reg["attestation_status"]["checked"], true);
+    assert_eq!(reg["attestation_status"]["cli_missing"], false);
+
+    let deps = ok(&b.deposits());
+    assert_eq!(deps["light_client"]["checked"], true);
+    assert_eq!(deps["light_client"]["anchor_block"], REAL_LC_ANCHOR_BLOCK);
+    let row = &deps["deposits"][0];
+    assert_eq!(row["stage"], "finalized", "{row}");
+    assert_eq!(row["light_client"]["anchor_block"], REAL_LC_ANCHOR_BLOCK);
+    assert_eq!(row["light_client"]["waiting_for_block"], 12_402_700);
+    let st = row["stage_text"].as_str().unwrap();
+    assert!(st.contains("waiting for the light client to pass Ethereum block 12402700"), "{st}");
+    assert!(st.contains("now at block 12402678"), "{st}");
+
+    let recv = ok(&b.receive_status(dep_id));
+    assert_eq!(recv["stage"], "final", "{recv}");
+    assert_eq!(recv["light_client"]["checked"], true);
+    assert_eq!(recv["light_client"]["anchor_block"], REAL_LC_ANCHOR_BLOCK);
+    assert_eq!(recv["light_client"]["beacon_slot"], REAL_LC_BEACON_SLOT);
+    assert_eq!(recv["light_client"]["updates"], REAL_LC_UPDATES);
+    assert_eq!(recv["light_client"]["anchor_recorded"], true);
+    assert_eq!(recv["reads"]["lez"], 4); // 1 bridge_config + 1 nullifier + 2 light-client accounts
+    let rt = recv["text"].as_str().unwrap();
+    assert!(rt.contains("waiting for the light client to pass Ethereum block 12402700"), "{rt}");
+    assert!(rt.contains("now at block 12402678"), "{rt}");
+
+    let asked = queries.lock().unwrap().clone();
+    assert!(
+        asked.len() >= 2 && asked.iter().all(|h| h.eq_ignore_ascii_case(REAL_LC_ANCHOR_HASH)),
+        "registry() and receive_status() must resolve the real anchor hash via block_by_hash: {asked:?}"
+    );
+
+    // B. Deposit at or before the real anchor block (12_402_600 <= 12_402_678): light client has
+    //    passed it, so stage advances to privacy delay ("waiting") with anchor_block 12_402_678.
+    let (mut b2, root2) = fresh_bridge("r52-lc-stage-passed");
+    ok(&b2.use_deployment(real_testnet_v8_deployment_value().to_string()));
+    let v8_2 = b2.deployment().clone();
+
+    let mut eth_inner2 = V8MockEth::new(&v8_2);
+    eth_inner2.deposit_block = 12_402_600;
+    eth_inner2.finalized_block = 12_402_800;
+    eth_inner2.latest_block = 12_402_850;
+    let queries2 = Arc::new(Mutex::new(Vec::new()));
+    b2.eth_override = Some(Box::new(RealLcStageEth {
+        inner: eth_inner2,
+        block_by_hash_queries: queries2,
+    }));
+    b2.relayed.rpc_override = Some(Arc::new(RealLcStageLez {
+        inner: V8MockLez::new(&v8_2),
+        store_result,
+        anchor_result,
+    }));
+    let dep_id2 = seed_deposit(&mut b2, &v8_2);
+
+    let deps2 = ok(&b2.deposits());
+    let row2 = &deps2["deposits"][0];
+    assert_eq!(row2["stage"], "waiting", "{row2}");
+    assert_eq!(row2["light_client"]["anchor_block"], REAL_LC_ANCHOR_BLOCK);
+    assert_eq!(row2["light_client"]["waiting_for_block"], Value::Null);
+
+    let recv2 = ok(&b2.receive_status(dep_id2));
+    assert_eq!(recv2["stage"], "waiting", "{recv2}");
+    assert_eq!(recv2["light_client"]["anchor_block"], REAL_LC_ANCHOR_BLOCK);
+
+    let _ = std::fs::remove_dir_all(root);
+    let _ = std::fs::remove_dir_all(root2);
+}
+
+#[test]
+fn r52_real_testnet_light_client_refusals_on_real_bytes() {
+    let store_rpc: Value = serde_json::from_str(REAL_LC_STORE_JSON).unwrap();
+    let anchor_rpc: Value = serde_json::from_str(REAL_LC_ANCHOR_JSON).unwrap();
+    let missing_doc: Value = serde_json::from_str(REAL_LC_MISSING_JSON).unwrap();
+    assert_eq!(missing_doc["id"], "3RoWdfa9HWJXZnedrK3JoaAVbB9D7V7XYZnSYoFQiJ9G");
+    let missing_result = missing_doc["answer"]["result"].clone();
+    assert!(missing_result.is_null(), "recorded missing-account answer must have result: null");
+
+    let store_result = store_rpc["result"].clone();
+    let anchor_result = anchor_rpc["result"].clone();
+    let store_bytes = lez::actor_state(&store_result, REAL_LC_PROGRAM).unwrap();
+    assert_eq!(store_bytes.len(), 291);
+    let dep = real_testnet_v8_deployment();
+
+    // 1. One byte of the instance id changed in the store state -> instance refusal.
+    let mut bad_inst_bytes = store_bytes.clone();
+    bad_inst_bytes[0] ^= 0x01;
+    let mut bad_inst_store = store_result.clone();
+    bad_inst_store["data"]["actor_states"][REAL_LC_PROGRAM] = json!(bad_inst_bytes);
+    let rpc1 = RealLcAccountRpc::new([
+        (REAL_LC_STORE_ID, bad_inst_store),
+        (REAL_LC_ANCHOR_ID, anchor_result.clone()),
+    ]);
+    let mut reads1 = 0u32;
+    let err1 = lez::read_light_client_counted_detailed(&rpc1, &dep, &mut reads1).unwrap_err();
+    assert_eq!(reads1, 1);
+    assert!(!err1.transient, "{err1:?}");
+    assert!(
+        err1.message.contains("the light client's store belongs to instance"),
+        "expected instance refusal: {}",
+        err1.message
+    );
+    assert!(
+        err1.message.contains(&format!("not this bridge's {REAL_LC_INSTANCE}")),
+        "expected expected-instance text in refusal: {}",
+        err1.message
+    );
+
+    // 2. One extra byte appended to the store state -> "can't read; it may be a newer program" refusal.
+    let mut long_bytes = store_bytes.clone();
+    long_bytes.push(0);
+    let mut long_store = store_result.clone();
+    long_store["data"]["actor_states"][REAL_LC_PROGRAM] = json!(long_bytes);
+    let rpc2 = RealLcAccountRpc::new([
+        (REAL_LC_STORE_ID, long_store),
+        (REAL_LC_ANCHOR_ID, anchor_result.clone()),
+    ]);
+    let mut reads2 = 0u32;
+    let err2 = lez::read_light_client_counted_detailed(&rpc2, &dep, &mut reads2).unwrap_err();
+    assert_eq!(reads2, 1);
+    assert!(!err2.transient, "{err2:?}");
+    assert!(
+        err2.message.contains("can't read; it may be a newer program"),
+        "expected newer-program refusal: {}",
+        err2.message
+    );
+    assert_eq!(
+        err2.message,
+        "the light client's state has 1 bytes this module can't read; it may be a newer program"
+    );
+
+    // 3. Anchor answer replaced by the recorded missing-account answer -> no error, anchor_recorded false.
+    let rpc3 = RealLcAccountRpc::new([
+        (REAL_LC_STORE_ID, store_result.clone()),
+        (REAL_LC_ANCHOR_ID, missing_result.clone()),
+    ]);
+    let mut reads3 = 0u32;
+    let head3 = lez::read_light_client_counted_detailed(&rpc3, &dep, &mut reads3).unwrap();
+    assert_eq!(reads3, 2);
+    assert!(!head3.anchor_recorded);
+    assert_eq!(head3.anchor_block_number, None);
+    assert_eq!(head3.beacon_slot, REAL_LC_BEACON_SLOT);
+    assert_eq!(lez::hex32_text(&head3.beacon_root), REAL_LC_BEACON_ROOT);
+    assert_eq!(lez::hex32_text(&head3.anchor_block_hash), REAL_LC_ANCHOR_HASH);
+    assert_eq!(head3.updates, REAL_LC_UPDATES);
+
+    // 4. Store answer replaced by the recorded missing-account answer -> "there is no light-client store on this network yet".
+    let rpc4 = RealLcAccountRpc::new([
+        (REAL_LC_STORE_ID, missing_result),
+        (REAL_LC_ANCHOR_ID, anchor_result.clone()),
+    ]);
+    let mut reads4 = 0u32;
+    let err4 = lez::read_light_client_counted_detailed(&rpc4, &dep, &mut reads4).unwrap_err();
+    assert_eq!(reads4, 1);
+    assert!(!err4.transient, "{err4:?}");
+    assert_eq!(err4.message, "there is no light-client store on this network yet");
+
+    // 5a. Store's state moved under another program's key -> refused (absent entry for REAL_LC_PROGRAM
+    //     yields empty bytes in actor_state, so read_light_client refuses with "has no state yet").
+    let mut other_prog_store = store_result.clone();
+    other_prog_store["data"]["actor_states"] = json!({
+        "11111111111111111111111111111116": store_bytes,
+    });
+    let rpc5a = RealLcAccountRpc::new([
+        (REAL_LC_STORE_ID, other_prog_store),
+        (REAL_LC_ANCHOR_ID, anchor_result.clone()),
+    ]);
+    let mut reads5a = 0u32;
+    let err5a = lez::read_light_client_counted_detailed(&rpc5a, &dep, &mut reads5a).unwrap_err();
+    assert_eq!(reads5a, 1);
+    assert!(!err5a.transient, "{err5a:?}");
+    assert_eq!(err5a.message, "the light client's store has no state yet");
+
+    // 5b. Unreadable (non-bytes) state under the light-client program's key -> "isn't readable" refusal.
+    let mut unreadable_store = store_result;
+    unreadable_store["data"]["actor_states"][REAL_LC_PROGRAM] = json!({
+        "11111111111111111111111111111116": store_bytes,
+    });
+    let rpc5b = RealLcAccountRpc::new([
+        (REAL_LC_STORE_ID, unreadable_store),
+        (REAL_LC_ANCHOR_ID, anchor_result),
+    ]);
+    let mut reads5b = 0u32;
+    let err5b = lez::read_light_client_counted_detailed(&rpc5b, &dep, &mut reads5b).unwrap_err();
+    assert_eq!(reads5b, 1);
+    assert!(!err5b.transient, "{err5b:?}");
+    assert!(err5b.message.contains("isn't readable"), "{}", err5b.message);
+    assert_eq!(err5b.message, "the light client's store state isn't readable");
+}

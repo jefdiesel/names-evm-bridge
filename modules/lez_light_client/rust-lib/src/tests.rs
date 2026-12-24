@@ -243,7 +243,7 @@ fn submit_update_is_a_dry_run_unless_confirmed_and_holds_no_key() {
     assert_eq!(v["applied_block"], 23263);
     let log = std::fs::read_to_string(c.dir.join("jobs").join(format!("{}.log", j["job"].as_str().unwrap()))).unwrap();
     assert!(log.contains("--kind period --committees") && log.contains("--step both") && !log.contains("--dry-run"));
-    assert!(log.contains("wallet: /w seq: https://lez.nameswallet.app/"), "the CLI gets the wallet folder and the endpoint through its environment");
+    assert!(log.contains(&format!("wallet: /w seq: {DEFAULT_SEQUENCER}")), "the CLI gets the wallet folder and the endpoint through its environment");
     assert!(err(c.submit_update("bootstrap".into(), String::new())).contains("finality or period"));
     assert!(err(c.job("../x".into())).contains("not a job id"));
 }
@@ -388,26 +388,31 @@ fn account_and_log_attestations_and_the_follower_as_a_job() {
     assert!(v["tail"].as_str().unwrap().contains("follower run --config") && v["tail"].as_str().unwrap().contains("stopped"));
 }
 
-/// The real handoff-capable instance on the public demo chain (accounts read 2026-11-19): the
-/// module's PDAs, config decoding, instance-id check and anchor record against real bytes.
-#[test]
-fn the_real_instance_from_the_public_demo_chain() {
-    let v: Value = serde_json::from_str(include_str!("../testdata/instance.json")).unwrap();
+/// A real instance's accounts, recorded as `testdata/instance*.json` holds them: the module's
+/// PDAs, config decoding, instance-id check and anchor record against real bytes. `use_defaults`:
+/// read it through the module's defaults (asserting they are this instance); otherwise name it.
+fn read_recorded_instance(v: &Value, tag: &str, use_defaults: bool) -> Value {
     let prog = v["program"].as_str().unwrap().to_owned();
     let mut m = HashMap::new();
     for (pda, hex) in [("config_pda", "config_hex"), ("store_pda", "store_hex"), ("anchor_pda", "anchor_hex")] {
         m.insert(v[pda].as_str().unwrap().to_owned(), (prog.clone(), unhex(v[hex].as_str().unwrap())));
     }
-    let dir = std::env::temp_dir().join(format!("lezlc-real-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("lezlc-real-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let mut c = LightClient::at(dir);
     c.rpc = Some(std::sync::Arc::new(Chain(m)));
     c.sync_reads = true;
     c.settings["eth_source"] = "logos_module".into();
-    assert_eq!((c.settings["program"].as_str(), c.settings["instance"].as_str()), (Some(DEFAULT_PROGRAM), Some(DEFAULT_INSTANCE)), "the defaults are this instance");
+    if use_defaults {
+        assert_eq!((c.settings["program"].as_str(), c.settings["instance"].as_str()), (Some(DEFAULT_PROGRAM), Some(DEFAULT_INSTANCE)), "the defaults are this instance");
+        assert_eq!((v["program"].as_str(), v["instance"].as_str()), (Some(DEFAULT_PROGRAM), Some(DEFAULT_INSTANCE)), "the defaults are this instance");
+    } else {
+        ok(c.set_instance(prog.clone(), v["instance"].as_str().unwrap().to_owned()));
+    }
     let i = ok(c.instance());
     assert_eq!(i["instance_id_checked"], true);
     assert_eq!(i["config_pda"], v["config_pda"]);
+    assert_eq!(i["store_pda"], v["store_pda"]);
     assert_eq!(i["forks"][7]["epoch"], 353_024);
     let h = ok(c.head());
     assert_eq!(h["instance"], v["instance"]);
@@ -417,6 +422,30 @@ fn the_real_instance_from_the_public_demo_chain() {
     assert_eq!(r["anchor_pda"], v["anchor_pda"]);
     assert_eq!(r["record"]["kind"], "block_hash");
     assert_eq!(r["record"]["beacon_slot"], h["slot"], "recorded by the header the store holds");
+    h
+}
+
+/// The real handoff-capable instance on the public demo chain (accounts read 2026-11-19), named
+/// with `set_instance` (the module's default until 2026-12-24).
+#[test]
+fn the_real_instance_from_the_public_demo_chain() {
+    let v: Value = serde_json::from_str(include_str!("../testdata/instance.json")).unwrap();
+    read_recorded_instance(&v, "demo", false);
+}
+
+/// The instance on the public Logos testnet (LEZ v0.4.1, accounts read 2026-12-24), the module's
+/// default: its head is the record's (slot 11,864,864, period 1448, 2 updates, no execution block
+/// number in the store; docs/lc-testnet-20261224.md).
+#[test]
+fn the_real_instance_on_the_public_logos_testnet_is_the_default() {
+    assert_eq!(DEFAULT_SEQUENCER, "https://testnet.lez.logos.co");
+    let v: Value = serde_json::from_str(include_str!("../testdata/instance-testnet-20261224.json")).unwrap();
+    let h = read_recorded_instance(&v, "testnet", true);
+    assert_eq!(h["slot"], 11_864_864);
+    assert_eq!(h["period"], 1448);
+    assert_eq!(h["updates"], 2);
+    assert_eq!(h["chain_id"], 11_155_111);
+    assert_eq!(h["block_number"], Value::Null);
 }
 
 /// Finding 2 of the 2026-11-19 review: a follower started by one load of the module is still seen

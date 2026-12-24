@@ -1512,8 +1512,9 @@ pub(crate) fn rebuild_header(b: &Value) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-/// The fee a public transaction was charged: the payer's native balance across it (also recorded in
-/// v0.4.0 block receipts), with the head fee quote around it to turn the fee back into gas.
+/// The fee a public transaction was charged: the payer's native balance across it, and the gas the
+/// sequencer's receipt (`getTransactionReceipt`, LEZ v0.4) says it charged. Without a receipt the gas
+/// is estimated from the fee and the head fee quote around it, and the line says so.
 struct FeeProbe {
     client: SequencerClient,
     payer: AccountId,
@@ -1536,11 +1537,32 @@ impl FeeProbe {
         let quote = self.client.get_fee_state().await.map_err(|e| anyhow!("getFeeState: {e}"))?;
         let fee = self.balance.saturating_sub(after);
         let bytes = u128::try_from(borsh::to_vec(tx)?.len())?;
+        // The receipt is exact; the quote-based figure is not (v8, 2026-12-24: the quotes before and
+        // after said exec 9 / stor 8, the block charged 8 a unit for both, and the estimate read
+        // 8,526,091 for a receipt's 9,591,853). Readers parse `execution gas = … = <n> in block`.
+        match self.client.get_transaction_receipt(tx.hash()).await {
+            Ok(Some(r)) => {
+                println!(
+                    "charged: fee {fee} (payer balance {} -> {after}); wire bytes {bytes}; so execution gas = the \
+                     receipt's gas_exec = {} in block {block} (storage gas {}, base fee {}, tip {}, refund {}; {})",
+                    self.balance,
+                    r.fee.gas_exec,
+                    r.fee.gas_stor,
+                    r.fee.fee_base,
+                    r.fee.tip,
+                    r.fee.refund,
+                    if r.success { "applied" } else { "reverted" },
+                );
+                return Ok(());
+            }
+            Ok(None) => println!("  (no receipt for this transaction: the gas below is an estimate)"),
+            Err(e) => println!("  (getTransactionReceipt: {e}; the gas below is an estimate)"),
+        }
         let (exec, stor) = (u128::from(self.quote.base_fee_exec), u128::from(self.quote.base_fee_stor));
         let gas = fee.saturating_sub(bytes * stor) / exec.max(1);
         println!(
             "charged: fee {fee} (payer balance {} -> {after}); wire bytes {bytes}; base fees exec {} / stor {} at height {} \
-             (after: {} / {} at {}); so execution gas = (fee - bytes x stor) / exec = {gas} in block {block}",
+             (after: {} / {} at {}); so execution gas = (fee - bytes x stor) / exec (estimated) = {gas} in block {block}",
             self.balance,
             self.quote.base_fee_exec,
             self.quote.base_fee_stor,
