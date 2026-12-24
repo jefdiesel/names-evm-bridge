@@ -281,15 +281,18 @@ assert_pub_gas() {
 import re, sys
 label, path = sys.argv[1], sys.argv[2]
 text = open(path).read()
+# Two forms (lez-bridge/cli/src/attest.rs FeeProbe): the receipt's gas_exec ("... so execution gas = the
+# receipt's gas_exec = <n> in block <b> (...)"), or without a receipt an estimate from the base fees
+# ("... base fees exec E / stor S at height H (after: ...); so execution gas = (...) (estimated) = <n> in block <b>").
 m = re.search(
-    r"charged: fee (\d+) \(payer balance \d+ -> \d+\); wire bytes (\d+); base fees exec (\d+) / stor (\d+) at height (\d+) "
-    r"\(after: (\d+) / (\d+) at (\d+)\); so execution gas = .*? = (\d+) in block (\d+)",
+    r"charged: fee (\d+) \(payer balance \d+ -> \d+\); wire bytes (\d+); (.*?)so execution gas = (.*?) = (\d+) in block (\d+)",
     text,
 )
 assert m, f"no FeeProbe 'charged:' line found in {path}"
-fee, wire, e0, s0, h0, e1, s1, h1, gas, blk = map(int, m.groups())
+fee, wire, gas, blk = int(m.group(1)), int(m.group(2)), int(m.group(5)), int(m.group(6))
+src = "receipt" if "receipt" in m.group(4) else "estimated, " + m.group(3).strip().rstrip(";")
 assert 0 < gas < 10_000_000, f"{label}: metered gas {gas} is not strictly under 10,000,000"
-print(f"  metered gas ({label}): {gas:,} ({gas / 10_000_000 * 100:.2f}% of 10M cap; margin {10_000_000 - gas:,}; fee {fee:,}, wire {wire} B, base {e0}/{s0} -> {e1}/{s1}, block {blk})")
+print(f"  metered gas ({label}): {gas:,} ({gas / 10_000_000 * 100:.2f}% of 10M cap; margin {10_000_000 - gas:,}; fee {fee:,}, wire {wire} B, {src}, block {blk})")
 PY
 }
 
