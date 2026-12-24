@@ -10,7 +10,7 @@
 //!   lc-follower status --config <file>  print the status file
 //!
 //! Exit codes: 0 stopped by a signal or `once`/`check` done; 2 bad config or start-up check
-//! (lc-handoff.sh's start guards among them: a missing `network_profile`, the official chain
+//! (lc-handoff.sh's start guards among them: a missing `network_profile`, the public Logos testnet
 //! without one); 3 the follower stopped itself (its reason is in the log and the status).
 
 use std::path::PathBuf;

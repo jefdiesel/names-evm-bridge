@@ -30,7 +30,7 @@ struct World {
     zone: String,
 }
 
-/// The official LEZ testnet's zone (`networks/logos-testnet.json`).
+/// The public Logos testnet's zone (`networks/logos-testnet.json`).
 const OFFICIAL_ZONE: &str = "0x52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb";
 
 fn store_bytes(slot: u64) -> Vec<u8> {
@@ -442,7 +442,7 @@ fn the_start_guards_and_the_network_profile() {
     s.world.lock().unwrap().zone = OFFICIAL_ZONE.into();
     let out = Command::new(env!("CARGO_BIN_EXE_lc-follower")).args(["once", "--config"]).arg(&s.config).output().unwrap();
     assert_eq!(out.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("official chain without network_profile"));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("public Logos testnet without network_profile"));
     assert!(calls(&s.dir).is_empty());
 
     let profile = s.dir.join("logos-testnet.json");

@@ -643,7 +643,7 @@ def gen_private(inp, pub, hof):
         table(["Recorded private run (Apple M4 (16 GB), CPU prover, 4 threads)", "seconds", "peak MB", "label", "source"], rows)
         + f"\n\n- Proof size on the private path: every private LEZ transaction carries one succinct receipt of "
         f"{v4['proof_bytes']['v']:,} bytes (LEZ v0.4.1 `PROOF_BYTES`, `market.rs`), measured on all "
-        f"{v4['private_txs']['v']:,} private transactions of the official testnet (`public-demo/prove/private-tx-size-20261224/`), "
+        f"{v4['private_txs']['v']:,} private transactions of the public Logos testnet (`public-demo/prove/private-tx-size-20261224/`), "
         f"verified for {lez['private_verify_gas']['v']:,} gas (`PRIVATE_VERIFY_GAS`). rc3 charged a flat "
         f"{lez['private_proof_bytes']['v']:,} + {lez['private_pad_bytes']['v']} bytes instead.\n"
         f"- Modelled, not run: a private update on the public path's cheaper signature check ({x / 1e6:,.2f}M cycles instead "

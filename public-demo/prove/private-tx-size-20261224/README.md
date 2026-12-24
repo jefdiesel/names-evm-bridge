@@ -1,10 +1,10 @@
-# Private transaction and proof sizes on the official LEZ testnet (2026-12-24)
+# Private transaction and proof sizes on the public Logos testnet (2026-12-24)
 
 <!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
 
 RFP-021 P2 asks for the proof size per action. On LEZ every private transaction carries one proof whatever it does
 (a light-client update, an attested claim or a transfer), so the proof size per private action is that proof's size.
-Measured from the blocks of the official LEZ v0.4.1 testnet (`https://testnet.lez.logos.co`), reads only.
+Measured from the blocks of the public Logos testnet (LEZ v0.4.1) (`https://testnet.lez.logos.co`), reads only.
 
 **Result.**
 - **Proof:** 285 private transactions in 279 blocks (3807 to 28252, of 28,405 blocks) carry a proof of exactly

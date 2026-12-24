@@ -487,7 +487,7 @@ class RawRecords(unittest.TestCase):
             return f.read()
 
     def test_the_v041_proof_size_matches_the_testnet_record(self):
-        # P2 proof size: every proof on the official LEZ v0.4.1 testnet, as the read-only scan recorded it.
+        # P2 proof size: every proof on the public Logos testnet (LEZ v0.4.1), as the read-only scan recorded it.
         text = self.read("public-demo", "prove", "private-tx-size-20261224", "proofs.out")
         sizes = [int(x) for x in re.findall(r"^  proof \d+ bytes (\d+) ", text, re.M)]
         v4 = self.inp["v041_private"]

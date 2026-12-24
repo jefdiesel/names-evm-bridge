@@ -874,7 +874,7 @@ async fn real_main(cli: Cli) -> Result<()> {
 }
 
 /// The public demo chain (`public-demo/PLAN.md` (not published)): a LEZ 0.4 sequencer run by the bridge operator
-/// behind an RPC filter, until the official testnet runs LEZ 0.4. The only non-loopback sequencer
+/// behind an RPC filter, until the public Logos testnet runs LEZ 0.4. The only non-loopback sequencer
 /// this client talks to.
 const PUBLIC_DEMO_SEQUENCER: &str = "https://lez.nameswallet.app/";
 

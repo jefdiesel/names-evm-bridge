@@ -19,11 +19,11 @@ pub struct Config {
     /// The payer: a public account of `wallet_dir` (`Public/<id>` or `<id>`).
     pub operator: String,
     /// LEZ JSON-RPC, read by the follower and given to the CLI as `LEZ_BRIDGE_SEQUENCER` (the CLI
-    /// accepts loopback chains and the bridge's public demo endpoint). On the official testnet: the
+    /// accepts loopback chains and the bridge's public demo endpoint). On the public Logos testnet: the
     /// profile's `lez_rpc_forward` (`deploy/lez-loopback-forward.py`, `http://127.0.0.1:3601`).
     pub lez_rpc: String,
     /// The LEZ network profile (`networks/<name>.json`), given to every CLI run as `--network F`
-    /// before the subcommand (lc-handoff.sh `NETWORK_PROFILE`). Required on the official chain;
+    /// before the subcommand (lc-handoff.sh `NETWORK_PROFILE`). Required on the public Logos testnet;
     /// start-up refuses a path that does not exist and a profile whose `lez_zone_id` is not the
     /// chain's.
     #[serde(default)]
@@ -186,7 +186,7 @@ impl Config {
     }
 
     /// lc-handoff.sh `is_official_chain`: `official_chain`, or an `lez_rpc` that is neither
-    /// loopback nor the bridge's demo chain, or the official testnet's zone (`getZoneId`
+    /// loopback nor the bridge's demo chain, or the public Logos testnet's zone (`getZoneId`
     /// 0x52a0e231…1bcb, `networks/logos-testnet.json`).
     pub fn is_official_chain(&self, zone: Option<&str>) -> bool {
         let u = self.lez_rpc.trim().to_ascii_lowercase();
@@ -197,7 +197,7 @@ impl Config {
 
     /// lc-handoff.sh `check_start_guards` (public only, so its PRIVATE/PRIV rules do not apply: the
     /// follower is `PRIVATE=never`): a `network_profile` that does not exist is refused, the
-    /// official chain without one is refused, and a profile whose `lez_zone_id` is not the chain's
+    /// public Logos testnet without one is refused, and a profile whose `lez_zone_id` is not the chain's
     /// (`zone`, from `getZoneId`) is refused before anything is sent.
     pub fn check_start_guards(&self, zone: Option<&str>) -> Result<(), String> {
         match &self.network_profile {
@@ -213,7 +213,7 @@ impl Config {
                 }
                 Ok(())
             }
-            None if self.is_official_chain(zone) => Err("refusing to start on the official chain without network_profile (the CLI's --network <profile>, networks/logos-testnet.json)".into()),
+            None if self.is_official_chain(zone) => Err("refusing to start on the public Logos testnet without network_profile (the CLI's --network <profile>, networks/logos-testnet.json)".into()),
             None => Ok(()),
         }
     }
@@ -290,9 +290,9 @@ mod tests {
         let official = "0x52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb";
         let mut c = Config::load(&f, std::iter::empty()).unwrap();
         assert!(c.check_start_guards(Some("0x01")).is_ok(), "a loopback chain of another zone needs no profile");
-        assert!(c.check_start_guards(Some(official)).unwrap_err().contains("official chain"), "the official zone needs one, even through a loopback forwarder");
+        assert!(c.check_start_guards(Some(official)).unwrap_err().contains("public Logos testnet"), "the public Logos testnet's zone needs one, even through a loopback forwarder");
         c.lez_rpc = "https://testnet.lez.logos.co".into();
-        assert!(c.check_start_guards(None).is_err(), "a public URL that is not the demo chain counts as official");
+        assert!(c.check_start_guards(None).is_err(), "a public URL that is not the demo chain counts as the public Logos testnet");
         c.lez_rpc = "https://lez.nameswallet.app/".into();
         assert!(c.check_start_guards(None).is_ok());
         c.official_chain = true;

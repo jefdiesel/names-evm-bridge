@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
-"""Scan every block of the official LEZ testnet (getBlockRange, 50 at a time) and print the blocks over
+"""Scan every block of the public Logos testnet (getBlockRange, 50 at a time) and print the blocks over
 20,000 bytes; reads only, stdlib only.  block-sizes.py OUT_FILE"""
 import json, urllib.request, base64, time, sys
 R="https://testnet.lez.logos.co"

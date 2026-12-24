@@ -15,7 +15,7 @@ State: ported to LEZ v0.4.1 (this branch's `lez-bridge` CLI and its `--network` 
 stand-ins (`cargo test --locked`: 29 unit tests, 22 engine tests, 13 binary tests). Run before, on
 LEZ v0.4.0-rc, on a throwaway local chain with real Sepolia data
 (`public-demo/prove/lc-daemon-20261119/README.md` on branch lc-daemon, not on this branch); not yet run against a LEZ
-v0.4.1 chain or the official testnet.
+v0.4.1 chain or the public Logos testnet.
 
 ## What it does each cycle
 
@@ -68,7 +68,7 @@ update (more signers) is tried.
 | a Finish refused for another reason: retried next time; a pending Finish refused again: dropped (its job closed) | `Follower::period` (`finish-refused` in the job folder); the dropped update's job id stays in `open-jobs`, and a Begin the CLI refuses because that job exists is not finished again |
 | a finality update every attempt; over the cap or refused: "no finality update", tried next time | `plan::finality_step`; over the cap: tried again one epoch later (`engine::EPOCH_MS`), no backoff |
 | after an applied update: STOP if the store did not move | `after_send` (unchanged) |
-| `check_start_guards`: refuse a `NETWORK_PROFILE` that does not exist, and the official chain without one (`OFFICIAL_CHAIN=1`, a sequencer that is not loopback or lez.nameswallet.app, or zone 52a0e231…1bcb) | `Config::check_start_guards` and `Config::is_official_chain` at `run`/`once` (exit 2); also a profile whose `lez_zone_id` is not the chain's (`getZoneId`); the PRIVATE/PRIV guards do not apply (public only) |
+| `check_start_guards`: refuse a `NETWORK_PROFILE` that does not exist, and the public Logos testnet without one (`OFFICIAL_CHAIN=1`, a sequencer that is not loopback or lez.nameswallet.app, or zone 52a0e231…1bcb) | `Config::check_start_guards` and `Config::is_official_chain` at `run`/`once` (exit 2); also a profile whose `lez_zone_id` is not the chain's (`getZoneId`); the PRIVATE/PRIV guards do not apply (public only) |
 | `--network $NETWORK_PROFILE` on every CLI call | `network_profile`, passed as `--network F` before `attest` (the CLI's flag is not global); without one an inherited `LEZ_BRIDGE_NETWORK` is cleared |
 | the tiered alarm: `ALARM_WARN_HOURS` 96, `ALARM_PAGE_HOURS` 48, `ALARM_EMERGENCY_HOURS` 18, `PROOF_HOURS` 6 | `alarm_warn_h`, `alarm_page_h`, `alarm_emergency_h`, `alarm_stop_h`; `plan::alarm_level`; status `alarm`, an `alarm` log line when the level changes |
 | the PRIVATE path (proofs under guard.sh) | not here: a period that cannot go public waits at the gate and says NEEDS A LOOK |
@@ -200,11 +200,11 @@ and `store_slot` for it).
    `alarm_page_h` (48), `alarm_emergency_h` (18), `alarm_stop_h` (6). Any key can be overridden with
    `LCF_<KEY>` (lists comma-separated). A password is never a setting.
 
-   **On the official LEZ testnet** (`networks/logos-testnet.json`): set `network_profile` to that
+   **On the public Logos testnet** (`networks/logos-testnet.json`): set `network_profile` to that
    file, run `deploy/lez-loopback-forward.py` and set `lez_rpc` to its loopback address (the
    profile's `lez_rpc_forward`, `http://127.0.0.1:3601`): the CLI talks only to loopback or the
    bridge's demo chain, and the follower reads the chain through the same address. Without
-   `network_profile` the follower refuses to start on the official chain.
+   `network_profile` the follower refuses to start on the public Logos testnet.
 3. **Check.** `lc-follower check --config <file>` reads everything and prints the decision; it sends
    nothing.
 4. **Run.** `lc-follower run --config <file>` (under launchd/systemd, or `nohup`). Stop with SIGTERM.

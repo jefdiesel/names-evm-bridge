@@ -132,7 +132,7 @@ Each chain-metered public update adds ~3.8K–5.6K gas over the bare executor co
 
 - **Proof size.** The public path makes no proof: the sequencer executes the update, and the "size" is
   the transaction (tx bytes above, 27–31 KB). The private path's proof is **223,047 bytes, measured** on the
-  official LEZ v0.4.1 testnet: all 285 private transactions there (blocks 3807–28252) carry a proof of exactly that
+  public Logos testnet (LEZ v0.4.1): all 285 private transactions there (blocks 3807–28252) carry a proof of exactly that
   size, LEZ's own `PROOF_BYTES`, whatever the transaction proves; a whole private transaction is 235,661–238,627
   bytes (22-block sample). Record: `public-demo/prove/private-tx-size-20261224/README.md`.
 - **Reproducible from the test suite?** Partly. The executor counts are pinned by
@@ -276,7 +276,7 @@ running the attestation in a private transaction."
 | Finality update, PRIVATE path, proved (rc1) | 7,075 | 9,483 | local | DESIGN.md §9.0 (rc1) |
 | Attested claim in a PRIVATE transaction (storage-slot statement + mint), proved | 676 | 9,391 | local | DESIGN.md §9.0a (rc3 Run 2) |
 
-- Proof size on the private path: every private LEZ transaction carries one succinct receipt of 223,047 bytes (LEZ v0.4.1 `PROOF_BYTES`, `market.rs`), measured on all 285 private transactions of the official testnet (`public-demo/prove/private-tx-size-20261224/`), verified for 409,764 gas (`PRIVATE_VERIFY_GAS`). rc3 charged a flat 223,551 + 512 bytes instead.
+- Proof size on the private path: every private LEZ transaction carries one succinct receipt of 223,047 bytes (LEZ v0.4.1 `PROOF_BYTES`, `market.rs`), measured on all 285 private transactions of the public Logos testnet (`public-demo/prove/private-tx-size-20261224/`), verified for 409,764 gas (`PRIVATE_VERIFY_GAS`). rc3 charged a flat 223,551 + 512 bytes instead.
 - Modelled, not run: a private update on the public path's cheaper signature check (9.29M cycles instead of 37.23M) would take about 1,816 s (proportional to cycles, no fixed cost) to 2,270 s (a line through the two recorded runs, 676 s at 0.40M and 7,283 s at 37.23M: a fixed cost of about 604 s plus 179.4 s per million cycles). Two single runs of different programs, no variance measured: an estimate, not a measurement.
 <!-- END GENERATED private -->
 
