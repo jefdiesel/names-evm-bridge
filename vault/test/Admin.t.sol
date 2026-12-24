@@ -17,7 +17,7 @@ contract AdminTest is VaultFixture {
     function setUp() public override {
         super.setUp();
         v2 = new BridgeVault(
-            IRiscZeroVerifier(address(mv)), G2, G3, LEZ_CHAIN, ZONE, PROGRAM, S0, 1 hours, admin2, freezer2, feeTo, ADMIN_DELAY
+            IRiscZeroVerifier(address(mv)), G2, G3, G4, LEZ_CHAIN, ZONE, PROGRAM, S0, 1 hours, admin2, freezer2, feeTo, ADMIN_DELAY
         );
         newToken = new TestToken("NEW", 18);
     }
@@ -28,7 +28,7 @@ contract AdminTest is VaultFixture {
     /// (assuming `Action.SetFreezer(bob)` is pre-scheduled and ready to execute).
     function _adminCalls() internal view returns (bytes[] memory c) {
         uint256[][] memory menus = _menu2(_one(1e6), new uint256[](0));
-        c = new bytes[](11);
+        c = new bytes[](12);
         c[0] = abi.encodeCall(BridgeVault.registerToken, (address(newToken), 18, _arr(1 ether, 2 ether), _arr(0, 0), _arr(0, 0), DELAY));
         c[1] = abi.encodeCall(BridgeVault.deregisterToken, (address(usdc)));
         c[2] = abi.encodeCall(BridgeVault.addDenomination, (address(usdc), 10_000e6, 0, 0));
@@ -40,21 +40,23 @@ contract AdminTest is VaultFixture {
         c[8] = abi.encodeCall(BridgeVault.setReleaseDelay, (address(usdc), 2 days));
         c[9] = abi.encodeCall(BridgeVault.schedule, (BridgeVault.Action.Unfreeze, abi.encode(address(usdc), true, true)));
         c[10] = abi.encodeCall(BridgeVault.execute, (BridgeVault.Action.SetFreezer, abi.encode(bob)));
+        c[11] = abi.encodeCall(BridgeVault.windDown, ());
     }
 
     /// Every freezer-or-admin function (assuming `Action.UnfreezeAll(true, true)` is pre-scheduled).
     function _freezerCalls() internal view returns (bytes[] memory c) {
-        c = new bytes[](3);
+        c = new bytes[](4);
         c[0] = abi.encodeCall(BridgeVault.freeze, (address(0xdead), true, true));
         c[1] = abi.encodeCall(BridgeVault.freezeAll, (true, true));
-        c[2] = abi.encodeCall(BridgeVault.cancel, (v.actionId(BridgeVault.Action.UnfreezeAll, abi.encode(true, true))));
+        c[2] = abi.encodeCall(BridgeVault.freezeReclaims, ());
+        c[3] = abi.encodeCall(BridgeVault.cancel, (v.actionId(BridgeVault.Action.UnfreezeAll, abi.encode(true, true))));
     }
 
     /// The complete list of state-changing functions, by access rule. S#8 checks it against the
     /// compiled ABI, so a new function (e.g. a verifier setter) fails the test until classified.
     function _stateChanging() internal pure returns (string[] memory s, uint8[] memory rule) {
-        s = new string[](20);
-        rule = new uint8[](20);
+        s = new string[](23);
+        rule = new uint8[](23);
         // 0 admin, 1 freezer or admin, 2 pending admin, 3 anyone
         (s[0], rule[0]) = ("registerToken(address,uint8,uint256[],uint256[],uint256[],uint64)", 0);
         (s[1], rule[1]) = ("deregisterToken(address)", 0);
@@ -67,15 +69,18 @@ contract AdminTest is VaultFixture {
         (s[8], rule[8]) = ("setReleaseDelay(address,uint64)", 0);
         (s[9], rule[9]) = ("schedule(uint8,bytes)", 0);
         (s[10], rule[10]) = ("execute(uint8,bytes)", 0);
-        (s[11], rule[11]) = ("freeze(address,bool,bool)", 1);
-        (s[12], rule[12]) = ("freezeAll(bool,bool)", 1);
-        (s[13], rule[13]) = ("cancel(bytes32)", 1);
-        (s[14], rule[14]) = ("acceptAdmin()", 2);
-        (s[15], rule[15]) = ("deposit(address,uint32,bytes32)", 3);
-        (s[16], rule[16]) = ("depositETH(uint32,bytes32)", 3);
-        (s[17], rule[17]) = ("update(bytes,bytes)", 3);
-        (s[18], rule[18]) = ("release(bytes,bytes32,bytes32,address,uint32,address,address,uint256)", 3);
-        (s[19], rule[19]) = ("withdrawFees(address)", 3);
+        (s[11], rule[11]) = ("windDown()", 0);
+        (s[12], rule[12]) = ("freeze(address,bool,bool)", 1);
+        (s[13], rule[13]) = ("freezeAll(bool,bool)", 1);
+        (s[14], rule[14]) = ("freezeReclaims()", 1);
+        (s[15], rule[15]) = ("cancel(bytes32)", 1);
+        (s[16], rule[16]) = ("acceptAdmin()", 2);
+        (s[17], rule[17]) = ("deposit(address,uint32,bytes32)", 3);
+        (s[18], rule[18]) = ("depositETH(uint32,bytes32)", 3);
+        (s[19], rule[19]) = ("update(bytes,bytes)", 3);
+        (s[20], rule[20]) = ("release(bytes,bytes32,bytes32,address,uint32,address,address,uint256)", 3);
+        (s[21], rule[21]) = ("reclaim(bytes,bytes32,bytes32,address,uint32,address,address,uint256)", 3);
+        (s[22], rule[22]) = ("withdrawFees(address)", 3);
     }
 
     // ------------------------------------------------------------------ A5: access control
@@ -342,7 +347,7 @@ contract AdminTest is VaultFixture {
         bytes[] memory calls = _adminCalls();
         // addDenomination (2) after setFees/setRelayFeeMenu (they take one entry per denomination),
         // deregisterToken (1) after the calls that need USDC registered; execute SetFreezer (10) last.
-        uint8[11] memory order = [0, 3, 4, 5, 6, 7, 8, 9, 2, 1, 10];
+        uint8[12] memory order = [0, 3, 4, 5, 6, 7, 8, 9, 2, 1, 11, 10];
         for (uint256 i; i < order.length; ++i) {
             vm.prank(admin);
             (bool ok,) = address(v).call(calls[order[i]]);
@@ -371,6 +376,7 @@ contract AdminTest is VaultFixture {
         assertEq(address(v.verifier()), address(mv));
         assertEq(v.updateImageId(), G2);
         assertEq(v.releaseImageId(), G3);
+        assertEq(v.reclaimImageId(), G4);
         assertEq(v.lezChainId(), LEZ_CHAIN);
         assertEq(v.zoneId(), ZONE);
         assertEq(v.programId(), PROGRAM);

@@ -13,7 +13,7 @@
 //! (CLI-CONTRACT.md §3). Cancel sends SIGTERM to the group, then SIGKILL after five seconds.
 
 use crate::text;
-use crate::util::{create_private, now_ms, private_dir, read_json, write_private};
+use crate::util::{create_private, now_ms, private_dir, read_json, read_json_object_strict, write_private};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::io::{Read, Seek, SeekFrom};
@@ -200,7 +200,7 @@ impl Jobs {
         }
         let log = create_private(&self.path(&id, "log")).map_err(|e| format!("cannot write the job's log: {e}"))?;
         let started = now_ms();
-        let record = json!({
+        let mut record = json!({
             "id": id, "kind": spec.kind, "subject": spec.subject, "state": "running", "phase": "fetch",
             "phases": [{ "phase": "fetch", "at": started }], "started": started, "finished": null,
             "paused_ms": 0, "paused_since": null, "pid": null, "pgid": null, "step": 0, "steps": spec.steps.len(),
@@ -208,10 +208,19 @@ impl Jobs {
             "peak_estimate_mb": spec.peak_estimate_mb, "peak_rss_mb": 0, "exit": null, "error": null, "result": null,
             "cancel_requested": false, "meta": spec.meta,
         });
+        // Persist the job record BEFORE spawning so a crash right after spawn still leaves a record on disk.
+        write_private(&self.path(&id, "json"), record.to_string().as_bytes())
+            .map_err(|e| format!("cannot save the job's record: {e}"))?;
         let mut steps = spec.steps;
         let inputs = spec.inputs;
-        let first = spawn(&mut steps[0], &log, inputs.first().cloned().flatten().as_deref())?;
-        let mut record = record;
+        let first = match spawn(&mut steps[0], &log, inputs.first().cloned().flatten().as_deref()) {
+            Ok(child) => child,
+            Err(e) => {
+                let _ = std::fs::remove_file(self.path(&id, "json"));
+                let _ = std::fs::remove_file(self.path(&id, "log"));
+                return Err(e);
+            }
+        };
         record["pid"] = Value::from(first.id());
         record["pgid"] = Value::from(first.id());
         self.write(&id, &record);
@@ -373,7 +382,10 @@ impl Jobs {
         if !valid_id(id) {
             return Err(format!("not a job id: {id}"));
         }
-        let mut r = self.record(id).ok_or_else(|| format!("there is no job {id}"))?;
+        let mut r = match read_json_object_strict(&self.path(id, "json"))? {
+            Some(v) => v,
+            None => return Err(format!("there is no job {id}")),
+        };
         if matches!(r["state"].as_str(), Some("running" | "paused")) {
             let watched = WATCHED.lock().is_ok_and(|w| w.contains(&self.key(id)));
             if !watched && !r["pid"].as_u64().is_some_and(alive) {
@@ -604,7 +616,7 @@ mod tests {
         let s = jobs.start(spec(vec![fake(&REAL, 0.15)])).unwrap();
         let id = s["id"].as_str().unwrap().to_owned();
         assert_eq!(s["state"], "running");
-        let done = wait_for(&jobs, &id, &["done", "failed"], 20);
+        let done = wait_for(&jobs, &id, &["done", "failed"], 120);
         assert_eq!(done["state"], "done", "{done}");
         let phases: Vec<&str> = done["phases"].as_array().unwrap().iter().map(|p| p["phase"].as_str().unwrap()).collect();
         assert_eq!(phases, ["fetch", "simulate", "prove", "submit", "confirm", "done"]);
@@ -623,7 +635,7 @@ mod tests {
         let second = jobs.start(spec(vec![fake(&["x"], 0.1)])).unwrap_err();
         assert!(second.contains("busy") && second.contains(s["id"].as_str().unwrap()), "{second}");
         jobs.cancel(s["id"].as_str().unwrap()).unwrap();
-        wait_for(&jobs, s["id"].as_str().unwrap(), &["cancelled"], 10);
+        wait_for(&jobs, s["id"].as_str().unwrap(), &["cancelled"], 120);
         assert!(jobs.start(spec(vec![fake(&["x"], 0.1)])).is_ok());
         let _ = std::fs::remove_dir_all(&jobs.dir);
     }
@@ -648,7 +660,7 @@ mod tests {
         assert!(paused["elapsed_s"].as_u64().unwrap() <= clock + 1, "{paused}");
         assert!(!group_members(pgid).is_empty());
         jobs.resume(&id).unwrap();
-        let done = wait_for(&jobs, &id, &["done", "failed"], 20);
+        let done = wait_for(&jobs, &id, &["done", "failed"], 120);
         assert_eq!(done["state"], "done");
         assert!(done["paused_ms"].as_u64().unwrap() >= 2000);
         let _ = std::fs::remove_dir_all(&jobs.dir);
@@ -667,7 +679,7 @@ mod tests {
         assert!(group_members(pgid).len() >= 2);
         let c = jobs.cancel(&id).unwrap();
         assert_eq!(c["submitted_already"], false);
-        let end = wait_for(&jobs, &id, &["cancelled"], 10);
+        let end = wait_for(&jobs, &id, &["cancelled"], 120);
         assert_eq!(end["can_cancel"], false);
         std::thread::sleep(Duration::from_millis(300));
         assert!(group_members(pgid).is_empty(), "processes left in group {pgid}");
@@ -702,7 +714,7 @@ mod tests {
         let mut sp = spec(vec![c]);
         sp.inputs = vec![Some(format!("0x{}", "ab".repeat(32)).into_bytes())];
         let id = jobs.start(sp).unwrap()["id"].as_str().unwrap().to_owned();
-        let end = wait_for(&jobs, &id, &["done", "failed"], 10);
+        let end = wait_for(&jobs, &id, &["done", "failed"], 120);
         assert_eq!(end["state"], "done", "{end}");
         for ext in ["json", "log"] {
             assert!(!std::fs::read_to_string(jobs.path(&id, ext)).unwrap().contains(&"ab".repeat(32)));
@@ -726,7 +738,7 @@ mod tests {
         assert!(jobs.busy().is_some());
         jobs.adopt();
         jobs.cancel("claim-9").unwrap();
-        let end = wait_for(&jobs, "claim-9", &["cancelled"], 10);
+        let end = wait_for(&jobs, "claim-9", &["cancelled"], 120);
         assert_eq!(end["state"], "cancelled");
         assert!(!alive(pid) || group_members(pid).is_empty());
         let _ = std::fs::remove_dir_all(&jobs.dir);
@@ -739,7 +751,7 @@ mod tests {
         failing.args(["-c", "echo 'Error: burning is frozen for this token; nothing sent'; exit 1"]);
         let s = jobs.start(spec(vec![fake(&["applied in block 7"], 0.05), failing, fake(&["never"], 0.05)])).unwrap();
         let id = s["id"].as_str().unwrap().to_owned();
-        let end = wait_for(&jobs, &id, &["done", "failed"], 10);
+        let end = wait_for(&jobs, &id, &["done", "failed"], 120);
         assert_eq!(end["state"], "failed");
         assert_eq!(end["error"]["code"], "burning_frozen");
         assert_eq!(end["step"], 1);

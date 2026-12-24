@@ -23,6 +23,14 @@
         "4VhxvwLN5n3u3rZbsz2VNFVavLwc1niNvgxq8JJ15veK"
       ]
     },
+    "claim_after": 1794623304,
+    "claim_delay": {
+      "override_recorded": false,
+      "ready_at": 1794623304,
+      "remaining_s": 46691,
+      "waiting": true,
+      "why": "Waiting a random time hides which deposit is yours among others of the same amount."
+    },
     "claim_early": true,
     "deposit": {
       "account": "2if1EJVcZwFT3oXxF4uewB2mk2XDXpmCWwTtBwUQ6HUC",
@@ -44,8 +52,8 @@
       "id": "dep-188c6f3a5a40",
       "leaf_index": 1,
       "source": "imported",
-      "stage": "anchored",
-      "stage_text": "Claimable now; waiting is more private",
+      "stage": "waiting",
+      "stage_text": "Waiting random privacy delay until 14 Nov 02:28 UTC (in 13 h). Waiting a random time hides which deposit is yours among others of the same amount.",
       "symbol": "dUSDC",
       "timeline": [
         {
@@ -71,7 +79,7 @@
           "at": 1794623304,
           "detail": "3 deposits of this amount under the anchor; 1 arrived after yours",
           "done": false,
-          "label": "Suggested claim time",
+          "label": "Random privacy delay",
           "step": "suggested"
         },
         {
@@ -94,7 +102,7 @@
         {
           "item": "Timing",
           "where": "both chains",
-          "why": "When you deposit, claim, burn and release is visible. Spreading the steps out is the protection."
+          "why": "When you deposit, claim, burn and release is visible. The random privacy delay (1–24 h) is on: waiting a random time hides which deposit is yours among others of the same amount."
         },
         {
           "item": "A one-time LEZ address that receives the mint",
@@ -124,8 +132,8 @@
       ],
       "confirmed": false,
       "flow": "claim",
-      "headline": "Less private. The choices below make you easier to match by timing or pattern.",
-      "level": "reduced",
+      "headline": "Private. Nothing published links the two sides; amount, token and timing are visible.",
+      "level": "private",
       "notes": [
         "Only 3 deposits of this amount so far: an observer has very few candidates to choose from. Waiting for more deposits makes your claim harder to match."
       ],
@@ -148,29 +156,28 @@
           "who": "anyone reading either chain"
         },
         {
-          "chosen": true,
+          "chosen": false,
           "key": "claim_early",
-          "leaks": "A claim soon after a deposit, while few other deposits of the same amount have arrived, can be matched to it by timing alone: an observer pairs the two events that sit close together.",
+          "leaks": "Claiming or releasing early leaks timing that links the claim to the deposit (or the release to the burn) among others of the same amount: an observer pairs the two events that sit close together.",
           "needs_confirmation": true,
-          "title": "Claim before the suggested time",
+          "title": "Skip the random privacy delay",
           "who": "anyone comparing the two chains' timestamps"
         }
       ],
-      "requires_confirmation": true,
+      "privacy_delay": {
+        "active": true,
+        "status": "on",
+        "text": "Random claim delay (1–24 h) is on. Waiting a random time hides which deposit is yours among others of the same amount."
+      },
+      "requires_confirmation": false,
       "stays_private": [
         "Your LEZ account",
         "Which deposit you are claiming",
         "The deposit's secret",
-        "Who paid the claim's fee (the bridge float pays it)"
+        "Who paid the claim's fee (the bridge float pays it)",
+        "Random privacy delay is on (1–24 h): waiting a random time hides which deposit is yours among others of the same amount"
       ],
-      "weakened_by": [
-        {
-          "key": "claim_early",
-          "leaks": "A claim soon after a deposit, while few other deposits of the same amount have arrived, can be matched to it by timing alone: an observer pairs the two events that sit close together.",
-          "title": "Claim before the suggested time",
-          "who": "anyone comparing the two chains' timestamps"
-        }
-      ]
+      "weakened_by": []
     },
     "proving": {
       "enabled": false,

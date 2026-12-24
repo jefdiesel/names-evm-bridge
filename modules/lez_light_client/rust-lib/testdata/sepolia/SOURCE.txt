@@ -1,0 +1,14 @@
+Fetched once with curl on 2026-12-23 from https://ethereum-sepolia-beacon-api.publicnode.com
+(Accept: application/json for *.json, application/octet-stream for *.ssz):
+  finality_update.{json,ssz}  /eth/v1/beacon/light_client/finality_update        (gloas)
+  updates_1446.{json,ssz}     /eth/v1/beacon/light_client/updates?start_period=1446&count=1 (gloas)
+  updates_1447.{json,ssz}     /eth/v1/beacon/light_client/updates?start_period=1447&count=1 (gloas)
+  updates_1375.{json,ssz}     /eth/v1/beacon/light_client/updates?start_period=1375&count=1 (fulu)
+  bootstrap.{json,ssz}        /eth/v1/beacon/light_client/bootstrap/<bootstrap.root> (gloas, slot 11854400)
+The updates SSZ is chunked: [u64 LE length][4-byte fork digest][payload] per item.
+
+lodestar/: the same items from https://lodestar-sepolia.chainsafe.io (the soak follower's first
+beacon API), fetched 2026-12-24T00:25Z, each once with Accept: application/json and once with
+Accept: application/octet-stream: finality_update (gloas, signature slot 11861505),
+updates?start_period=1446&count=1 and 1447 (gloas; SSZ identical to publicnode's), and the
+bootstrap for the root in ../bootstrap.root (gloas; SSZ identical to publicnode's).

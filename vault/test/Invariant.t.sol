@@ -700,7 +700,7 @@ contract InvariantTest is Test {
         vm.warp(T0);
         mv = new MockVerifier();
         v = new BridgeVault(
-            IRiscZeroVerifier(address(mv)), G2, G3, LEZ_CHAIN, ZONE, PROGRAM, keccak256("s0"), 1 hours, ADMIN, FREEZER, FEE_TO, 1 hours
+            IRiscZeroVerifier(address(mv)), G2, G3, keccak256("g4"), LEZ_CHAIN, ZONE, PROGRAM, keccak256("s0"), 1 hours, ADMIN, FREEZER, FEE_TO, 1 hours
         );
         emptyRoot = v.depositRoot();
         cfg0 = v.cfgId();

@@ -1,0 +1,9 @@
+module lez_core_iface {
+  version "0.8.1"
+  description "LEZ core methods used by lez_bridge_operator"
+  method get_current_block_height() -> int
+  method get_sequencer_addr() -> tstr
+  method open(config_path: tstr, storage_path: tstr, password: tstr, force_rpc: bool) -> int
+  method get_account_public(account_id_hex: tstr) -> tstr
+  method get_balance(account_id_hex: tstr, is_public: bool) -> tstr
+}

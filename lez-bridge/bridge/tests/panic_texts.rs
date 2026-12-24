@@ -231,8 +231,8 @@ const ATTESTED_CASES: [(&str, Option<&str>); 14] = [
     // From the attestation program: insufficient finality, about the public anchor only. On LEZ
     // an anchor PDA that does not exist fails earlier, as the runtime's UnadmittedPublicActor
     // (the simulator admits only bridge PDAs); the bridge cannot seed another program's PDA.
-    ("an anchor the instance did not finalize", Some("anchor not finalized by this instance")),
-    ("another chain id", Some("anchor is for another chain")),
+    ("an anchor the instance did not finalize", Some("RFP021-E01 header not finalized: anchor not finalized by this instance")),
+    ("another chain id", Some("RFP021-E07 chain id mismatch: anchor is for another chain")),
     ("another attestation instance", Some("claim for another attestation source")),
 ];
 
@@ -455,10 +455,11 @@ fn every_root_refusal_is_the_same_for_two_roots() {
 /// The claimer's actor run on its own, as the transaction's root: its `Response` is every
 /// message the claim will send, built before any other actor runs.
 fn root_response(signer: AccountId, m: &Message, pre_state: Vec<u8>) -> Result<Response, String> {
+    let receiver = Actor::new(signer, BRIDGE);
     let input = ReceiveInput {
-        receiver: Actor::new(signer, BRIDGE),
+        receiver,
         from: None,
-        is_authorized: true,
+        grants: BTreeSet::from([receiver]),
         pre_state: ActorState::from(pre_state),
         message: borsh::to_vec(m).unwrap(),
     };
@@ -659,6 +660,12 @@ fn no_program_panic_can_print_a_value() {
     // by attest/program/tests/instance.rs.
     assert_eq!(attest.len(), 2, "{attest:#?}");
     assert!(attest.iter().all(|p| p.contains("interpolates {e}")), "{attest:#?}");
+    // The public path (branch public-update): the same kind of exception, five verifiers
+    // (finality, period Begin and Finish, finality Begin and Finish at the pairing seam); texts
+    // pinned by attest/program/tests/public_update.rs and finality_split.rs.
+    let public = scan("attest/program/src/public.rs", include_str!("../../attest/program/src/public.rs"));
+    assert_eq!(public.len(), 5, "{public:#?}");
+    assert!(public.iter().all(|p| p.contains("interpolates {e}")), "{public:#?}");
     // The scanner does find what it looks for.
     let planted = "fn f(r: Result<u8, ()>, x: u8) {\n    let a = r.expect(\"decodes\");\n    assert_eq!(a, x, \"same\");\n    assert!(a == x, \"{x} differs\");\n    panic!(\"{}\", x);\n}\n";
     assert_eq!(scan("planted", planted).len(), 4, "{:#?}", scan("planted", planted));

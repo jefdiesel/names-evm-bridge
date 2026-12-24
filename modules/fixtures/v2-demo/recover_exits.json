@@ -1,0 +1,69 @@
+{
+  "_provenance": "Shapes from the module's Names Wallet mode burn recovery (names_mode.rs / sendback.rs, as its unit tests check them); not recorded from a live Names Wallet (none installed).",
+  "error": null,
+  "success": true,
+  "value": {
+    "account": "5DNyon1w3jf4Ai2ANzLz1bYnrkeFwuoNRmTL48FTGGb7",
+    "account_kind": "public",
+    "added": 1,
+    "eth_dests": [
+      "0x68B54942A37aE5ceBA34D47eFB8d33a293d3975d"
+    ],
+    "found": [
+      {
+        "added": true,
+        "amount": "0.01 ETH",
+        "burn_block": 120,
+        "denom": "10000000000000000",
+        "denom_text": "0.01",
+        "exit_commitment": "0xe2ba7765d0fbf247044cb907a4c921c03ca316c6cfcb6323a6b5e2545ff3dfd5",
+        "fee_choice": 0,
+        "fee_from": null,
+        "id": "sb-e2ba7765d0fbf247",
+        "key_index": 0,
+        "kind": "send_back",
+        "leaf_index": 0,
+        "max_relay_fee": "0",
+        "recipient": "0x68B54942A37aE5ceBA34D47eFB8d33a293d3975d",
+        "repair_note": null,
+        "repaired": false,
+        "source": "vault_and_lez",
+        "stage": "burned",
+        "symbol": "ETH"
+      }
+    ],
+    "gap_limit": 20,
+    "limits": [
+      "Recovery needs your Names Wallet credentials plus the Ethereum withdrawal address(es) you sent back to (1 to 8 addresses): nothing on chain names the Ethereum recipient.",
+      "Fee choices from every relay-fee menu the vault's history shows (up to 16 newest earlier values per token and denomination, plus the current menu and 0 for self-relay) are tried, at the cost of one Ethereum log read per deployment and extra wallet calls for any earlier menu values. If the menu history cannot be read or is malformed, recovery falls back to the current menu plus 0 and says so; if a token with a non-empty current menu has no event or its latest event differs from the current menu, recovery notes that the RPC's log history looks incomplete (an RPC that kept the latest event but pruned older ones is not detected).",
+      "A burn's result is decided from its LEZ transaction receipt where the transaction hash is known and the network gives receipts, otherwise from the Ethereum vault/gate check (never from the account balance). A burn that was included in a LEZ block but reverted is found too: for a public send-back it starts in the checking stage without a transaction hash and settles by the Ethereum vault/gate check (on a bridge without a committee gate, such a burn that didn't apply stays in checking, even where the network serves receipts); for a private account it is listed as burned on LEZ (found by recovery) until Ethereum records it."
+    ],
+    "note": null,
+    "notes": [],
+    "paid_dropped": 0,
+    "reading": null,
+    "repaired": [],
+    "scanned": {
+      "combinations": [
+        {
+          "denom": "10000000000000000",
+          "denom_text": "0.01",
+          "fee_choice": 0,
+          "fee_from": null,
+          "max_relay_fee": "0",
+          "recipient": "0x68B54942A37aE5ceBA34D47eFB8d33a293d3975d",
+          "symbol": "ETH",
+          "to_index": 64
+        }
+      ],
+      "eth_exit_leaves": 1,
+      "lez_blocks": {
+        "bridge_blocks": 1,
+        "from": 1,
+        "to": 500
+      }
+    },
+    "scheme": "names-app:lez_bridge",
+    "wallet_calls": 3
+  }
+}

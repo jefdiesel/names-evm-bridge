@@ -17,10 +17,11 @@ abstract contract GasBase is Test {
     address alice = address(0xA1);
     bytes32 constant G2 = keccak256("g2");
     bytes32 constant G3 = keccak256("g3");
+    bytes32 constant G4 = keccak256("g4");
 
     function setUp() public {
         mv = new MockVerifier();
-        v = new BridgeVault(IRiscZeroVerifier(address(mv)), G2, G3, bytes32(0), bytes32(0), keccak256("program"), bytes32(0), 1 hours, address(this), address(this), address(this), 1 hours);
+        v = new BridgeVault(IRiscZeroVerifier(address(mv)), G2, G3, G4, bytes32(0), bytes32(0), keccak256("program"), bytes32(0), 1 hours, address(this), address(this), address(this), 1 hours);
         usdc = new TestToken("USDC", 6);
         usdt = new NoReturnToken();
         uint256[] memory d = new uint256[](1);

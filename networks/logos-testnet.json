@@ -1,0 +1,15 @@
+{
+  "_about": "The public Logos LEZ testnet (LEZ v0.4.1; values read from the chain 2026-12-20: getZoneId, getChannelId, and the Logos Blockchain node's /channel/0404\u202604). Check with `lez-bridge --network networks/logos-testnet.json network-check` (it prints the served and the derived zone). programs: the bridge deployment's LEZ programs on this network, filled after deploy/deploy.sh records them (its `check` phase prints them). lez_rpc_forward: the loopback address deploy/lez-loopback-forward.py serves lez_rpc on, for lez-bridge and outbound_host.",
+  "name": "logos-testnet",
+  "lez_protocol": "v0.4.1",
+  "lez_rpc": "https://testnet.lez.logos.co",
+  "lez_rpc_forward": "http://127.0.0.1:3601",
+  "channel_id": "0x0404040404040404040404040404040404040404040404040404040404040404",
+  "lez_zone_id": "0x52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb",
+  "programs": {
+    "bridge": "",
+    "token": "",
+    "attest": "",
+    "attest_probe": ""
+  }
+}

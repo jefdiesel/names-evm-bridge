@@ -54,6 +54,28 @@ jobs:
       - run: node --test scripts/check-image-ids.test.mjs
       - run: node scripts/check-versions.mjs
 
+  # RFP-022 R11: the index of tests per hard requirement (docs/rfp/TESTS.md) names only tests that exist;
+  # the documentation requirements' checks (scripts/test_docs.py); docs/LC-COSTS.md regenerates from its raw
+  # numbers (RFP-021 P1-P9). Stdlib only, offline. --strict (no NO TEST row) is not required yet.
+  requirements-and-docs:
+    name: Requirement tests index, doc checks, cost model (python3 -I, offline)
+    runs-on: ubuntu-latest
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 --version
+      - run: python3 -I -B scripts/test_check_requirement_tests.py
+      - run: python3 -I -B scripts/check-requirement-tests.py
+      - run: python3 -I -B scripts/test_docs.py
+      - run: python3 -I -B scripts/test_helios_vendor.py
+      - run: python3 -I -B scripts/test_check_catalog.py
+      - run: python3 -I -B scripts/test_bridge_costs.py
+      - run: python3 -I -B scripts/test_lc_cost_model.py
+      - run: python3 -I -B scripts/lc_cost_model.py --check
+
   # The public demo's services (RPC filter, faucet, claim relay, attester readers, settlement,
   # outbound updater): stdlib unittest, offline (stand-ins on loopback; real openssl and tar).
   # The updater is not in the public copy, so its test runs where it exists.
@@ -67,7 +89,7 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 --version
-      - name: proxy, faucet, relayer, fee_grants, leaves, settle (and updater where present)
+      - name: proxy, faucet, relayer, fee_grants, leaves, settle (and updater where present); deploy's l1sig tools
         run: |
           set -eu
           failed=0
@@ -75,6 +97,11 @@ jobs:
                    attester/test_fee_grants.py attester/test_leaves.py settle/test_settle.py updater/test_updater.py; do
             f="public-demo/$t"
             if [ ! -f "$f" ] && [ "$t" = updater/test_updater.py ]; then echo "skip $f (not in this copy)"; continue; fi
+            echo "::group::$f"
+            python3 -I "$f" || failed=1
+            echo "::endgroup::"
+          done
+          for f in deploy/test_l1sig_checkpoint.py deploy/test_l1sig_fetch_041.py deploy/test_l1sig_update_prep.py deploy/test_l1sig_watch.py; do
             echo "::group::$f"
             python3 -I "$f" || failed=1
             echo "::endgroup::"
@@ -100,7 +127,7 @@ jobs:
         with:
           version: v1.5.1
       - run: forge --version
-      # fails if any non-test contract exceeds EIP-170 (BridgeVault is ~22.7 KB)
+      # fails if any non-test contract exceeds EIP-170 (BridgeVault is 24,014 bytes, 562 under the limit, at 85c87fe9)
       - run: forge build --sizes
       # The tests take Anvil's public dev key from Anvil: the repo holds no private key.
       - run: |
@@ -109,12 +136,43 @@ jobs:
           echo "ANVIL_DEV_KEY_0=$k" >> "$GITHUB_ENV"
       - run: forge test -vv
 
+  # RFP-021 U3 and U4 (ported from branch lc-daemon to LEZ v0.4.1): the update-submitting component
+  # lc-follower (no LEZ or risc0 crates; its binary tests use loopback stand-ins and curl) and the
+  # attestation program's SPEL IDL (SPEL v0.8.1; the committed file must equal a fresh generation;
+  # round trips through eth_attest_core and SPEL's own decoder).
+  light-client-follower-and-idl:
+    name: RFP-021 follower and IDL (cargo test)
+    runs-on: ubuntu-latest
+    env:
+      RISC0_SKIP_BUILD: "1"
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Rust toolchain from lez-bridge/rust-toolchain.toml
+        working-directory: lez-bridge
+        run: |
+          rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
+          rustc --version
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            lez-bridge/attest/follower
+            lez-bridge/attest/idl
+      - name: lc-follower (unit, stand-in chain, binary)
+        working-directory: lez-bridge/attest/follower
+        run: cargo test --locked -j 4
+      - name: SPEL IDL is current and round-trips
+        working-directory: lez-bridge/attest/idl
+        run: cargo test --release --locked -j 4 && cargo run --release --locked -q --bin eth-attest-idl -- --check ../artifacts/eth_attest-idl.json
+
   # LEZ v0.4.0-rc3 (bafd07be): the tag is pinned in lez-bridge/Cargo.toml and in the tracked locks
   # lez-bridge/Cargo.lock (since 2026-11-14: the one the passing judge-demo run resolved),
   # lez-bridge/release/Cargo.lock, lez-bridge/outbound/Cargo.lock,
   # lez-bridge/outbound-seqsig/Cargo.lock and lez-bridge/reclaim/Cargo.lock.
   lez-programs:
-    name: LEZ programs on LEZ v0.4.0-rc3 (cargo test, no zkVM guest build)
+    name: LEZ programs on LEZ v0.4.0 (cargo test, no zkVM guest build)
     runs-on: ubuntu-latest
     env:
       # None of the crates tested here embeds a guest; this keeps any risc0-build step from
@@ -140,7 +198,9 @@ jobs:
             lez-bridge/reclaim
       - name: Token, bridge and attestation programs (native, LEZ simulator)
         working-directory: lez-bridge
-        run: cargo test --locked -j 4 -p bridge_token_core -p bridge_core -p eth_attest_core -p eth_attest -p eth_attest_probe --no-fail-fast
+        # LEZ v0.4.0 has its own bridge_core crate in the lock, so name ours by path.
+        # eth_attest/public-update: the public update path (UpdatePublic; blst built natively, Helios patched to the vendored copy).
+        run: cargo test --locked -j 4 -p bridge_token_core -p "path+file://$PWD/bridge#bridge_core" -p eth_attest_core -p eth_attest -p eth_attest_probe --features eth_attest/public-update --no-fail-fast
       # Seed-derived secrets (v1 and the Names Wallet app scheme), deposit requests, the recovery scan.
       - name: Bridge client (KDF vectors, recovery scan)
         working-directory: lez-bridge

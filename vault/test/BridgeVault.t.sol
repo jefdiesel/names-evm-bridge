@@ -32,6 +32,19 @@ contract BridgeVaultTest is VaultFixture {
         assertEq(v.depositCount(), 7);
     }
 
+    /// The LEZ bridge proves a deposit root with an `eth_getProof` storage proof of
+    /// `isDepositRoot[root]` at slot `keccak256(abi.encode(root, 83))`: `VAULT_DEPOSIT_ROOT_SLOT` in
+    /// lez-bridge/bridge/src/lib.rs, and `deposit_root_slot` in every attested bridge config. A layout
+    /// change that moves the mapping must fail here, not on the first claim.
+    function test_DepositRootMappingStaysAtSlot83() public {
+        _deposit(0, keccak256("slot"));
+        bytes32 root = v.depositRoot();
+        assertTrue(v.isDepositRoot(root));
+        assertEq(uint256(vm.load(address(v), keccak256(abi.encode(root, uint256(83))))), 1, "isDepositRoot slot");
+        bytes32 unknown = keccak256("not a root");
+        assertEq(uint256(vm.load(address(v), keccak256(abi.encode(unknown, uint256(83))))), 0);
+    }
+
     function test_LeafBindsDenomination() public view {
         bytes32 c = keccak256("c");
         assertTrue(v.depositLeaf(address(usdc), 100e6, c) != v.depositLeaf(address(usdc), 1000e6, c));
@@ -199,7 +212,7 @@ contract BridgeVaultTest is VaultFixture {
     function test_CfgIdBindsChainAndAddress() public {
         bytes32 base = v.cfgId();
         BridgeVault other = new BridgeVault(
-            IRiscZeroVerifier(address(mv)), G2, G3, LEZ_CHAIN, ZONE, PROGRAM, S0, 1 hours, admin, freezer, feeTo, ADMIN_DELAY
+            IRiscZeroVerifier(address(mv)), G2, G3, G4, LEZ_CHAIN, ZONE, PROGRAM, S0, 1 hours, admin, freezer, feeTo, ADMIN_DELAY
         );
         assertTrue(address(other) != address(v));
         assertTrue(other.cfgId() != base);
@@ -208,7 +221,7 @@ contract BridgeVaultTest is VaultFixture {
         // same address, other chain id: redeploy at v's address with chain id changed
         uint256 chain0 = block.chainid;
         bytes memory args =
-            abi.encode(address(mv), G2, G3, LEZ_CHAIN, ZONE, PROGRAM, S0, uint64(1 hours), admin, freezer, feeTo, uint64(ADMIN_DELAY));
+            abi.encode(address(mv), G2, G3, G4, LEZ_CHAIN, ZONE, PROGRAM, S0, uint64(1 hours), admin, freezer, feeTo, uint64(ADMIN_DELAY));
         address at = address(0xC0FFEE);
         deployCodeTo("BridgeVault.sol:BridgeVault", args, at);
         bytes32 here = BridgeVault(at).cfgId();

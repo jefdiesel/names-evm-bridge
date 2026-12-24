@@ -51,7 +51,7 @@
 scripts/verify-evidence.sh                                  # live, read only, about a minute
 scripts/verify-evidence.sh --offline docs/evidence-answers   # the answers saved on 2026-11-18, no network
 cd vault && git submodule update --init --recursive && forge test --match-test <name>
-cd lez-bridge && RISC0_SKIP_BUILD=1 cargo test --locked -p eth_attest -p bridge_core <name>
+cd lez-bridge && RISC0_SKIP_BUILD=1 cargo test --locked -p eth_attest -p "path+file://$PWD/bridge#bridge_core" <name>
 ```
 
 Each line of `verify-evidence.sh` is tagged with its row; the expected value and the record it comes from are in

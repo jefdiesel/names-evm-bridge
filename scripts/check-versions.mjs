@@ -290,7 +290,12 @@ export async function runCheck(opts = {}) {
     for (const r of Object.keys(d.roles || {})) if (!ROLES.includes(r)) add('FAIL', 'schema', `${name}: unknown role ${r}`);
   }
   const T = deps[target];
-  const lezT = V.lez?.[T.lez] || {};
+  // The LEZ release the tree's Cargo files are on (`lez_build`, moved by scripts/set-lez-version.sh); the
+  // deployment's own `lez` when absent. A tree on another release than its deploy target is a WARN.
+  const lezBuild = V.lez_build || T.lez;
+  if (!V.lez?.[lezBuild]) add('FAIL', 'schema', `lez_build = "${lezBuild}" is not under [lez]`);
+  const lezT = V.lez?.[lezBuild] || {};
+  if (lezBuild !== T.lez) add('WARN', 'lez', `the tree builds LEZ ${val(lezT.tag)} (lez_build), ${target} targets LEZ ${val(V.lez?.[T.lez]?.tag)}: re-pin its image ids for the LEZ it deploys on`);
   const recursionRow = (ver) => (V.recursion || []).find((r) => r.version === ver);
   const proverRow = (z, rc, g) => (V.prover || []).find((p) => p.risc0_zkvm === z && p.risc0_circuit_recursion.includes(rc) && p.risc0_groth16.includes(g));
 
@@ -415,7 +420,9 @@ export async function runCheck(opts = {}) {
         if (decl[k] === undefined) continue;
         const want = val(decl[k]);
         if (versions[c] === undefined) {
-          if (k === 'risc0_zkvm') add('FAIL', 'lock', `${w.path} [${role}]: the lock has no ${c}, ${target} declares ${want}`, scope);
+          // build_only: a crate that only builds guests (risc0-build as its build dependency, no risc0-zkvm)
+          if (k === 'risc0_zkvm' && !w.build_only) add('FAIL', 'lock', `${w.path} [${role}]: the lock has no ${c}, ${target} declares ${want}`, scope);
+          if (k === 'risc0_build' && w.build_only) add('FAIL', 'lock', `${w.path} [${role}]: build_only, but the lock has no ${c}`, scope);
           continue;
         }
         if (versions[c] !== want) add('FAIL', 'lock', `${w.path} [${role}]: ${c} ${versions[c]} in Cargo.lock, ${target} declares ${want} (${srcOf(decl[k])})`, scope);
@@ -486,6 +493,12 @@ export async function runCheck(opts = {}) {
     if (named && d.status !== 'deployed') {
       const missing = ['update_image', 'release_image'].filter((k) => !val(d[k]) || (d[k].elf_sha256 !== undefined && !d[k].elf_sha256));
       if (missing.length) add('FAIL', 'schema', `VERSIONS ${dname}: ${missing.join(', ')} not declared (image id and ELF sha256): declare them before the deploy`, scopeD);
+      if (d.gate?.kind === 'l1sig') {
+        const lm = [['reclaim_image', d.reclaim_image], ['gate.aux_image', d.gate.aux_image]].filter(([, x]) => !val(x) || (x.elf_sha256 !== undefined && !x.elf_sha256)).map(([k]) => k);
+        if (!val(d.gate.channel_id)) lm.push('gate.channel_id');
+        for (const k of ['min_quorum', 'l1_finality_bound', 'contest_window']) if (val(d.gate[k]) === undefined || val(d.gate[k]) === '') lm.push(`gate.${k}`);
+        if (lm.length) add('FAIL', 'schema', `VERSIONS ${dname}: ${lm.join(', ')} not declared (the accredited route's gate pins them): declare them before the deploy`, scopeD);
+      }
     }
     for (const s of d.lez_side || []) {
       const pid = val(d.program_id);
@@ -597,6 +610,11 @@ const SIG = {
   g2State: '0xfd64db0a', cfgId: '0xed9305e3', verifier: '0x2b7ac3f3', programId: '0x98812da8',
   // UpdateGatedVerifier (vault/src/UpdateGatedVerifier.sol): KIND() shares the selector above
   VERIFIER: '0x08c84e70', UPDATE_IMAGE_ID: '0x872109a5', SUBMITTER: '0xf28a6123',
+  // L1SigGate (vault/src/L1SigGate.sol), the accredited-committee route, and the vault's reclaim image and admin delay
+  VAULT: '0x411557d1', CFG_ID: '0x58d4e3c1', CHANNEL_ID: '0xb0c0c514', AUX_IMAGE_ID: '0xc74b7461', RELEASE_IMAGE_ID: '0xadfc5ee2',
+  RECLAIM_IMAGE_ID: '0x4aa2968e', TEST_ONLY_SHORT_WINDOW: '0x73bb8935', reclaimImageId: '0x9ae40c48', adminDelay: '0x795b176d',
+  // L1SigGate's fixed committee floor and windows (cast sig, 2026-12-21)
+  MIN_QUORUM: '0x5f3ad709', L1_FINALITY_BOUND: '0x7fd704b8', CONTEST_WINDOW: '0x3cb39682',
 };
 
 const revBytes = (h) => normHex(h).match(/../g).reverse().join('');
@@ -675,6 +693,15 @@ async function onchainChecks({ V, deps, only, add, rpc, fetchImpl }) {
       cmp('releaseImageId', val(d.release_image));
       cmp('cfgId', val(d.cfg_id));
       cmp('programId', val(d.program_id));
+      // the merged vault (M4 timelock, M6 wind-down): its reclaim image and admin delay, when declared
+      if (val(d.reclaim_image)) {
+        const r = normHex(await read(vault, 'reclaimImageId'));
+        if (r !== normHex(val(d.reclaim_image))) bad.push(`reclaimImageId() ${short(r)} ≠ ${short(val(d.reclaim_image))}`);
+      }
+      if (val(d.admin_delay) !== undefined && val(d.admin_delay) !== '') {
+        const a = BigInt(`0x${normHex(await read(vault, 'adminDelay')) || '0'}`);
+        if (a !== BigInt(val(d.admin_delay))) bad.push(`adminDelay() ${a} ≠ ${val(d.admin_delay)}`);
+      }
       // A vault behind an UpdateGatedVerifier ([deployments.X.gate], v4) names the gate as its
       // verifier; the gate names the RISC Zero verifier, the vault's update image and the submitter.
       const gate = d.gate || null;
@@ -685,7 +712,39 @@ async function onchainChecks({ V, deps, only, add, rpc, fetchImpl }) {
       if (gaddr) {
         const gcode = await call('eth_getCode', [gaddr, 'latest']);
         if (!gcode || gcode === '0x') add('FAIL', 'onchain', `${dname}: no contract at gate ${gaddr}`, scope);
-        else {
+        else if (gate.kind === 'l1sig') {
+          // L1SigGate: bound to this vault and verifier, the four images the route proves, the vault's cfgId,
+          // the LEZ channel; never a test build (TEST_ONLY_SHORT_WINDOW)
+          const gbad = [];
+          const g = async (fn) => normHex(await read(gaddr, fn));
+          const gv = (await g('VERIFIER')).slice(24);
+          if (gv !== normHex(vaddr)) gbad.push(`VERIFIER() ${short(gv)} ≠ ${short(vaddr)}`);
+          const gvault = (await g('VAULT')).slice(24);
+          if (gvault !== normHex(vault)) gbad.push(`VAULT() ${short(gvault)} ≠ the vault ${short(vault)}`);
+          for (const [fn, want, what] of [
+            ['UPDATE_IMAGE_ID', val(d.update_image), 'update_image'], ['RELEASE_IMAGE_ID', val(d.release_image), 'release_image'],
+            ['RECLAIM_IMAGE_ID', val(d.reclaim_image), 'reclaim_image'], ['AUX_IMAGE_ID', val(gate.aux_image), 'gate.aux_image'],
+            ['CHANNEL_ID', val(gate.channel_id), 'gate.channel_id'], ['CFG_ID', got.cfgId, "the vault's cfgId()"],
+          ]) {
+            if (!want) { gbad.push(`no ${what} declared`); continue; }
+            const x = await g(fn);
+            if (x !== normHex(want)) gbad.push(`${fn}() ${short(x)} ≠ ${what} ${short(want)}`);
+          }
+          if (!/^0*$/.test(await g('TEST_ONLY_SHORT_WINDOW'))) gbad.push('TEST_ONLY_SHORT_WINDOW() is true: a test gate');
+          // the committee floor and both windows are fixed at deploy: checked when VERSIONS declares them
+          for (const [fn, key] of [['MIN_QUORUM', 'min_quorum'], ['L1_FINALITY_BOUND', 'l1_finality_bound'], ['CONTEST_WINDOW', 'contest_window']]) {
+            const want = val(gate[key]);
+            if (want === undefined || want === '') continue;
+            const x = BigInt(`0x${(await g(fn)) || '0'}`);
+            if (x !== BigInt(want)) gbad.push(`${fn}() ${x} ≠ gate.${key} ${want}`);
+          }
+          if (val(gate.kind_text)) {
+            const k = abiString(await read(gaddr, 'KIND'));
+            if (k !== val(gate.kind_text)) gbad.push(`KIND() "${k.slice(0, 40)}…" ≠ the declared text`);
+          }
+          if (gbad.length) add('FAIL', 'onchain', `${dname}: gate ${gaddr}: ${gbad.join('; ')}`, scope);
+          else add('OK', 'onchain', `${dname}: L1SigGate ${short(gaddr)} bound to vault ${short(vault)} and verifier ${short(vaddr)}, update/aux/release/reclaim images and channel as declared${val(gate.min_quorum) !== undefined && val(gate.min_quorum) !== '' ? `; MIN_QUORUM ${val(gate.min_quorum)}, L1_FINALITY_BOUND ${val(gate.l1_finality_bound)} s, CONTEST_WINDOW ${val(gate.contest_window)} s` : ''}`, scope);
+        } else {
           const gbad = [];
           const gv = normHex(await read(gaddr, 'VERIFIER')).slice(24);
           if (gv !== normHex(vaddr)) gbad.push(`VERIFIER() ${short(gv)} ≠ ${short(vaddr)}`);

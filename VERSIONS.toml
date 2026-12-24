@@ -28,17 +28,37 @@
 
 schema = 1
 # The deployment the code in this tree builds for: workspace checks compare against its roles.
-builds_for = "v5"
+# v8 since 2026-12-21 (this file's v6 entry, the LEZ v0.4.0 plan, was superseded before it was deployed; the vault
+# called v6 in docs/evidence-checks.json, branch v6-lc, 2026-11-18, is a different deployment, not recorded here).
+builds_for = "v8"
 # The deployment the module and the deposit page default to.
 live = "v5"
+# The LEZ release the tree's Cargo files are on (a key under [lez]): every LEZ dependency's tag and
+# lock source must be its tag. Moved, with the locks and the kit commits, only by
+# scripts/set-lez-version.sh. It may differ from builds_for's `lez` (WARN): the deploy target's LEZ is
+# chosen at deploy time, and its image ids are pinned then (deploy/RUNBOOK.md (not published)).
+lez_build = "v041"
 
 [walk]
-# Directories the checker never walks for Cargo files (fixtures are test inputs of the checker).
-skip = ["scripts/fixtures"]
+# Directories the checker never walks for Cargo files (fixtures are test inputs of the checker;
+# proposal/u3-probe is the record of the headless job-module probe: a manifest with no lock, never built here).
+skip = ["scripts/fixtures", "networks/locks", "proposal/u3-probe"]
 
 [lez.rc3]
-tag = { v = "v0.4.0-rc3", src = "lez-bridge/Cargo.toml (lee_core tag); AGENTS.md 'LEZ version'" }
+tag = { v = "v0.4.0-rc3", src = "historical v2-v5 deployments; AGENTS.md 'LEZ version'" }
 commit = { v = "bafd07be0701398f9bc435f73ab05e9a7936c301", src = "git ls-remote logos-execution-zone refs/tags/v0.4.0-rc3 (2026-11-15); lez-bridge/Cargo.lock source line" }
+
+[lez.v040]
+tag = { v = "v0.4.0", src = "lez-bridge/Cargo.toml (lee_core tag); LEZ v0.4.0 release" }
+commit = { v = "a255b42c0fc80d1cb219454a3a1f5ec3b5d92115", src = "git ls-remote logos-execution-zone refs/tags/v0.4.0 (2026-11-27); lez-bridge/Cargo.lock source line" }
+
+# LEZ v0.4.1 (released 2026-11-30): signatures bound to the chain's zone, new privacy circuit
+# (networks/lez-protocols.json). Same risc0 tuple as v0.4.0 (3.1.0 / recursion 4.1.0 / groth16 3.0.6 /
+# build 3.0.7: both tags' Cargo.lock). No chain runs it yet and no deployment targets it; the tree builds
+# it after scripts/set-lez-version.sh v0.4.1.
+[lez.v041]
+tag = { v = "v0.4.1", src = "networks/lez-protocols.json; LEZ v0.4.1 release" }
+commit = { v = "347821138182b9daf09b5a8472ef003d959f51b2", src = "git ls-remote logos-execution-zone refs/tags/v0.4.1 (2026-11-30)" }
 
 # Control root and BN254 control id of each risc0-circuit-recursion version (the crate's
 # src/control_id.rs, ALLOWED_CONTROL_ROOT and BN254_IDENTITY_CONTROL_ID, read 2026-11-15). Two
@@ -149,6 +169,34 @@ check = "control-root"
 deployment = "v3"
 role = "lez_host"
 reason = "lez-bridge.v3 (sha256 40296ea6…, built at c9ec880 with recursion 4.1.0) makes no receipt: it serves v3's public operations only (relay co-sign, root attester, public claims). A PRIVATE claim on v3 needs a CLI on LEZ rc3's recursion 4.0.4: one built from lez-bridge/Cargo.lock since branch lez-host-lock (cli/tests/lez_receipts.rs; the build host's build of 2026-11-15 is sha256 c0e5df01…0c90), never lez-bridge.v3."
+
+# Branch port-v040 (2026-11-27): the GPU proving benchmark measures the rc3-era guests on RISC Zero
+# 3.0.5 (colab/README.md (not published); its tarball and notebook pin that build) and links no LEZ crate. It stays on
+# 3.0.5 while the rest of the tree builds for v6; re-pin it if it is ever run for v6.
+[[accepted]]
+check = "lock"
+deployment = "v6"
+workspace = "colab/src/rfp022-gpu-bench (not published)*"
+reason = "the Colab GPU benchmark (colab/README.md (not published)) is a 3.0.5 measurement of the rc3-era guests, links no LEZ crate, and is not part of any v6 build."
+
+[[accepted]]
+check = "toml"
+deployment = "v6"
+workspace = "colab/src/rfp022-gpu-bench (not published)*"
+reason = "the Colab GPU benchmark (colab/README.md (not published)) is a 3.0.5 measurement of the rc3-era guests, links no LEZ crate, and is not part of any v6 build."
+
+# The same benchmark for v8 (builds_for since 2026-12-21: the tree builds LEZ v0.4.1 for the planned v8).
+[[accepted]]
+check = "lock"
+deployment = "v8"
+workspace = "colab/src/rfp022-gpu-bench (not published)*"
+reason = "the Colab GPU benchmark (colab/README.md (not published)) is a 3.0.5 measurement of the rc3-era guests, links no LEZ crate, and is not part of any v8 build."
+
+[[accepted]]
+check = "toml"
+deployment = "v8"
+workspace = "colab/src/rfp022-gpu-bench (not published)*"
+reason = "the Colab GPU benchmark (colab/README.md (not published)) is a 3.0.5 measurement of the rc3-era guests, links no LEZ crate, and is not part of any v8 build."
 
 [[accepted]]
 check = "script-known-bad"
@@ -406,11 +454,131 @@ risc0_build = { v = "3.0.7", src = "risc0-zkvm 3.1.0 Cargo.toml (risc0-build 3.0
 [deployments.v5.roles.research]
 risc0_zkvm = { v = "3.0.5", src = "= lez_chain (they link lee_core)" }
 
+# v6 (planned): LEZ v0.4.0 port. All LEZ and Ethereum roles unify on risc0-zkvm 3.1.0 (recursion
+# 4.1.0, groth16 3.0.6, build 3.0.7), resolving D25 so outbound_guest_trusted_tip verifies LEZ
+# privacy receipts in-guest. Reuses the deployed 3.1.0 Sepolia RiscZeroGroth16Verifier.
+# Superseded 2026-12-21 by v8 before this plan was deployed: LEZ moved to v0.4.1 and the route to the accredited
+# committee. (Not the light-client vault called v6 in docs/evidence-checks.json, branch v6-lc: that one is not
+# recorded in this file.)
+# Kept as the record of the plan; its values are not compared (check-image-ids prints SKIP).
+[deployments.v6]
+label = "Sepolia vault v6 (planned, superseded by v8): LEZ v0.4.0, RISC Zero 3.1.0 unified across LEZ and Ethereum (private receipts verified in G2)"
+status = "superseded"
+superseded_by = "v8"
+lez = "v040"
+chain_id = 11155111
+update_image = { v = "", elf_sha256 = "", risc0_zkvm = "3.1.0", src = "TBD: build outbound_guest_trusted_tip on LEZ v0.4.0 (default features, without unchecked-private) and record UPDATE_IMAGE_ID_TRUSTED_TIP" }
+release_image = { v = "0x6bcbd714ca182de91cfb698216662531ae8243fa579bd31b8e48b514df0672a4", elf_sha256 = "2353c51e8366f2379a0acf703257a15a6eff449575e17b12e55e6700ea102d8a", risc0_zkvm = "3.0.5", src = "unchanged from v4/v5 (release_guest does not link lee_core)" }
+
+[deployments.v6.verifier]
+kind = "risc0-groth16"
+address = { v = "0x8c915b5071206C6E328BC18529586c513408aB3b", src = "GHSA-mm6c-35cm-g4x2 (patched Sepolia verifier, reused from v4/v5)" }
+version = { v = "3.1.0", src = "VERSION() read 2026-11-15" }
+selector = { v = "0xe71e6620", src = "SELECTOR() read 2026-11-15" }
+control_root = { v = "e6feef13db7aed4a731c7b0852de1f5c89b137726073f625d05333184d3a551d", src = "CONTROL_ROOT_0/1 (= risc0-circuit-recursion 4.1.0)" }
+bn254_control_id = { v = "de81d091ba14062acb5023b3b36deee95624e3fd47475cb7ff64aed5f9eac20a", src = "BN254_CONTROL_ID (= risc0-circuit-recursion 4.1.0)" }
+
+[deployments.v6.roles.lez_chain]
+risc0_zkvm = { v = "3.1.0", src = "LEZ v0.4.0 Cargo.lock" }
+risc0_circuit_recursion = { v = "4.1.0", src = "LEZ v0.4.0 Cargo.lock" }
+risc0_groth16 = { v = "3.0.6", src = "LEZ v0.4.0 Cargo.lock" }
+risc0_build = { v = "3.0.7", src = "LEZ v0.4.0 Cargo.lock" }
+
+[deployments.v6.roles.lez_host]
+risc0_zkvm = { v = "3.1.0", src = "= lez_chain; lez-bridge/cli/Cargo.toml =3.1.0" }
+risc0_circuit_recursion = { v = "4.1.0", src = "= lez_chain; lez-bridge/cli/Cargo.toml =4.1.0; test lez-bridge/cli/tests/lez_receipts.rs" }
+risc0_groth16 = { v = "3.0.6", src = "= lez_chain; lez-bridge/cli/Cargo.toml =3.0.6" }
+
+[deployments.v6.roles.lez_guests]
+risc0_zkvm = { v = "3.1.0", src = "= lez_chain" }
+risc0_build = { v = "3.0.7", src = "= lez_chain" }
+
+[deployments.v6.roles.eth_guests]
+risc0_zkvm = { v = "3.1.0", src = "= lez_chain (a workspace with `image` takes that image's risc0_zkvm: release_guest stays 3.0.5)" }
+
+[deployments.v6.roles.eth_provers]
+risc0_zkvm = { v = "3.1.0", src = "GHSA-g6qg-9j8p-7j87 fixed version; matches LEZ v0.4.0 and 3.1.0 Sepolia verifier" }
+risc0_circuit_recursion = { v = "4.1.0", src = "risc0-zkvm 3.1.0 Cargo.toml" }
+risc0_groth16 = { v = "3.0.6", src = "risc0-zkvm 3.1.0 Cargo.toml" }
+risc0_build = { v = "3.0.7", src = "risc0-zkvm 3.1.0 Cargo.toml" }
+
+[deployments.v6.roles.research]
+risc0_zkvm = { v = "3.1.0", src = "= lez_chain (attest/cycles, attest/lcbench, methods/lc_bench_*, and attest-spike all pinned to 3.1.0 / risc0-build 3.0.7)" }
+
+# v8 (planned): the public Logos testnet on LEZ v0.4.1 (channel 0404…04), the accredited-committee route
+# (vault/src/L1SigGate.sol in front of the 3.1.0 verifier), the RFP-021 light client as the root source, one vault
+# with the M4 timelock and the M6 wind-down (deploy/RUNBOOK.md (not published) §6, §10; a review plan of 2026-12-20, not published).
+# Every image id is the reproducible build's; each has one real Groth16 seal that passed the 3.1.0 verifier
+# (read-only verify, 2026-12-21; vault/test/fixtures/real-seals/). Addresses, cfg_id, program_id and the genesis
+# G2 state are filled in at the deploy; `check-versions --deployment v8 [--onchain]` before and after it.
+[deployments.v8]
+label = "Sepolia vault v8 (planned): LEZ v0.4.1 public Logos testnet, accredited-committee route (L1SigGate), light-client root source, merged vault (timelock, wind-down)"
+status = "planned"
+repro_build = true
+lez = "v041"
+chain_id = 11155111
+web_id = ""
+vault = { v = "", src = "not deployed" }
+update_guest = "outbound_guest_l1sig"
+update_image = { v = "0x41fbb5bdcff74473d4825e829c654b5dccd1a1b7d98251ed87c35fd2e83ef9ab", elf_sha256 = "2872e5f3dac9d4296385db438ed8fe861412009709857c09e51ad51ffc707990", risc0_zkvm = "3.1.0", src = "scripts/repro-build.sh through scripts/repro-chroot (the digest-pinned builder in a chroot, Colab CPU), source 5e2e734 (guest inputs unchanged since); = the replayed l1sig host's UPDATE_IMAGE_ID; seal real-seals/l1sig-u2" }
+release_image = { v = "0x98728e5b83c7b3b2e808b9d44aae8eed58d240c139a523a65e1a26ca4f1e32f9", elf_sha256 = "3c4e85a274bc64163e11a2f7fef9b7ca77a6b874a2128362703ed690d4c0e8d9", risc0_zkvm = "3.0.5", src = "scripts/repro-build.sh through scripts/repro-chroot (the digest-pinned builder in a chroot, Colab CPU), source 5e2e734 (guest inputs unchanged since); = the CI pin ([[repro_guest]] release_guest) byte for byte" }
+reclaim_image = { v = "0x5ef74cc78ad5d5560962b928f14511beb14d7adc4f2d5596220938842276937c", elf_sha256 = "bc7dcf3ec3a41a861c349adedc4b75b498b9f96c9c085187aa35ef9899e256a7", risc0_zkvm = "3.1.0", src = "scripts/repro-build.sh through scripts/repro-chroot (the digest-pinned builder in a chroot, Colab CPU), source 5e2e734 (guest inputs unchanged since); = the CI pin's image id (the ELF differs outside the loaded image: the lock's lee_core source moved to v0.4.1)" }
+admin_delay = { v = 3600, src = "the owner, 2026-12-20 (1 hour)" }
+genesis_g2_state = { v = "", src = "not deployed: l1sig genesis at the tip before the bridge's Initialize" }
+
+[deployments.v8.verifier]
+kind = "risc0-groth16"
+address = { v = "0x8c915b5071206C6E328BC18529586c513408aB3b", src = "GHSA-mm6c-35cm-g4x2 (patched Sepolia verifier, reused from v4/v5)" }
+version = { v = "3.1.0", src = "VERSION() read 2026-11-15" }
+selector = { v = "0xe71e6620", src = "SELECTOR() read 2026-11-15" }
+control_root = { v = "e6feef13db7aed4a731c7b0852de1f5c89b137726073f625d05333184d3a551d", src = "CONTROL_ROOT_0/1 (= risc0-circuit-recursion 4.1.0)" }
+bn254_control_id = { v = "de81d091ba14062acb5023b3b36deee95624e3fd47475cb7ff64aed5f9eac20a", src = "BN254_CONTROL_ID (= risc0-circuit-recursion 4.1.0)" }
+
+# The vault's verifier() is the gate; --onchain reads the gate's VERIFIER, VAULT, CFG_ID, CHANNEL_ID, the four
+# image ids and TEST_ONLY_SHORT_WINDOW (must be false).
+[deployments.v8.gate]
+kind = "l1sig"
+address = { v = "", src = "not deployed (vault/script/L1SigDeploy.s.sol)" }
+aux_guest = "l1sig_aux_guest"
+aux_image = { v = "0xd60fd5f936b6eacfa44823d12869e2dbdb186627e900785e4c9c8dadf55a2911", elf_sha256 = "2fa62e076ef8e6ae4e43902eecb8b145a5808fdf08ba8ba45795deab79ae5184", risc0_zkvm = "3.1.0", src = "scripts/repro-build.sh through scripts/repro-chroot (the digest-pinned builder in a chroot, Colab CPU), source 5e2e734 (guest inputs unchanged since); = the replayed l1sig host's AUX_IMAGE_ID; seal real-seals/l1sig-aux0404" }
+channel_id = { v = "0x0404040404040404040404040404040404040404040404040404040404040404", src = "networks/logos-testnet.json channel_id (the public Logos testnet)" }
+kind_text = { v = "l1sig: RISC Zero verifies every proof; an update needs the threshold of the channel's accredited L1 committee endorsing its LEZ end block on a run from the last checkpoint (in the proof), anyone submits; committee rotated by proven config ops; contest window: double posts eject, fork alarms and conflicting quorums open a dispute that a deep checkpoint resolves", src = "KIND() of vault/src/L1SigGate.sol" }
+min_quorum = { v = 3, src = "the lowest threshold a rotated committee may have (L1SigDeploy MIN_QUORUM): the channel is 4-of-5 with one key silent; 3 allows a rotation to 3-of-4 or 3-of-5 and refuses one down to 2 keys; chosen 2026-12-21, fixed at deploy (the owner confirms with CONFIRMED_BY_OWNER)" }
+l1_finality_bound = { v = 64800, src = "18 h (L1_FINALITY_BOUND_SECONDS): the L1 LIB trailed the tip by 7.8-8.3 h (28,000-29,800 one-second slots) on 2026-12-20/21; about 2x that; chosen 2026-12-21, fixed at deploy" }
+contest_window = { v = 86400, src = "24 h (CONTEST_WINDOW_SECONDS): the gate's floor for that bound (bound + WATCHER_MARGIN 6 h); chosen 2026-12-21, fixed at deploy" }
+
+[deployments.v8.roles.lez_chain]
+risc0_zkvm = { v = "3.1.0", src = "LEZ v0.4.1 Cargo.lock" }
+risc0_circuit_recursion = { v = "4.1.0", src = "LEZ v0.4.1 Cargo.lock" }
+risc0_groth16 = { v = "3.0.6", src = "LEZ v0.4.1 Cargo.lock" }
+risc0_build = { v = "3.0.7", src = "LEZ v0.4.1 Cargo.lock" }
+
+[deployments.v8.roles.lez_host]
+risc0_zkvm = { v = "3.1.0", src = "= lez_chain; lez-bridge/cli/Cargo.toml =3.1.0" }
+risc0_circuit_recursion = { v = "4.1.0", src = "= lez_chain; lez-bridge/cli/Cargo.toml =4.1.0; test lez-bridge/cli/tests/lez_receipts.rs" }
+risc0_groth16 = { v = "3.0.6", src = "= lez_chain; lez-bridge/cli/Cargo.toml =3.0.6" }
+
+[deployments.v8.roles.lez_guests]
+risc0_zkvm = { v = "3.1.0", src = "= lez_chain" }
+risc0_build = { v = "3.0.7", src = "= lez_chain" }
+
+[deployments.v8.roles.eth_guests]
+risc0_zkvm = { v = "3.1.0", src = "= lez_chain (a workspace with `image` takes that image's risc0_zkvm: release_guest stays 3.0.5)" }
+
+[deployments.v8.roles.eth_provers]
+risc0_zkvm = { v = "3.1.0", src = "GHSA-g6qg-9j8p-7j87 fixed version; matches LEZ v0.4.1 and the 3.1.0 Sepolia verifier" }
+risc0_circuit_recursion = { v = "4.1.0", src = "risc0-zkvm 3.1.0 Cargo.toml" }
+risc0_groth16 = { v = "3.0.6", src = "risc0-zkvm 3.1.0 Cargo.toml" }
+risc0_build = { v = "3.0.7", src = "risc0-zkvm 3.1.0 Cargo.toml" }
+
+[deployments.v8.roles.research]
+risc0_zkvm = { v = "3.1.0", src = "= lez_chain (attest/cycles, attest/lcbench, methods/lc_bench_*, and attest-spike all pinned to 3.1.0 / risc0-build 3.0.7)" }
+
 [toolchain]
-rust = { v = "1.98.1", src = "lez-bridge/rust-toolchain.toml; LEZ v0.4.0-rc3 rust-toolchain.toml" }
+rust = { v = "1.98.1", src = "lez-bridge/rust-toolchain.toml; LEZ v0.4.0 rust-toolchain.toml" }
 rzup = { v = "0.5.0", src = ".github/workflows/judge-demo.yml; scripts/judge-demo.sh" }
 risc0_rust = { v = "1.97.0", src = ".github/workflows/judge-demo.yml" }
-cargo_risczero = { v = "3.0.5", src = ".github/workflows/judge-demo.yml (= LEZ rc3's risc0-zkvm)" }
+cargo_risczero = { v = "3.1.0", src = ".github/workflows/judge-demo.yml (= LEZ v0.4.0's risc0-zkvm)" }
 docker_builder_image = { v = "risczero/risc0-guest-builder", src = "scripts/repro-build.sh; docs/REPRODUCIBLE-BUILDS.md" }
 docker_builder_tag = { v = "r0.1.97.0", src = "risc0-build 3.0.7 src/lib.rs DEFAULT_DOCKER_TAG (3.0.5's is r0.1.88.0; scripts/repro-build.sh overrides both with RISC0_DOCKER_CONTAINER_TAG); = toolchain.risc0_rust 1.97.0" }
 docker_builder_digest = { v = "sha256:7ae0a27fa72b10fb5c1066005bd949ae43dc4ead8a284f2d6572b99c82ab4468", src = "Docker Hub risczero/risc0-guest-builder tag r0.1.97.0 (pushed 2026-07-20; index of linux/amd64 + attestation), read 2026-11-28; scripts/repro-build.sh builds FROM tag@digest" }
@@ -432,82 +600,95 @@ name = "token_guest"
 workspace = "lez-bridge"
 manifest = "lez-bridge/methods/token_guest/Cargo.toml"
 role = "lez_guests"
-image_id = { v = "0x243bc09d66c1e742725b5fb6192b0a2d06772d95d7d00759d12dce8aa46b91de", elf_sha256 = "e81a57701fc68dbbe53511078e544a8337dea29a889c24767b2a3ba3d4856af0", src = "scripts/repro-build.sh, two clean GitHub-hosted runners, identical ids and ELF sha256 (pre-merge public CI run 46095730461, 2026-11-28)" }
+image_id = { v = "0xe8ee4515247216be109970833b2664e76c3dada0a7430dbcc62e72ff8873e25c", elf_sha256 = "f031f7093b07c709838bbd9e08a9fc167d7186387841659d0f23a79e07991ad6", src = "scripts/repro-build.sh through scripts/repro-chroot (the digest-pinned builder in a chroot; Colab CPU, 2026-12-21), source 5e2e734 (guest inputs unchanged at HEAD): rfp-repro-b built all 12; second machine: rfp-repro-c (same ids and ELF sha256)" }
 
-# STALE since M6 (2026-11-28): this guest's source changed (bridge_core / outbound_core); the id below is the
-# pre-M6 Docker build. Re-run CI job repro-guest-builds and re-pin (DESIGN.md §10 lists the native ids).
 [[repro_guest]]
 name = "bridge_guest"
 workspace = "lez-bridge"
 manifest = "lez-bridge/methods/bridge_guest/Cargo.toml"
 role = "lez_guests"
-image_id = { v = "0x4003fd0d9112728364dec5c784983fe72f2e9fe5fbe270974cbd8af9bd129adb", elf_sha256 = "b7ba2c04ae9f053724a173404952d09a50398b5e4bfbbc32e29eccb11ebde684", src = "scripts/repro-build.sh, two clean GitHub-hosted runners, identical ids and ELF sha256 (pre-merge public CI run 46095730461, 2026-11-28)" }
+image_id = { v = "0x60428e69ded02b5d1e72c65b9193879ff5e04534fa293c7ded5e9cb31a6cccee", elf_sha256 = "f8d29c2ebe6996d1cf21d628b102c019c289a3b8eee07cb109364036d47db594", src = "scripts/repro-build.sh through scripts/repro-chroot (the digest-pinned builder in a chroot; Colab CPU, 2026-12-21), source 5e2e734 (guest inputs unchanged at HEAD): rfp-repro-b built all 12; second machine: rfp-repro-c (same ids and ELF sha256)" }
 
 [[repro_guest]]
 name = "attest_guest"
 workspace = "lez-bridge/methods/attest_guest"
 manifest = "lez-bridge/methods/attest_guest/Cargo.toml"
 role = "lez_guests"
-image_id = { v = "0x4b7209e82ed3c3647863e9d6700948b833126fc0e6cbe428411248827717d1ff", elf_sha256 = "7433279fa849097e9eaa324f0b1837571f4364204c7c2687a07aa9a698e0c068", src = "scripts/repro-build.sh, two clean GitHub-hosted runners, identical ids and ELF sha256 (pre-merge public CI run 46095730461, 2026-11-28)" }
+image_id = { v = "0x973e9894bc5785279e81e46702573e51de474a70415661907c95aafb65db9538", elf_sha256 = "5afe8b0e729acdf43499586439818c602a249636ca1db04b17c3aa2c2ae0cb52", src = "scripts/repro-build.sh through scripts/repro-chroot (the digest-pinned builder in a chroot; Colab CPU, 2026-12-21), source 5e2e734 (guest inputs unchanged at HEAD): rfp-repro-b built all 12; second machine: rfp-repro-c (same ids and ELF sha256)" }
+
+[[repro_guest]]
+name = "attest_guest_public"
+workspace = "lez-bridge/methods/attest_guest_public"
+manifest = "lez-bridge/methods/attest_guest_public/Cargo.toml"
+role = "lez_guests"
+image_id = { v = "0x7d82678b3bb43c80263d202fea13e77fff7ae52e107e7322f1abb105465db38b", elf_sha256 = "d8dd27cf02392f356f5653e42ec4bbc2ea28da90fba3b142f657288a4826cb78", src = "scripts/repro-build.sh (host crate scripts/repro-attest-public, Docker root lez-bridge/) through scripts/repro-chroot on two fresh Colab CPU runtimes, 2026-12-21, source 6cb888d: same id and ELF sha256; Docker context hash 2cb86a10…ce89, the same as the other twelve guests' recordings. The light client v8 deploys (deploy.sh attest phase; DECISIONS.md D13)" }
 
 [[repro_guest]]
 name = "attest_probe_guest"
 workspace = "lez-bridge/methods/attest_probe_guest"
 manifest = "lez-bridge/methods/attest_probe_guest/Cargo.toml"
 role = "lez_guests"
-image_id = { v = "0xad23410addf9b681fcce9e474d03714bd04cbc2b21d0fc9ae2376bd405460f29", elf_sha256 = "7afe3be0ad4ff54b400f87cb2cfa4a3b58f99094b08420711887d9ece53172c2", src = "scripts/repro-build.sh, two clean GitHub-hosted runners, identical ids and ELF sha256 (pre-merge public CI run 46095730461, 2026-11-28)" }
+image_id = { v = "0x1273a51bfeff0dbbb526b59d2e03096ca317ba455839f66527f9113a3f61bf92", elf_sha256 = "7ff28d48888a5b1fc998b26efa27325c95b6227f6b0d514cde1b36c8d7c19355", src = "scripts/repro-build.sh through scripts/repro-chroot (the digest-pinned builder in a chroot; Colab CPU, 2026-12-21), source 5e2e734 (guest inputs unchanged at HEAD): rfp-repro-b built all 12; second machine: rfp-repro-c (same ids and ELF sha256)" }
 
-# STALE since M6 (2026-11-28): this guest's source changed (bridge_core / outbound_core); the id below is the
-# pre-M6 Docker build. Re-run CI job repro-guest-builds and re-pin (DESIGN.md §10 lists the native ids).
 [[repro_guest]]
 name = "outbound_guest"
 workspace = "lez-bridge/methods/outbound_guest"
 manifest = "lez-bridge/methods/outbound_guest/Cargo.toml"
 role = "eth_guests"
-image_id = { v = "0xc12da7fa92b942ad3b2d52222c62ddebe970625d95dfd9f9d98d54f59d410589", elf_sha256 = "1046ad4bbae30ae470c5eeaf576e88e9c3daa84db69146e56888096b221c3847", src = "scripts/repro-build.sh, two clean GitHub-hosted runners, identical ids and ELF sha256 (pre-merge public CI run 46095730461, 2026-11-28)" }
+image_id = { v = "0x742d2115f59c46b9b4e1b87017c4afca15f2f58218ed84647b3ee654c669bb4b", elf_sha256 = "348016b59f0bd76006577877892ce01fd74c274a8ed9cff1ce69cbc77d6e0185", src = "scripts/repro-build.sh through scripts/repro-chroot (the digest-pinned builder in a chroot; Colab CPU, 2026-12-21), source 5e2e734 (guest inputs unchanged at HEAD): rfp-repro-b built all 12; second machine: rfp-repro runs 1-2 and rfp-repro-c built the same raw guest ELF (sha256 03c41bf7…); only rfp-repro-b packed it to .bin" }
 
-# STALE since M6 (2026-11-28): this guest's source changed (bridge_core / outbound_core); the id below is the
-# pre-M6 Docker build. Re-run CI job repro-guest-builds and re-pin (DESIGN.md §10 lists the native ids).
 [[repro_guest]]
 name = "outbound_guest_trusted_tip"
 workspace = "lez-bridge/methods/outbound_guest_trusted_tip"
 manifest = "lez-bridge/methods/outbound_guest_trusted_tip/Cargo.toml"
 role = "eth_guests"
-image_id = { v = "0xee5056bafa30aa172bc69cf074552a01292e20edb1582e8fd7803a719626d7ba", elf_sha256 = "13d1abc022e03fd061ec16f09373dcfe27fb4898ded68e436673d6690b34bc5f", src = "scripts/repro-build.sh, two clean GitHub-hosted runners, identical ids and ELF sha256 (pre-merge public CI run 46095730461, 2026-11-28)" }
+image_id = { v = "0x7846890dc808ea7d55960285ea465c94429b374931eed1bbca07982390db8e06", elf_sha256 = "937664ff75609464f31cc080e51d048e91ef1eee77e83fb6c844a855e9a436e8", src = "scripts/repro-build.sh through scripts/repro-chroot (the digest-pinned builder in a chroot; Colab CPU, 2026-12-21), source 5e2e734 (guest inputs unchanged at HEAD): rfp-repro-b built all 12; second machine: rfp-repro runs 1-2 and rfp-repro-c built the same raw guest ELF (sha256 4eda4505…); only rfp-repro-b packed it to .bin" }
 
 [[repro_guest]]
 name = "release_guest"
 workspace = "lez-bridge/methods/release_guest"
 manifest = "lez-bridge/methods/release_guest/Cargo.toml"
 role = "eth_guests"
-image_id = { v = "0x98728e5b83c7b3b2e808b9d44aae8eed58d240c139a523a65e1a26ca4f1e32f9", elf_sha256 = "3c4e85a274bc64163e11a2f7fef9b7ca77a6b874a2128362703ed690d4c0e8d9", src = "scripts/repro-build.sh, two clean GitHub-hosted runners, identical ids and ELF sha256 (pre-merge public CI run 46095730461, 2026-11-28)" }
+image_id = { v = "0x98728e5b83c7b3b2e808b9d44aae8eed58d240c139a523a65e1a26ca4f1e32f9", elf_sha256 = "3c4e85a274bc64163e11a2f7fef9b7ca77a6b874a2128362703ed690d4c0e8d9", src = "scripts/repro-build.sh through scripts/repro-chroot (the digest-pinned builder in a chroot; Colab CPU, 2026-12-21), source 5e2e734 (guest inputs unchanged at HEAD): rfp-repro-b built all 12; second machine: rfp-repro run 1 (same id and ELF sha256; = the 2026-11-28 CI pin)" }
 
-# STALE since M6 (2026-11-28): this guest's source changed (bridge_core / outbound_core); the id below is the
-# pre-M6 Docker build. Re-run CI job repro-guest-builds and re-pin (DESIGN.md §10 lists the native ids).
 [[repro_guest]]
 name = "outbound_guest_seqsig"
 workspace = "lez-bridge/methods/outbound_guest_seqsig"
 manifest = "lez-bridge/methods/outbound_guest_seqsig/Cargo.toml"
 role = "eth_guests"
-image_id = { v = "0x807ea870608801031f19cf3595d7bd86364b88ee50f746e5ec16c0a26d99dd01", elf_sha256 = "7d7236780f756ccb72971f11c54c1421be78cc6e591893dfa09509f99aa61ce2", src = "scripts/repro-build.sh, two clean GitHub-hosted runners, identical ids and ELF sha256 (pre-merge public CI run 46095730461, 2026-11-28)" }
+image_id = { v = "0xc7dff54bad28c15be70a324535b27a8f3df967754e5290349ae1373143bed348", elf_sha256 = "7fc339fc290e96ddd9ed5be0f3d115e05a6a7372847dcf69f85e53f4ee59d7ce", src = "scripts/repro-build.sh through scripts/repro-chroot (the digest-pinned builder in a chroot; Colab CPU, 2026-12-21), source 5e2e734 (guest inputs unchanged at HEAD): rfp-repro-b built all 12; second machine: rfp-repro-c (same ids and ELF sha256)" }
 
 [[repro_guest]]
 name = "seqsig_evidence_guest"
 workspace = "lez-bridge/methods/seqsig_evidence_guest"
 manifest = "lez-bridge/methods/seqsig_evidence_guest/Cargo.toml"
 role = "eth_guests"
-image_id = { v = "0x17c58454aa6db2c2eb27e288c11b663fe1df3ec4b23a63b56bd17a7cdf2efac9", elf_sha256 = "b9929c47840463cc63caa1e9b75ce3c419f1dde68ef3d3754015bd498df769bc", src = "scripts/repro-build.sh, two clean GitHub-hosted runners, identical ids and ELF sha256 (pre-merge public CI run 46095730461, 2026-11-28)" }
+image_id = { v = "0x17c58454aa6db2c2eb27e288c11b663fe1df3ec4b23a63b56bd17a7cdf2efac9", elf_sha256 = "b9929c47840463cc63caa1e9b75ce3c419f1dde68ef3d3754015bd498df769bc", src = "scripts/repro-build.sh through scripts/repro-chroot (the digest-pinned builder in a chroot; Colab CPU, 2026-12-21), source 5e2e734 (guest inputs unchanged at HEAD): rfp-repro-b built all 12; second machine: rfp-repro-c (same ids and ELF sha256; = the 2026-11-28 CI pin)" }
 
 [[repro_guest]]
 name = "reclaim_guest"
 workspace = "lez-bridge/methods/reclaim_guest"
 manifest = "lez-bridge/methods/reclaim_guest/Cargo.toml"
 role = "eth_guests"
-image_id = { v = "0x5ef74cc78ad5d5560962b928f14511beb14d7adc4f2d5596220938842276937c", elf_sha256 = "63f6ad46d9aad0ea1016b2077f2127cfbd41caa4db83b6ab00cfb38834ccaa61", src = "scripts/repro-build.sh, two clean GitHub-hosted runners, identical ids and ELF sha256 (pre-merge public CI run 46095730461, 2026-11-28)" }
+image_id = { v = "0x5ef74cc78ad5d5560962b928f14511beb14d7adc4f2d5596220938842276937c", elf_sha256 = "bc7dcf3ec3a41a861c349adedc4b75b498b9f96c9c085187aa35ef9899e256a7", src = "scripts/repro-build.sh through scripts/repro-chroot (the digest-pinned builder in a chroot; Colab CPU, 2026-12-21), source 5e2e734 (guest inputs unchanged at HEAD): rfp-repro-b built all 12; second machine: rfp-repro run 2 (same id and ELF sha256; the id = the 2026-11-28 CI pin, the ELF differs outside the loaded image: lee_core's lock source moved to v0.4.1)" }
+
+[[repro_guest]]
+name = "outbound_guest_l1sig"
+workspace = "lez-bridge/methods/outbound_guest_l1sig"
+manifest = "lez-bridge/methods/outbound_guest_l1sig/Cargo.toml"
+role = "eth_guests"
+image_id = { v = "0x41fbb5bdcff74473d4825e829c654b5dccd1a1b7d98251ed87c35fd2e83ef9ab", elf_sha256 = "2872e5f3dac9d4296385db438ed8fe861412009709857c09e51ad51ffc707990", src = "scripts/repro-build.sh through scripts/repro-chroot (the digest-pinned builder in a chroot; Colab CPU, 2026-12-21), source 5e2e734 (guest inputs unchanged at HEAD): rfp-repro-b built all 12; second machine: rfp-repro run 2 (same id and ELF sha256)" }
+
+[[repro_guest]]
+name = "l1sig_aux_guest"
+workspace = "lez-bridge/methods/l1sig_aux_guest"
+manifest = "lez-bridge/methods/l1sig_aux_guest/Cargo.toml"
+role = "eth_guests"
+image_id = { v = "0xd60fd5f936b6eacfa44823d12869e2dbdb186627e900785e4c9c8dadf55a2911", elf_sha256 = "2fa62e076ef8e6ae4e43902eecb8b145a5808fdf08ba8ba45795deab79ae5184", src = "scripts/repro-build.sh through scripts/repro-chroot (the digest-pinned builder in a chroot; Colab CPU, 2026-12-21), source 5e2e734 (guest inputs unchanged at HEAD): rfp-repro-b built all 12; second machine: rfp-repro run 2 (same id and ELF sha256)" }
 
 [judge_demo]
-kit_url = { v = "https://github.com/jefdiesel/logos-execution-zone.git", src = "scripts/judge-demo.sh KIT_URL" }
-kit_commit = { v = "96a0a50232203ceae0cb8e69ef564d2d4a5d34a1", src = "scripts/judge-demo.sh KIT_COMMIT (branch testnet-0.4: LEZ v0.4.0-rc3 + the kit's patches)" }
+kit_url = { v = "https://github.com/logos-blockchain/logos-execution-zone.git", src = "scripts/judge-demo.sh KIT_URL" }
+kit_commit = { v = "347821138182b9daf09b5a8472ef003d959f51b2", src = "scripts/judge-demo.sh KIT_COMMIT (LEZ v0.4.1 release tag)" }
 
 # ---------------------------------------------------------------------------------------------
 # Workspaces: every Cargo.lock in the tree must be listed; every Cargo.toml belongs to the
@@ -521,6 +702,25 @@ roles = ["lez_host", "lez_guests"]
 
 [[workspace]]
 path = "lez-bridge/methods/attest_guest"
+roles = ["lez_guests"]
+
+[[workspace]]
+path = "lez-bridge/methods/attest_guest_public"
+roles = ["lez_guests"]
+
+# Builds methods/attest_guest_public in the pinned builder for scripts/repro-build.sh (build-dependency risc0-build only;
+# outside lez-bridge/ so the Docker context and the other guests' recordings do not change).
+[[workspace]]
+path = "scripts/repro-attest-public"
+roles = ["lez_guests"]
+build_only = true
+
+[[workspace]]
+path = "lez-bridge/methods/eth_consumer_guest"
+roles = ["lez_guests"]
+
+[[workspace]]
+path = "lez-bridge/methods/attest_guest_synthetic"
 roles = ["lez_guests"]
 
 [[workspace]]
@@ -571,6 +771,24 @@ roles = ["eth_guests"]
 path = "lez-bridge/outbound-seqsig"
 roles = ["eth_provers"]
 
+# Accredited-committee route (ported to LEZ v0.4.1): native verifier, two guests, and executor host.
+# No deployment pins their images yet.
+[[workspace]]
+path = "lez-bridge/l1sig"
+roles = ["none"]
+
+[[workspace]]
+path = "lez-bridge/methods/outbound_guest_l1sig"
+roles = ["eth_guests"]
+
+[[workspace]]
+path = "lez-bridge/methods/l1sig_aux_guest"
+roles = ["eth_guests"]
+
+[[workspace]]
+path = "lez-bridge/outbound-l1sig"
+roles = ["eth_provers"]
+
 [[workspace]]
 path = "lez-bridge/release"
 roles = ["eth_provers"]
@@ -593,6 +811,16 @@ roles = ["research"]
 path = "lez-bridge/attest/lcbench"
 roles = ["research"]
 
+# The attestation program IDL generator (SPEL v0.8.1; links lee_core v0.4.1 for its tests, executor only).
+[[workspace]]
+path = "lez-bridge/attest/idl"
+roles = ["research"]
+
+# The bridge program IDL generator (SPEL v0.8.1; links lee_core v0.4.1 for its tests, executor only).
+[[workspace]]
+path = "lez-bridge/bridge/idl"
+roles = ["research"]
+
 [[workspace]]
 path = "lez-bridge/methods/lc_bench_blst"
 roles = ["research"]
@@ -607,6 +835,22 @@ roles = ["research"]
 
 [[workspace]]
 path = "modules/lez_bridge/rust-lib"
+roles = ["none"]
+
+# lc-follower, the RFP-021 update-submitting daemon (drives the lez-bridge CLI; no risc0 crate).
+[[workspace]]
+path = "lez-bridge/attest/follower"
+roles = ["none"]
+
+# The RFP-021 Logos core module lez_light_client: links LEZ v0.4.1's lee_core (for the update transactions it
+# builds), which brings risc0-zkvm, so it is held to the LEZ host's versions.
+[[workspace]]
+path = "modules/lez_light_client/rust-lib"
+roles = ["lez_host"]
+
+# The RFP-022 operator job module lez_bridge_operator (with l1sig_core): no LEZ or risc0 crate.
+[[workspace]]
+path = "modules/lez_bridge_operator/rust-lib"
 roles = ["none"]
 
 [[workspace]]

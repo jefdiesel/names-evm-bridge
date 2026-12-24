@@ -15,6 +15,10 @@
 //! - `prove-slot`: an `eth_getProof` storage statement through the probe, publicly (0.25–1.0M
 //!   cycles), against an anchor the instance finalized.
 //!
+//! - `update-public`, `close-job`, `prove-account`, `prove-log` (branch public-update): the public
+//!   update path (finality in one transaction, period updates in two through a job), and account
+//!   and receipt-log statements; refusals carry the programs' `RFP021-Enn` codes.
+//!
 //! Every fetch is a plain public HTTP GET/POST with a generic user agent. Fetched material can be
 //! saved (`--save-dir`) and replayed (`--load-dir`), so a proof started hours later uses exactly
 //! what was checked.
@@ -43,9 +47,12 @@ use super::{
 };
 
 /// What `init` declares as its gas limit: LEZ's cap (`MAX_GAS_EXEC`). A bootstrap costs about
-/// 9.0M user cycles (`attest/cycles/results/`), over the wallet's 2M default.
+/// 9.0M user cycles (`attest/cycles/results/`).
 pub const INIT_GAS_LIMIT: u64 = 10_000_000;
 const SLOTS_PER_PERIOD: u64 = 32 * 256;
+/// About how long a private update proof takes on a 16 GB Mac (measured 2026-12: 4-5 h), for the
+/// warning when a store's weak-subjectivity deadline is closer than that.
+const PRIVATE_PROOF_HOURS: f64 = 6.0;
 const UA: &str = "Mozilla/5.0 (compatible; lc-fetch/0.1)";
 
 #[derive(Subcommand)]
@@ -109,9 +116,14 @@ pub enum AttestCommand {
         /// The instance id (32 bytes of hex).
         #[arg(long)]
         instance: String,
-        /// A private account of this wallet: runs the verification and pays the fee.
+        /// A private account of this wallet: runs the verification (and pays the fee unless
+        /// `--fee-payer` is given).
         #[arg(long)]
         from: AccountId,
+        /// A public account of this wallet to pay the private transaction's fee (LEZ v0.4.1);
+        /// when omitted, `--from` pays inside the proof.
+        #[arg(long)]
+        fee_payer: Option<AccountId>,
         /// Beacon API for the update and committees (default per chain).
         #[arg(long)]
         beacon: Option<String>,
@@ -187,6 +199,100 @@ pub enum AttestCommand {
         #[arg(long, conflicts_with = "save_dir")]
         load_dir: Option<PathBuf>,
         /// Fetch, check natively and save; send nothing (the anchor need not be recorded yet).
+        #[arg(long)]
+        fetch_only: bool,
+    },
+    /// Advance an instance by a PUBLIC update from a public account (branch public-update): a
+    /// finality update in one transaction (signed by the store's current committee, or by its
+    /// next one: the rotation), or a period update in two (`--step begin`, then `--step finish`,
+    /// or `both`). Verified natively first with the program's own code; a refusal prints its
+    /// `RFP021-Enn` code and sends nothing.
+    UpdatePublic {
+        #[arg(long)]
+        program: AccountId,
+        #[arg(long)]
+        instance: String,
+        /// A public account of this wallet: signs and pays.
+        #[arg(long)]
+        from: AccountId,
+        #[arg(long)]
+        beacon: Option<String>,
+        #[arg(long, value_parser = ["finality", "period"], default_value = "finality")]
+        kind: String,
+        /// A period update's step(s).
+        #[arg(long, value_parser = ["both", "begin", "finish"], default_value = "both")]
+        step: String,
+        #[arg(long)]
+        update_file: Option<PathBuf>,
+        #[arg(long, conflicts_with_all = ["update_file", "save_dir"])]
+        load_dir: Option<PathBuf>,
+        #[arg(long)]
+        save_dir: Option<PathBuf>,
+        #[arg(long)]
+        committees: Option<PathBuf>,
+    },
+    /// Close a period job whose store has moved on (anyone; branch public-update).
+    CloseJob {
+        #[arg(long)]
+        program: AccountId,
+        #[arg(long)]
+        instance: String,
+        /// The job id (32 bytes of hex), as `update-public --step begin` prints it.
+        #[arg(long)]
+        job_id: String,
+        #[arg(long)]
+        from: AccountId,
+    },
+    /// Prove an account field (nonce, balance, storage root, code hash) through the reference
+    /// probe, publicly, against an anchor of the instance (branch public-update).
+    ProveAccount {
+        #[arg(long)]
+        probe: AccountId,
+        #[arg(long)]
+        program: AccountId,
+        #[arg(long)]
+        instance: String,
+        #[arg(long)]
+        from: AccountId,
+        #[arg(long)]
+        eth_rpc: Option<String>,
+        /// The account (20 bytes of hex).
+        #[arg(long)]
+        address: String,
+        #[arg(long, value_parser = ["nonce", "balance", "storage-root", "code-hash"])]
+        field: String,
+        /// Default: the instance's latest execution block hash.
+        #[arg(long)]
+        anchor_block_hash: Option<String>,
+        #[arg(long)]
+        save_dir: Option<PathBuf>,
+        #[arg(long, conflicts_with = "save_dir")]
+        load_dir: Option<PathBuf>,
+        #[arg(long)]
+        fetch_only: bool,
+    },
+    /// Prove a receipt log (log `--log-index` of transaction `--tx-index` in the anchored block)
+    /// through the reference probe, publicly (branch public-update). The receipts come from
+    /// `eth_getBlockReceipts`; their trie must give the header's receipts root.
+    ProveLog {
+        #[arg(long)]
+        probe: AccountId,
+        #[arg(long)]
+        program: AccountId,
+        #[arg(long)]
+        instance: String,
+        #[arg(long)]
+        from: AccountId,
+        #[arg(long)]
+        eth_rpc: String,
+        /// The anchor: an execution block hash the instance recorded.
+        #[arg(long)]
+        anchor_block_hash: String,
+        #[arg(long)]
+        tx_index: u64,
+        #[arg(long)]
+        log_index: u64,
+        /// Check natively and print; send nothing.
         #[arg(long)]
         fetch_only: bool,
     },
@@ -639,7 +745,7 @@ pub async fn run(wallet: &mut WalletCore<SequencerClient>, sequencer: &str, comm
             println!("INSTANCE=0x{}", to_hex(&id));
             Ok(())
         }
-        AttestCommand::Update { program, instance, from, beacon, kind, update_file, load_dir, save_dir, committees } => {
+        AttestCommand::Update { program, instance, from, fee_payer, beacon, kind, update_file, load_dir, save_dir, committees } => {
             let id = hex32(&instance)?;
             let (config, prev) = read_instance(wallet, program, id).await?;
             let beacon = beacon
@@ -721,6 +827,28 @@ pub async fn run(wallet: &mut WalletCore<SequencerClient>, sequencer: &str, comm
                 verified.not_before_ms,
                 if now_ms >= verified.not_before_ms { "ok" } else { "NOT YET" }
             );
+            // The sequencer refuses the transaction once its block time reaches the store's
+            // weak-subjectivity deadline (the window's end), however long the proof took: say how
+            // much time is left, and refuse before hours of private proving that cannot land.
+            let hours_left = (i128::from(verified.deadline_ms) - i128::from(now_ms)) as f64 / 3_600_000.0;
+            println!(
+                "  valid until LEZ block time {} ms (the store's weak-subjectivity deadline: {hours_left:.1} h from now)",
+                verified.deadline_ms
+            );
+            if now_ms >= verified.deadline_ms {
+                bail!(
+                    "RFP021-E04: this instance's weak-subjectivity deadline passed {:.1} h ago, so LEZ refuses every \
+                     update to it (\"Execution outside of the validity window\"). Replace it with `attest init` from \
+                     a fresh checkpoint. Nothing proven or sent.",
+                    -hours_left
+                );
+            }
+            if hours_left < PRIVATE_PROOF_HOURS {
+                println!(
+                    "  WARNING: less than {PRIVATE_PROOF_HOURS} h left; a private proof on a small machine takes about \
+                     that long, and an update that lands after the deadline is refused"
+                );
+            }
             println!(
                 "  private (never published by LEZ): the update ({} bytes), the committee witness, {from}",
                 match &update {
@@ -752,6 +880,14 @@ pub async fn run(wallet: &mut WalletCore<SequencerClient>, sequencer: &str, comm
                      proved execution (`lez-bridge wallet account new private`, fund it with `shield`)"
                 );
             }
+            if let Some(payer) = fee_payer
+                && !matches!(identity(wallet, payer), AccountIdentity::Public(_))
+            {
+                bail!(
+                    "{payer} is not a public account of this wallet: --fee-payer takes an owned public account \
+                     to declare and pay the private transaction's fee"
+                );
+            }
             let mut accounts = vec![
                 signer(wallet, from, program),
                 AccountIdentity::PublicNoSign(store_address(&program, &id)).select_program_actor_state(program),
@@ -767,7 +903,23 @@ pub async fn run(wallet: &mut WalletCore<SequencerClient>, sequencer: &str, comm
                 update,
             }))?;
             println!("update message {} bytes (private witness)", message.len());
-            if send_tx(wallet, &[program], accounts, &message, Some(from)).await?.is_some() {
+            let landed = if let Some(payer) = fee_payer {
+                println!("fee payer: public account {payer} (declared fee)");
+                accounts.push(AccountIdentity::Public(payer).balance());
+                wallet.set_fee_params(wallet::FeeParams {
+                    payer: Some(wallet::account::AccountIdWithPrivacy::Public(payer)),
+                    ..wallet::FeeParams::default()
+                });
+                let fees = FeeProbe::before(sequencer, payer).await?;
+                let res = send_tx(wallet, &[program], accounts, &message, None).await?;
+                if let Some((tx, block)) = &res {
+                    fees.report(tx, *block).await?;
+                }
+                res
+            } else {
+                send_tx(wallet, &[program], accounts, &message, Some(from)).await?
+            };
+            if landed.is_some() {
                 let (_, store) = read_instance(wallet, program, id).await?;
                 ensure!(store == new, "the store on chain is not the summary verified here");
                 println!("store on chain now:");
@@ -946,7 +1098,269 @@ pub async fn run(wallet: &mut WalletCore<SequencerClient>, sequencer: &str, comm
             }
             Ok(())
         }
+        AttestCommand::UpdatePublic { program, instance, from, beacon, kind, step, update_file, load_dir, save_dir, committees } => {
+            update_public(wallet, sequencer, program, &instance, from, beacon, &kind, &step, update_file, load_dir, save_dir, committees).await
+        }
+        AttestCommand::CloseJob { program, instance, job_id, from } => {
+            let id = hex32(&instance)?;
+            let jid = hex32(&job_id)?;
+            let job = eth_attest_core::job_address(&program, &jid);
+            let state = public_state(wallet, job, program).await?;
+            ensure!(!state.is_empty(), "no job 0x{} (PDA {job}): nothing sent", to_hex(&jid));
+            let accounts = vec![
+                signer(wallet, from, program),
+                AccountIdentity::PublicNoSign(job).select_program_actor_state(program),
+                AccountIdentity::PublicNoSign(store_address(&program, &id)).select_program_actor_state(program),
+            ];
+            let message = borsh::to_vec(&AttestMessage::Instruction(AttestInstruction::CloseJob { job_id: jid }))?;
+            println!("close job 0x{} (PDA {job}); public transaction from {from}", to_hex(&jid));
+            send_tx(wallet, &[program], accounts, &message, None).await.map(drop)
+        }
+        AttestCommand::ProveAccount { probe, program, instance, from, eth_rpc: rpc, address, field, anchor_block_hash, save_dir, load_dir, fetch_only } => {
+            use eth_attest_core::inclusion::{AccountField, AccountFields, AccountProof, verify_account_field};
+            let id = hex32(&instance)?;
+            let (config, store) = read_instance(wallet, program, id).await?;
+            let address = eth(&address)?;
+            let anchor = match &anchor_block_hash {
+                Some(h) => Anchor::BlockHash(hex32(h)?),
+                None => Anchor::BlockHash(store.finalized.execution.block_hash),
+            };
+            let Anchor::BlockHash(hash) = anchor else { unreachable!() };
+            let (header, p) = match &load_dir {
+                Some(dir) => (
+                    hex_bytes(&std::fs::read_to_string(dir.join("header.rlp.hex")).context("header.rlp.hex")?)?,
+                    serde_json::from_slice::<Value>(&std::fs::read(dir.join("eth_getProof.json")).context("eth_getProof.json")?)?,
+                ),
+                None => {
+                    let rpc = rpc.ok_or_else(|| anyhow!("give --eth-rpc (or --load-dir)"))?;
+                    let http = http()?;
+                    let (rlp, number) = header_for(&http, &rpc, &hash).await?;
+                    let p = eth_rpc(&http, &rpc, "eth_getProof", json!([format!("0x{}", to_hex(&address)), [], format!("0x{number:x}")]))
+                        .await
+                        .context("eth_getProof (many public nodes serve only the last ~64-128 blocks)")?;
+                    if let Some(dir) = &save_dir {
+                        std::fs::create_dir_all(dir)?;
+                        std::fs::write(dir.join("eth_getProof.json"), serde_json::to_vec_pretty(&p)?)?;
+                        std::fs::write(dir.join("header.rlp.hex"), format!("0x{}", to_hex(&rlp)))?;
+                        println!("saved the header and proof in {}", dir.display());
+                    }
+                    (rlp, p)
+                }
+            };
+            let pf = p.get("result").unwrap_or(&p);
+            let f = |k: &str| -> Result<String> { pf.get(k).and_then(Value::as_str).map(str::to_owned).ok_or_else(|| anyhow!("eth_getProof: no `{k}`")) };
+            let nodes: Vec<Vec<u8>> = pf["accountProof"].as_array().ok_or_else(|| anyhow!("no accountProof"))?.iter().map(|n| hex_bytes(n.as_str().unwrap_or_default())).collect::<Result<_>>()?;
+            let fields = AccountFields {
+                nonce: u64::from_str_radix(f("nonce")?.trim_start_matches("0x"), 16)?,
+                balance: word_arg(&f("balance")?)?,
+                storage_root: hex32(&f("storageHash")?)?,
+                code_hash: hex32(&f("codeHash")?)?,
+            };
+            let (which, value) = match field.as_str() {
+                "nonce" => (AccountField::Nonce, eth_attest_core::inclusion::word(u128::from(fields.nonce))),
+                "balance" => (AccountField::Balance, fields.balance),
+                "storage-root" => (AccountField::StorageRoot, fields.storage_root),
+                _ => (AccountField::CodeHash, fields.code_hash),
+            };
+            let proof = AccountProof { fields, nodes };
+            let witness = AnchorWitness { anchor, header_rlp: Some(header) };
+            let ctx = StatementContext { evm_chain_id: config.evm_chain_id, instance_id: id };
+            let s = verify_account_field(&ctx, &witness, &address, which, Predicate::Eq(value), &proof)
+                .map_err(|e| anyhow!("{}: the statement does not verify natively, nothing sent: {e}", eth_attest::check::code_of_inclusion(&e).prefix()))?;
+            println!("statement verified natively: account 0x{} {field} = 0x{}", to_hex(&address), to_hex(&value));
+            println!("STATEMENT_ID=0x{}", to_hex(&s.id()));
+            if fetch_only {
+                return Ok(());
+            }
+            ensure!(anchor_record(wallet, program, &id, &anchor).await?.is_some(), "the instance has not finalized {}: nothing sent", anchor_text(&anchor));
+            let accounts = vec![signer(wallet, from, probe), AccountIdentity::PublicNoSign(anchor_address(&program, &id, &anchor)).select_program_actor_state(program)];
+            let message = borsh::to_vec(&Probe::Account { attest: program, ctx, witness, address, field: which, predicate: Predicate::Eq(value), proof })?;
+            let fees = FeeProbe::before(sequencer, from).await?;
+            if let Some((tx, block)) = send_tx(wallet, &[probe, program], accounts, &message, None).await? {
+                fees.report(&tx, block).await?;
+            }
+            Ok(())
+        }
+        AttestCommand::ProveLog { probe, program, instance, from, eth_rpc: rpc, anchor_block_hash, tx_index, log_index, fetch_only } => {
+            let id = hex32(&instance)?;
+            let (config, _) = read_instance(wallet, program, id).await?;
+            let hash = hex32(&anchor_block_hash)?;
+            let anchor = Anchor::BlockHash(hash);
+            let http = http()?;
+            let (header, number) = header_for(&http, &rpc, &hash).await?;
+            let receipts = eth_rpc(&http, &rpc, "eth_getBlockReceipts", json!([format!("0x{number:x}")])).await?;
+            let enc: Vec<Vec<u8>> = receipts.as_array().ok_or_else(|| anyhow!("no receipts"))?.iter().map(receipt_rlp).collect::<Result<_>>()?;
+            let (root, proof) = eth_attest_core::testkit::receipts_trie(&enc, tx_index);
+            let roots = eth_attest_core::inclusion::header_roots(&header).map_err(|e| anyhow!("{e}"))?;
+            ensure!(roots.receipts_root == Some(root), "the receipts from {rpc} do not give the header's receipts root");
+            println!("block {number}: {} receipts, receipts root matches the header", enc.len());
+            let witness = AnchorWitness { anchor, header_rlp: Some(header) };
+            let ctx = StatementContext { evm_chain_id: config.evm_chain_id, instance_id: id };
+            let s = eth_attest_core::inclusion::verify_receipt_log(&ctx, &witness, &proof, log_index)
+                .map_err(|e| anyhow!("{}: the statement does not verify natively, nothing sent: {e}", eth_attest::check::code_of_inclusion(&e).prefix()))?;
+            println!("log {log_index} of tx {tx_index}: address 0x{}, {} topics, {} data bytes", to_hex(&s.log.address), s.log.topics.len(), s.log.data.len());
+            println!("STATEMENT_ID=0x{}", to_hex(&s.id()));
+            if fetch_only {
+                return Ok(());
+            }
+            ensure!(anchor_record(wallet, program, &id, &anchor).await?.is_some(), "the instance has not finalized {}: nothing sent", anchor_text(&anchor));
+            let accounts = vec![signer(wallet, from, probe), AccountIdentity::PublicNoSign(anchor_address(&program, &id, &anchor)).select_program_actor_state(program)];
+            let message = borsh::to_vec(&Probe::Log { attest: program, ctx, witness, proof, log_index, expect: s.log })?;
+            let fees = FeeProbe::before(sequencer, from).await?;
+            if let Some((tx, block)) = send_tx(wallet, &[probe, program], accounts, &message, None).await? {
+                fees.report(&tx, block).await?;
+            }
+            Ok(())
+        }
     }
+}
+
+/// A receipt as the receipts trie holds it, from `eth_getBlockReceipts` JSON:
+/// `type ‖ rlp([status, cumulativeGasUsed, logsBloom, logs])` (legacy: no type byte).
+fn receipt_rlp(r: &Value) -> Result<Vec<u8>> {
+    let s = |k: &str, v: &Value| -> Result<String> { v.get(k).and_then(Value::as_str).map(str::to_owned).ok_or_else(|| anyhow!("receipt: no `{k}`")) };
+    let int = |k: &str, v: &Value| -> Result<Vec<u8>> {
+        let t = s(k, v)?;
+        let t = t.trim_start_matches("0x").trim_start_matches('0');
+        let t = if t.len() % 2 == 1 { format!("0{t}") } else { t.to_owned() };
+        hex_bytes(&t)
+    };
+    let list = |items: &[Vec<u8>]| -> Vec<u8> {
+        let payload = items.concat();
+        let mut out = rlp_len(payload.len(), 0xc0);
+        out.extend_from_slice(&payload);
+        out
+    };
+    let mut logs = Vec::new();
+    for l in r["logs"].as_array().ok_or_else(|| anyhow!("receipt: no logs"))? {
+        let topics: Vec<Vec<u8>> = l["topics"].as_array().ok_or_else(|| anyhow!("log: no topics"))?.iter().map(|t| hex_bytes(t.as_str().unwrap_or_default()).map(|b| rlp_bytes(&b))).collect::<Result<_>>()?;
+        logs.push(list(&[rlp_bytes(&hex_bytes(&s("address", l)?)?), list(&topics), rlp_bytes(&hex_bytes(&s("data", l)?)?)]));
+    }
+    let body = list(&[rlp_bytes(&int("status", r)?), rlp_bytes(&int("cumulativeGasUsed", r)?), rlp_bytes(&hex_bytes(&s("logsBloom", r)?)?), list(&logs)]);
+    let ty = int("type", r)?;
+    Ok(match ty.as_slice() {
+        [] => body,
+        [t] => [vec![*t], body].concat(),
+        _ => bail!("receipt type"),
+    })
+}
+
+/// `update-public`: see [`AttestCommand::UpdatePublic`].
+#[allow(clippy::too_many_arguments)]
+async fn update_public(
+    wallet: &mut WalletCore<SequencerClient>,
+    sequencer: &str,
+    program: AccountId,
+    instance: &str,
+    from: AccountId,
+    beacon: Option<String>,
+    kind: &str,
+    step: &str,
+    update_file: Option<PathBuf>,
+    load_dir: Option<PathBuf>,
+    save_dir: Option<PathBuf>,
+    committees: Option<PathBuf>,
+) -> Result<()> {
+    use eth_attest::check;
+    let id = hex32(instance)?;
+    let (config, prev) = read_instance(wallet, program, id).await?;
+    let beacon = beacon
+        .or_else(|| network_by_chain(config.evm_chain_id).map(|n| n.beacon.to_owned()))
+        .ok_or_else(|| anyhow!("give --beacon for chain {}", config.evm_chain_id))?;
+    println!("store now:");
+    print_summary("  ", &prev);
+    let http = http()?;
+    let cache = committees.map_or_else(default_cache, Ok)?;
+    let witness_dir = load_dir.clone().unwrap_or_else(|| cache.clone());
+    let period = kind == "period";
+    let bytes = match (&load_dir, update_file) {
+        (Some(dir), _) => std::fs::read(dir.join("update.ssz")).context("update.ssz")?,
+        (None, Some(path)) => std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?,
+        (None, None) => match fetch_update(&http, &beacon, kind, &prev).await? {
+            LcUpdate::Finality(b) | LcUpdate::Period(b) => b,
+        },
+    };
+    let lc = if period { LcUpdate::Period(bytes.clone()) } else { LcUpdate::Finality(bytes.clone()) };
+    println!("{}", describe_update(&lc)?);
+    // The signing committee, as Helios selects it: by the signature slot's period.
+    let g = update_info(&lc)?;
+    let store_period = prev.finalized.beacon.slot / SLOTS_PER_PERIOD;
+    let want = if g.signature_slot / SLOTS_PER_PERIOD == store_period {
+        prev.current_committee
+    } else {
+        prev.next_committee.ok_or_else(|| anyhow!("RFP021-E03 handoff not verified: signed in period {}, but the store does not know its next committee (send the period-{store_period} update first): nothing sent", g.signature_slot / SLOTS_PER_PERIOD))?
+    };
+    let committee_ssz = committee(&http, &beacon, &witness_dir, &config, &prev, want).await?;
+    println!("signed by the store's {} committee 0x{}", if want == prev.current_committee { "current" } else { "NEXT" }, to_hex(&want));
+    let bits = eth_attest::public::update_bits(&bytes, period).map_err(|e| anyhow!(e))?;
+    let keys = eth_attest::public::key_witnesses(&committee_ssz, &bits).map_err(|e| anyhow!(e))?;
+    println!("{}/512 signers, {} key witnesses", bits.iter().filter(|b| **b).count(), keys.absent.len() + 1);
+    if let Some(dir) = &save_dir {
+        std::fs::create_dir_all(dir)?;
+        std::fs::write(dir.join("update.kind"), kind)?;
+        std::fs::write(dir.join("update.ssz"), &bytes)?;
+        save_committee(dir, &committee_ssz)?;
+        std::fs::write(dir.join("prev.borsh.hex"), to_hex(&borsh::to_vec(&prev)?))?;
+    }
+    let store = || AccountIdentity::PublicNoSign(store_address(&program, &id)).select_program_actor_state(program);
+    let anchors_of = |next: &LcSummary| -> Vec<_> {
+        if next.finalized == prev.finalized {
+            Vec::new()
+        } else {
+            next.finalized.anchors().iter().map(|a| AccountIdentity::PublicNoSign(anchor_address(&program, &id, a)).select_program_actor_state(program)).collect()
+        }
+    };
+    let refuse = |c: check::Code| anyhow!("{}: the update does not verify natively, nothing sent", c.prefix());
+    if !period {
+        let v = check::finality_public(&program, &config, &prev, &committee_ssz, &keys, &bytes).map_err(refuse)?;
+        println!("verified natively (the program's own code); the store advances to:");
+        print_summary("  ", &v.next);
+        let mut accounts = vec![signer(wallet, from, program), store()];
+        accounts.extend(anchors_of(&v.next));
+        let message = borsh::to_vec(&AttestMessage::Instruction(AttestInstruction::UpdatePublic { config, prev, committee: committee_ssz, keys, update: bytes }))?;
+        println!("update message {} bytes; public transaction from {from}", message.len());
+        let fees = FeeProbe::before(sequencer, from).await?;
+        if let Some((tx, block)) = send_tx(wallet, &[program], accounts, &message, None).await? {
+            fees.report(&tx, block).await?;
+            let (_, now) = read_instance(wallet, program, id).await?;
+            ensure!(now == v.next, "the store on chain is not the summary verified here");
+            println!("store on chain now:");
+            print_summary("  ", &now);
+        }
+        return Ok(());
+    }
+    let job = check::period_begin(&program, &config, &prev, &bytes).map_err(refuse)?;
+    check::period_finish(&job, &committee_ssz, &keys).map_err(refuse)?;
+    let jid = eth_attest_core::job_id(&job.prev, &job.update_digest);
+    let job_pda = eth_attest_core::job_address(&program, &jid);
+    println!("verified natively (both steps); JOB_ID=0x{} JOB_PDA={job_pda}", to_hex(&jid));
+    let job_acct = || AccountIdentity::PublicNoSign(job_pda).select_program_actor_state(program);
+    if step == "begin" || step == "both" {
+        let accounts = vec![signer(wallet, from, program), job_acct(), store()];
+        let message = borsh::to_vec(&AttestMessage::Instruction(AttestInstruction::PeriodBegin { config: config.clone(), prev: prev.clone(), update: bytes.clone() }))?;
+        println!("Begin: message {} bytes; public transaction from {from}", message.len());
+        let fees = FeeProbe::before(sequencer, from).await?;
+        match send_tx(wallet, &[program], accounts, &message, None).await? {
+            Some((tx, block)) => fees.report(&tx, block).await?,
+            None => return Ok(()),
+        }
+    }
+    if step == "finish" || step == "both" {
+        let mut accounts = vec![signer(wallet, from, program), store(), job_acct()];
+        accounts.extend(anchors_of(&job.next));
+        let next = job.next.clone();
+        let message = borsh::to_vec(&AttestMessage::Instruction(AttestInstruction::PeriodFinish { job, committee: committee_ssz, keys }))?;
+        println!("Finish: message {} bytes; public transaction from {from}", message.len());
+        let fees = FeeProbe::before(sequencer, from).await?;
+        if let Some((tx, block)) = send_tx(wallet, &[program], accounts, &message, None).await? {
+            fees.report(&tx, block).await?;
+            let (_, now) = read_instance(wallet, program, id).await?;
+            ensure!(now == next, "the store on chain is not the summary verified here");
+            println!("store on chain now:");
+            print_summary("  ", &now);
+        }
+    }
+    Ok(())
 }
 
 fn print_ids(program: &AccountId, config: &InstanceConfig, genesis: Option<&LcSummary>) {
@@ -967,9 +1381,25 @@ fn word_arg(text: &str) -> Result<[u8; 32]> {
     hex32(&format!("{t:0>64}"))
 }
 
+/// Whether a finality update signed at `sig_slot` can be verified directly against `prev`
+/// (same period, or next period once `prev.next_committee` is known).
+fn finality_usable(prev: &LcSummary, sig_slot: u64) -> bool {
+    let store_period = prev.finalized.beacon.slot / SLOTS_PER_PERIOD;
+    let sig_period = sig_slot / SLOTS_PER_PERIOD;
+    sig_period == store_period || (sig_period == store_period + 1 && prev.next_committee.is_some())
+}
+
+/// Which sync-committee period's update to fetch next when catching up: the store's own period
+/// if it does not yet know `next_committee` (which proves it), or `store_period + 1` if it
+/// already does (which that committee signed and which rotates the store into the next period).
+fn next_period_to_fetch(prev: &LcSummary) -> u64 {
+    let store_period = prev.finalized.beacon.slot / SLOTS_PER_PERIOD;
+    if prev.next_committee.is_some() { store_period + 1 } else { store_period }
+}
+
 /// Picks the update the store needs: a finality update signed in the store's period (or the next
-/// one, once the next committee is known); otherwise the store's own period update first, which
-/// proves the next committee.
+/// one, once the next committee is known); otherwise the period update the store needs next
+/// (`store_period` when `next_committee` is unknown, `store_period + 1` when it is known).
 async fn fetch_update(http: &reqwest::Client, beacon: &str, kind: &str, prev: &LcSummary) -> Result<LcUpdate> {
     let store_period = prev.finalized.beacon.slot / SLOTS_PER_PERIOD;
     if kind != "period" {
@@ -979,8 +1409,7 @@ async fn fetch_update(http: &reqwest::Client, beacon: &str, kind: &str, prev: &L
         let sig_period = g.signature_slot / SLOTS_PER_PERIOD;
         let fin = g.finalized_header.as_ref().map_or(0, |h| h.beacon().slot);
         println!("finality update from {beacon} ({fork}): signature period {sig_period}, finalized slot {fin}; store period {store_period}");
-        let usable = sig_period == store_period || (sig_period == store_period + 1 && prev.next_committee.is_some());
-        if kind == "finality" || usable {
+        if kind == "finality" || finality_usable(prev, g.signature_slot) {
             ensure!(
                 fin > prev.finalized.beacon.slot,
                 "the beacon node's finality update finalizes slot {fin}, not after the store's {}: wait for the next \
@@ -989,9 +1418,11 @@ async fn fetch_update(http: &reqwest::Client, beacon: &str, kind: &str, prev: &L
             );
             return Ok(update);
         }
-        println!("signed in period {sig_period}: the store (period {store_period}) needs the period-{store_period} update first");
+        println!("signed in period {sig_period}: the store (period {store_period}) needs period updates first");
     }
-    let u = period_update(http, beacon, store_period).await?;
+    let want = next_period_to_fetch(prev);
+    println!("period update for period {want} (store period {store_period}, next committee {})", if prev.next_committee.is_some() { "known" } else { "unknown" });
+    let u = period_update(http, beacon, want).await?;
     Ok(LcUpdate::Period(u))
 }
 
@@ -1043,7 +1474,7 @@ fn rlp_len(len: usize, offset: u8) -> Vec<u8> {
 /// RLP of an execution header from `eth_getBlockByHash` JSON, the field order the attest-spike
 /// verified on Sepolia (through Amsterdam: ..., parentBeaconBlockRoot, requestsHash,
 /// blockAccessListHash, slotNumber). A field absent from the JSON is absent from the header.
-fn rebuild_header(b: &Value) -> Result<Vec<u8>> {
+pub(crate) fn rebuild_header(b: &Value) -> Result<Vec<u8>> {
     let data = |k: &str| -> Result<Vec<u8>> { Ok(rlp_bytes(&hex_bytes(b[k].as_str().ok_or_else(|| anyhow!("header has no {k}"))?)?)) };
     let int = |k: &str| -> Result<Vec<u8>> {
         let t = b[k].as_str().ok_or_else(|| anyhow!("header has no {k}"))?.trim_start_matches("0x");
@@ -1081,8 +1512,8 @@ fn rebuild_header(b: &Value) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-/// The fee a public transaction was charged: the payer's native balance across it (blocks carry
-/// no receipts on 0.4), with the head fee quote around it to turn the fee back into gas.
+/// The fee a public transaction was charged: the payer's native balance across it (also recorded in
+/// v0.4.0 block receipts), with the head fee quote around it to turn the fee back into gas.
 struct FeeProbe {
     client: SequencerClient,
     payer: AccountId,
@@ -1164,6 +1595,70 @@ mod tests {
         for (i, f) in meta["fork_schedule"].as_array().unwrap().iter().take(8).enumerate() {
             assert_eq!(c.forks[i].epoch, f["epoch"].as_str().unwrap().parse::<u64>().unwrap());
             assert_eq!(c.forks[i].version.to_vec(), hex_bytes(f["current_version"].as_str().unwrap()).unwrap());
+        }
+    }
+
+    fn summary_at(slot: u64, next_committee: Option<[u8; 32]>) -> LcSummary {
+        let mut s = LcSummary {
+            instance_id: [1; 32],
+            evm_chain_id: 11_155_111,
+            finalized: Default::default(),
+            current_committee: [2; 32],
+            next_committee,
+            updates: 0,
+        };
+        s.finalized.beacon.slot = slot;
+        s
+    }
+
+    #[test]
+    fn multi_period_catchup_picks_next_period_when_next_committee_known() {
+        let p = 1413;
+        let last_slot_of_p = (p + 1) * SLOTS_PER_PERIOD - 1;
+        let first_slot_of_next = (p + 1) * SLOTS_PER_PERIOD;
+        let without_next = summary_at(last_slot_of_p, None);
+        let with_next = summary_at(last_slot_of_p, Some([3; 32]));
+        assert_eq!(next_period_to_fetch(&without_next), p, "unknown next_committee: fetch store_period");
+        assert_eq!(next_period_to_fetch(&with_next), p + 1, "known next_committee: fetch store_period + 1");
+        assert_eq!(next_period_to_fetch(&summary_at(first_slot_of_next, None)), p + 1);
+        assert_eq!(next_period_to_fetch(&summary_at(first_slot_of_next, Some([4; 32]))), p + 2);
+        // Finality usability across periods:
+        assert!(finality_usable(&without_next, last_slot_of_p));
+        assert!(!finality_usable(&without_next, first_slot_of_next));
+        assert!(finality_usable(&with_next, first_slot_of_next));
+        assert!(!finality_usable(&with_next, (p + 2) * SLOTS_PER_PERIOD));
+    }
+
+    #[test]
+    fn private_update_parses_optional_public_fee_payer() {
+        use clap::Parser as _;
+        let prog = AccountId::new([0x11; 32]).to_string();
+        let priv_acct = AccountId::new([0x22; 32]).to_string();
+        let pub_payer = AccountId::new([0x33; 32]).to_string();
+        let inst = format!("0x{}", to_hex(&[0x44; 32]));
+        let parsed = super::super::Cli::try_parse_from([
+            "lez-bridge",
+            "attest",
+            "update",
+            "--program",
+            &prog,
+            "--instance",
+            &inst,
+            "--from",
+            &priv_acct,
+            "--fee-payer",
+            &pub_payer,
+        ])
+        .unwrap();
+        match parsed.command {
+            super::super::Command::Attest {
+                rfp021: Some(AttestCommand::Update { from, fee_payer, .. }),
+                ..
+            } => {
+                assert_eq!(from, AccountId::new([0x22; 32]));
+                assert_eq!(fee_payer, Some(AccountId::new([0x33; 32])));
+            }
+            _ => panic!("expected AttestCommand::Update"),
         }
     }
 }

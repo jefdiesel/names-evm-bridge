@@ -1,0 +1,33 @@
+{
+ "journey": "12-eth-module",
+ "ok": true,
+ "ms": 44977,
+ "steps": [
+  {
+   "step": "open LEZ Bridge and navigate to Settings",
+   "ok": true,
+   "ms": 16378
+  },
+  {
+   "step": "choose the Logos Ethereum module as the Ethereum source (the switch itself re-reads the registry)",
+   "ok": true,
+   "ms": 14152
+  },
+  {
+   "step": "Check shows the module loaded and Sepolia configured",
+   "ok": true,
+   "ms": 1106
+  },
+  {
+   "step": "the registry read through the module has its deployments",
+   "ok": true,
+   "ms": 91
+  },
+  {
+   "step": "switch back to JSON-RPC",
+   "ok": true,
+   "ms": 13250
+  }
+ ],
+ "skipped": []
+}

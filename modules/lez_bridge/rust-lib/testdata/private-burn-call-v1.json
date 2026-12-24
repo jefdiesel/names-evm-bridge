@@ -1,0 +1,48 @@
+{
+ "about": "a private burn of one denomination as a Names Wallet propose_private_call (lez-bridge burn --emit-call); generator modules/tools/make-private-burn-call-vector.py (not published)",
+ "inputs": {
+  "bridge_program": "3TSxPhvQvSwXR9FEtVaXRu3LS4S8gemKkZyftfEQcGG2",
+  "token_program": "8s6mHKaLdda2G7yJuXVZYFXEakTnPjSytKNpZKRj7Y7C",
+  "definition": "BUAy1TaE8JaYP43DCG7W54szjjS7djZFcsVWyBQGLsEk",
+  "cfg_id": "0x9f7572116b412f10de9c05655a0cc0bcec3d65c117286d207d0b59afdb00242c",
+  "exit_secret": "0x3f8aca3515e08eb488ce7cdc95786d1053614bbc51aa83d40135829cdbddcfd5",
+  "eth_dest": "0x214db8aaa46e7b1efffcee4a848e74f0e3f9ab88",
+  "eth_token": "0x0000000000000000000000000000000000000000",
+  "denom": "10000000000000000",
+  "max_relay_fee": "0"
+ },
+ "expected": {
+  "exit_commitment": "0x7f442635d98d3db5a3027827500114c040d86da0c81777e7b5b1a1965031298d",
+  "config_pda": "EVSv4VtykfkWT9UNVvATZcrj9bwzt5KitNqnPX7HZVHr",
+  "message_len": 145,
+  "call": {
+   "programs": [
+    "8s6mHKaLdda2G7yJuXVZYFXEakTnPjSytKNpZKRj7Y7C",
+    "3TSxPhvQvSwXR9FEtVaXRu3LS4S8gemKkZyftfEQcGG2"
+   ],
+   "accounts": [
+    {
+     "account": "BUAy1TaE8JaYP43DCG7W54szjjS7djZFcsVWyBQGLsEk",
+     "program": "8s6mHKaLdda2G7yJuXVZYFXEakTnPjSytKNpZKRj7Y7C"
+    },
+    {
+     "seed": "2f5246503032322f6272696467652f636f6e6669672f76312f3030303030302f",
+     "of": "3TSxPhvQvSwXR9FEtVaXRu3LS4S8gemKkZyftfEQcGG2",
+     "program": "3TSxPhvQvSwXR9FEtVaXRu3LS4S8gemKkZyftfEQcGG2"
+    }
+   ],
+   "message": "0a9b8ad1be38e72b87e2fb36092f2f98cbb92b04343a6265460c1a04499fdb59ed0000c16ff28623000000000000000000c8717ea41eb10053a648aabc02a5ab8833f10a849e67f531d03d372d3c98d701247dd2842f13639f336421d01411e9995fd5514847e08e3e0eeeefdf6741148b7f442635d98d3db5a3027827500114c040d86da0c81777e7b5b1a1965031298d",
+   "openings": [],
+   "fee_payer": "wallet",
+   "declared": {
+    "max_fee": "20000000",
+    "debits": [
+     {
+      "asset": "BUAy1TaE8JaYP43DCG7W54szjjS7djZFcsVWyBQGLsEk",
+      "amount": "10000000000000000"
+     }
+    ]
+   }
+  }
+ }
+}

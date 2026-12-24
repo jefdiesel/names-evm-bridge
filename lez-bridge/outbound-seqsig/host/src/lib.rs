@@ -4,7 +4,7 @@
 use anyhow::{Context as _, Result, ensure};
 use outbound_host::{Prepared, digest_bytes, sha256};
 use risc0_zkvm::{
-    ExecutorEnv, ExecutorImpl, ExitCode, MaybePruned, ReceiptClaim,
+    ExecutorEnv, ExecutorImpl, ExitCode, MaybePruned, Receipt, ReceiptClaim,
     sha::{Digest, Digestible as _},
 };
 use seqsig_core::{Checkpoint, Witness};
@@ -36,9 +36,17 @@ pub struct GuestRun {
 /// Executes a guest with length-prefixed blobs (never proves); checks the claim a proof would
 /// carry is `ReceiptClaim::ok(image, sha256(journal))`. A guest that refuses (panics) is an error.
 pub fn run_guest(elf: &[u8], image: [u8; 32], blobs: &[&[u8]]) -> Result<GuestRun> {
+    run_guest_with_assumptions(elf, image, blobs, &[])
+}
+
+/// [`run_guest`] with privacy-circuit receipts added as prover assumptions (for `outbound_guest_seqsig`).
+pub fn run_guest_with_assumptions(elf: &[u8], image: [u8; 32], blobs: &[&[u8]], assumptions: &[Receipt]) -> Result<GuestRun> {
     let mut stdout = Vec::new();
     let s = {
         let mut b = ExecutorEnv::builder();
+        for r in assumptions {
+            b.add_assumption(r.clone());
+        }
         for x in blobs {
             b.write_slice(&(x.len() as u32).to_le_bytes());
             b.write_slice(x);
@@ -49,15 +57,17 @@ pub fn run_guest(elf: &[u8], image: [u8; 32], blobs: &[&[u8]]) -> Result<GuestRu
     };
     ensure!(s.exit_code == ExitCode::Halted(0), "exit {:?}", s.exit_code);
     let journal = s.journal.as_ref().context("no journal")?.bytes.clone();
-    let want = ReceiptClaim::ok(Digest::from_bytes(image), MaybePruned::Pruned(Digest::from(sha256(&journal))));
-    ensure!(s.claim()?.digest() == want.digest(), "claim does not commit to sha256(journal)");
+    if assumptions.is_empty() {
+        let want = ReceiptClaim::ok(Digest::from_bytes(image), MaybePruned::Pruned(Digest::from(sha256(&journal))));
+        ensure!(s.claim()?.digest() == want.digest(), "claim does not commit to sha256(journal)");
+    }
     Ok(GuestRun { journal, user_cycles: s.user_cycles, total_cycles: s.total_cycles, segments: s.segments.len(), stdout })
 }
 
 /// The seq-sig update guest on a prepared G2 input (`outbound_host::prepare`) and a witness.
 pub fn execute_update(p: &Prepared, w: &Witness) -> Result<GuestRun> {
     let blob = outbound_core::update::encode_input(&p.header, &p.blocks);
-    run_guest(OUTBOUND_GUEST_SEQSIG_ELF, update_image(), &[&blob, &borsh::to_vec(w)?])
+    run_guest_with_assumptions(OUTBOUND_GUEST_SEQSIG_ELF, update_image(), &[&blob, &borsh::to_vec(w)?], &p.receipts)
 }
 
 /// The attestor's append-only signing record, one line per checkpoint it signed:

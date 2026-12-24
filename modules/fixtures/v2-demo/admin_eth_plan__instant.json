@@ -1,0 +1,25 @@
+{
+  "error": null,
+  "success": true,
+  "value": {
+    "chain_id": 11155111,
+    "from": "admin",
+    "from_address": "0x37a46E7334Dd061E0C7E2298247EE9278d0d321F",
+    "from_alt_address": null,
+    "from_text": "Send from the admin (0x37a46E7334Dd061E0C7E2298247EE9278d0d321F).",
+    "kind": "instant",
+    "op": "set_caps",
+    "title": "Token caps",
+    "steps": [
+      {
+        "data": "0x952b6380000000000000000000000000ac207b9bfebf3ef7c26297ea6abadeeccc4aa71e000000000000000000000000000000000000000000000000000000000001518000000000000000000000000000000000000000000000000000000005d21dba0000000000000000000000000000000000000000000000000000000005d21dba00",
+        "step": "set_caps",
+        "text": "Set caps for dUSDC (window 24 h, deposit cap 25,000 dUSDC, release cap 25,000 dUSDC)",
+        "to": "0x8C8b2664De28e5287158db4DB65D448638871b74",
+        "value": "0"
+      }
+    ],
+    "text": "Set caps for dUSDC (window 24 h, deposit cap 25,000 dUSDC, release cap 25,000 dUSDC). Takes effect immediately when confirmed. Send from the admin (0x37a46E7334Dd061E0C7E2298247EE9278d0d321F).",
+    "vault": "0x8C8b2664De28e5287158db4DB65D448638871b74"
+  }
+}

@@ -35,10 +35,10 @@ const OVERRIDES: [Override; 7] = [
     },
     Override {
         key: "claim_early",
-        title: "Claim before the suggested time",
-        leaks: "A claim soon after a deposit, while few other deposits of the same amount have arrived, can be matched to it by timing alone: an observer pairs the two events that sit close together.",
+        title: "Skip the random privacy delay",
+        leaks: "Claiming or releasing early leaks timing that links the claim to the deposit (or the release to the burn) among others of the same amount: an observer pairs the two events that sit close together.",
         who: "anyone comparing the two chains' timestamps",
-        flows: &["claim"],
+        flows: &["claim", "redeem"],
     },
     Override {
         key: "all_at_once",
@@ -73,9 +73,18 @@ const OVERRIDES: [Override; 7] = [
 /// What every flow publishes whatever is chosen.
 fn always_public(flow: &str, choices: &Value) -> Vec<Value> {
     let named = choices["reveal_recipient"] == true || choices["public_account"] == true;
+    let timing_why = if choices["claim_early"] == true {
+        "When you deposit, claim, burn and release is visible. You chose to skip the random privacy delay, so timing can link this action to the deposit or burn."
+    } else {
+        match flow {
+            "claim" => "When you deposit, claim, burn and release is visible. The random privacy delay (1–24 h) is on: waiting a random time hides which deposit is yours among others of the same amount.",
+            "redeem" => "When you deposit, claim, burn and release is visible. The random release delay (up to 24 h after the vault delay) is on: waiting a random time hides which burn is yours among other exits of the same amount.",
+            _ => "When you deposit, claim, burn and release is visible. Spreading deposits out and waiting each deposit's random claim delay (1–24 h) is the protection.",
+        }
+    };
     let mut v = vec![
         json!({ "item": "Token and amount", "where": "both chains", "why": "Amounts are fixed denominations, so they say little when other people move the same amount. The fewer such moves, the less they hide." }),
-        json!({ "item": "Timing", "where": "both chains", "why": "When you deposit, claim, burn and release is visible. Spreading the steps out is the protection." }),
+        json!({ "item": "Timing", "where": "both chains", "why": timing_why }),
     ];
     match flow {
         "deposit" => {
@@ -108,13 +117,55 @@ fn always_public(flow: &str, choices: &Value) -> Vec<Value> {
 
 fn stays_private(flow: &str, choices: &Value) -> Vec<&'static str> {
     let named = choices["reveal_recipient"] == true || choices["public_account"] == true;
-    match flow {
+    let delay_on = choices["claim_early"] != true;
+    let mut out = match flow {
         "claim" if choices["public_account"] == true => vec!["Nothing that links the two sides: a public claim publishes the deposit's secret"],
         "claim" if named => vec!["The deposit's secret", "Which Ethereum address paid for the deposit (only timing and amount can hint at it)"],
         "deposit" => vec!["Which LEZ account the deposit is for", "The deposit's secret (it never leaves this computer)"],
         "claim" => vec!["Your LEZ account", "Which deposit you are claiming", "The deposit's secret", "Who paid the claim's fee (the bridge float pays it)"],
         "redeem" => vec!["Which burn pays which release", "Your LEZ account (for a private burn)", "The exit's secret"],
         _ => vec![],
+    };
+    if delay_on {
+        match flow {
+            "claim" if choices["public_account"] != true => {
+                out.push("Random privacy delay is on (1–24 h): waiting a random time hides which deposit is yours among others of the same amount");
+            }
+            "redeem" => {
+                out.push("Random release delay is on (up to 24 h after the vault delay): waiting a random time hides which burn is yours among other exits of the same amount");
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn privacy_delay_view(flow: &str, choices: &Value) -> Value {
+    let active = choices["claim_early"] != true;
+    match flow {
+        "claim" => json!({
+            "active": active,
+            "status": if active { "on" } else { "overridden" },
+            "text": if active {
+                "Random claim delay (1–24 h) is on. Waiting a random time hides which deposit is yours among others of the same amount."
+            } else {
+                "Random claim delay overridden (claim_early). Timing links the claim to the deposit."
+            },
+        }),
+        "redeem" => json!({
+            "active": active,
+            "status": if active { "on" } else { "overridden" },
+            "text": if active {
+                "Random release delay (up to 24 h after the vault delay) is on. Waiting a random time hides which burn is yours among other exits of the same amount."
+            } else {
+                "Random release delay overridden (claim_early). Timing links the release to the burn."
+            },
+        }),
+        _ => json!({
+            "active": true,
+            "status": "on",
+            "text": "Each deposit gets a random claim delay (1–24 h) once claimable. Waiting a random time hides which deposit is yours among others of the same amount.",
+        }),
     }
 }
 
@@ -143,7 +194,9 @@ pub fn report(choices: &Value) -> Result<Value, String> {
     let level = if chosen.is_empty() { "private" } else if severe { "exposed" } else { "reduced" };
     let mut notes = Vec::new();
     if let Some(n) = choices["anonymity_set"].as_u64() {
-        notes.push(if n < 10 {
+        notes.push(if n == 0 {
+            "No deposits of this amount yet: an observer has very few candidates to choose from. Waiting for more deposits makes your claim harder to match.".to_owned()
+        } else if n < 10 {
             format!("Only {} of this amount so far: an observer has very few candidates to choose from. Waiting for more deposits makes your claim harder to match.", crate::util::count(n, "deposit", "deposits"))
         } else {
             format!("{n} deposits of this amount so far: your claim hides among them.")
@@ -158,6 +211,7 @@ pub fn report(choices: &Value) -> Result<Value, String> {
         "flow": flow,
         "level": level,
         "headline": headline,
+        "privacy_delay": privacy_delay_view(flow, choices),
         "always_public": always_public(flow, choices),
         "stays_private": stays_private(flow, choices),
         "overrides": available,
@@ -248,6 +302,44 @@ mod tests {
     fn a_small_anonymity_set_is_said_plainly() {
         let r = report(&json!({ "flow": "claim", "anonymity_set": 3 })).unwrap();
         assert!(r["notes"][0].as_str().unwrap().contains("Only 3 deposits"));
+        let r0 = report(&json!({ "flow": "claim", "anonymity_set": 0 })).unwrap();
+        assert!(r0["notes"][0].as_str().unwrap().starts_with("No deposits of this amount yet"));
         assert!(r["on_chain_error_text"].as_str().unwrap().contains("claim refused"));
+    }
+
+    #[test]
+    fn privacy_indicator_shows_random_delay_on_by_default_and_weakened_on_claim_early() {
+        for flow in ["claim", "redeem"] {
+            let on = report(&json!({ "flow": flow })).unwrap();
+            assert_eq!(on["privacy_delay"]["active"], true, "{flow}: {on}");
+            assert_eq!(on["privacy_delay"]["status"], "on", "{flow}: {on}");
+            assert!(
+                on["privacy_delay"]["text"].as_str().unwrap().contains("Waiting a random time"),
+                "{flow}: {on}"
+            );
+            assert!(
+                on["stays_private"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|s| s.as_str().unwrap_or("").to_ascii_lowercase().contains("waiting a random time")),
+                "{flow}: {on}"
+            );
+
+            let early = report(&json!({ "flow": flow, "claim_early": true })).unwrap();
+            assert_eq!(early["level"], "reduced", "{flow}: {early}");
+            assert_eq!(early["privacy_delay"]["active"], false, "{flow}: {early}");
+            assert_eq!(early["privacy_delay"]["status"], "overridden", "{flow}: {early}");
+            assert!(
+                early["privacy_delay"]["text"].as_str().unwrap().contains("Timing links"),
+                "{flow}: {early}"
+            );
+            assert_eq!(early["requires_confirmation"], true);
+            assert_eq!(early["weakened_by"][0]["key"], "claim_early");
+            assert!(
+                early["weakened_by"][0]["leaks"].as_str().unwrap().contains("timing that links"),
+                "{flow}: {early}"
+            );
+        }
     }
 }

@@ -1,0 +1,20 @@
+[package]
+name = "attest_public_methods"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# Reproducible build of the RFP-021 attestation program WITH the public update path
+# (lez-bridge/methods/attest_guest_public: eth_attest's `public-update` feature; DESIGN.md §9.3a,
+# DECISIONS.md D13), for scripts/repro-build.sh only. It lives outside lez-bridge/ on purpose: the
+# Docker context (and the chroot stand-in's recordings, scripts/repro-chroot) is lez-bridge/, so a
+# crate here adds one guest without changing a byte of that context or voiding the other guests'
+# recordings. Nothing else uses this crate. Its own workspace and lock.
+[workspace]
+
+[build-dependencies]
+risc0-build = "=3.0.7"
+
+[package.metadata.risc0]
+methods = ["../../lez-bridge/methods/attest_guest_public"]

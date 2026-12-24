@@ -211,3 +211,79 @@ test('real repository VERSIONS.toml and deployment records pass --records-only -
   const fails = res.findings.filter((f) => f.level === 'FAIL');
   assert.deepEqual(fails, [], formatImageIdReport(res, true));
 });
+
+test('an accredited-route (l1sig) deployment also compares its reclaim image and the gate\'s aux image', () => {
+  const ID_L1 = '0x' + '55'.repeat(32);
+  const ID_AUX = '0x' + '66'.repeat(32);
+  const ID_RCL = '0x' + '77'.repeat(32);
+  const v3 = `
+[deployments.v3]
+label = "accredited-committee route"
+status = "planned"
+repro_build = true
+update_guest = "outbound_guest_l1sig"
+update_image = { v = "${ID_L1}", elf_sha256 = "00", src = "fixture" }
+release_image = { v = "${ID_REL}", elf_sha256 = "00", src = "fixture" }
+reclaim_image = { v = "${ID_RCL}", elf_sha256 = "00", src = "fixture" }
+
+[deployments.v3.gate]
+kind = "l1sig"
+aux_image = { v = "${ID_AUX}", elf_sha256 = "00", src = "fixture" }
+`;
+  const built = `${BUILT_OK}\noutbound_guest_l1sig, ${ID_L1}\nl1sig_aux_guest, ${ID_AUX}\nreclaim_guest, ${ID_RCL}\n`;
+  const dir = makeFixture();
+  try {
+    fs.appendFileSync(path.join(dir, 'VERSIONS.toml'), v3);
+    const ok = runImageIdCheck({ root: dir, builtText: built });
+    assert.deepEqual(ok.findings.filter((f) => f.level === 'FAIL'), [], formatImageIdReport(ok, true));
+    for (const re of [/v3\.update_image \(outbound_guest_l1sig\)/, /v3\.reclaim_image \(reclaim_guest\)/, /v3\.gate\.aux_image \(l1sig_aux_guest\)/]) {
+      assert.ok(ok.findings.some((f) => f.level === 'OK' && re.test(f.msg)), `${re}\n${formatImageIdReport(ok, true)}`);
+    }
+    const wrong = runImageIdCheck({ root: dir, builtText: built.replace(`reclaim_guest, ${ID_RCL}`, `reclaim_guest, 0x${'99'.repeat(32)}`) });
+    assert.ok(wrong.findings.some((f) => f.level === 'FAIL' && f.check === 'deployment' && /v3\.reclaim_image/.test(f.msg)), formatImageIdReport(wrong, true));
+    const noAux = runImageIdCheck({ root: dir, builtText: built.replace(`l1sig_aux_guest, ${ID_AUX}\n`, '') });
+    assert.ok(noAux.findings.some((f) => f.level === 'FAIL' && /v3\.gate\.aux_image: guest l1sig_aux_guest missing/.test(f.msg)), formatImageIdReport(noAux, true));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a plan superseded before its deploy is skipped, not compared', () => {
+  const dir = makeFixture();
+  try {
+    fs.appendFileSync(path.join(dir, 'VERSIONS.toml'), `
+[deployments.v9]
+label = "an old plan"
+status = "superseded"
+superseded_by = "v2"
+release_image = { v = "0x${'98'.repeat(32)}", elf_sha256 = "00", src = "fixture" }
+`);
+    const r = runImageIdCheck({ root: dir, builtText: BUILT_OK });
+    assert.deepEqual(r.findings.filter((f) => f.level === 'FAIL'), [], formatImageIdReport(r, true));
+    assert.ok(r.findings.some((f) => f.level === 'SKIP' && /v9: superseded by v2 before it was deployed/.test(f.msg)), formatImageIdReport(r, true));
+    // the same values on a planned deployment fail (fail closed)
+    const planned = fs.readFileSync(path.join(dir, 'VERSIONS.toml'), 'utf8').replace('status = "superseded"', 'status = "planned"');
+    fs.writeFileSync(path.join(dir, 'VERSIONS.toml'), planned);
+    const p = runImageIdCheck({ root: dir, builtText: BUILT_OK });
+    assert.ok(p.findings.some((f) => f.level === 'FAIL' && /v9\.release_image/.test(f.msg)), formatImageIdReport(p, true));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('"superseded" is refused on an entry with a vault or without a real superseded_by', () => {
+  for (const [extra, re] of [
+    ['superseded_by = "v2"\nvault = { v = "0x26af59855b99a8af199361289A5Ed6088729E60E", src = "fixture" }', /v9: status "superseded" but it records a vault/],
+    ['superseded_by = "v7"', /v9: status "superseded" needs superseded_by naming another deployment \(has "v7"\)/],
+    ['', /v9: status "superseded" needs superseded_by naming another deployment \(has null\)/],
+  ]) {
+    const dir = makeFixture();
+    try {
+      fs.appendFileSync(path.join(dir, 'VERSIONS.toml'), `\n[deployments.v9]\nlabel = "x"\nstatus = "superseded"\n${extra}\n`);
+      const r = runImageIdCheck({ root: dir, builtText: BUILT_OK });
+      assert.ok(r.findings.some((f) => f.level === 'FAIL' && f.check === 'schema' && re.test(f.msg)), `${re}\n${formatImageIdReport(r, true)}`);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});

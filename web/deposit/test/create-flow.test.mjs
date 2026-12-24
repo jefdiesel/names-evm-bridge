@@ -226,8 +226,8 @@ test('the wallet’s RPC fails while sending (first try): nothing sent, a plain 
 
 test('one switch: when visitors can claim themselves (LOGOS_SIDE.selfClaim), an own account is claimable but still confirmed once', async () => {
   assert.equal(LOGOS_SIDE.selfClaim, false, 'no published claim tool yet');
-  assert.equal(LOGOS_SIDE.publicRpc, 'https://lez.nameswallet.app/', 'the bridge test network is public');
-  assert.equal(LOGOS_SIDE.network, 'the bridge test network (LEZ 0.4)');
+  assert.equal(LOGOS_SIDE.publicRpc, 'https://lez.nameswallet.app/', 'our test network is public');
+  assert.equal(LOGOS_SIDE.network, 'our test network');
   LOGOS_SIDE.selfClaim = true;
   try {
     const { flow, sent } = setup();

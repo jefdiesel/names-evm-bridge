@@ -10,7 +10,13 @@ via_ir = true
 remappings = ["@openzeppelin/contracts/=lib/openzeppelin-contracts/contracts/"]
 # Read-only access to the build output, so test/Admin.t.sol (S#8) can list the vault's
 # functions from out/BridgeVault.sol/BridgeVault.json. Nothing writes files.
-fs_permissions = [{ access = "read", path = "./out" }]
+fs_permissions = [
+    { access = "read", path = "./out" },
+    # test/L1SigDeployScript.t.sol reads the public Logos testnet 0404 channel answer (committee keys, threshold, tip).
+    { access = "read", path = "../lez-bridge/l1sig/testdata/node-answers-0404" },
+    # test/L1SigRealSeal.t.sol reads real Groth16 seals (seal.hex, journal.hex, image-id.txt) from here.
+    { access = "read", path = "./test/fixtures/real-seals" },
+]
 # test/Privacy.t.sol derives its storage-slot allowlist from the artifacts' storage layout.
 # (Extra compiler output only; the bytecode is unchanged.)
 extra_output = ["storageLayout"]

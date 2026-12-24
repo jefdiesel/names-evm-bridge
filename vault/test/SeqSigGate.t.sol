@@ -116,7 +116,7 @@ contract SeqSigGateTest is Test {
             mv, ISeqSigVault(predicted), LEZ_CHAIN_ID, ZONE_ID, PROGRAM_ID, UPDATE_ID, EVIDENCE_ID, RELEASE_ID, k, t, window, testOnly
         );
         w = new BridgeVault(
-            IRiscZeroVerifier(address(g)), UPDATE_ID, RELEASE_ID, LEZ_CHAIN_ID, ZONE_ID, PROGRAM_ID, G0, 0,
+            IRiscZeroVerifier(address(g)), UPDATE_ID, RELEASE_ID, keccak256("g4"), LEZ_CHAIN_ID, ZONE_ID, PROGRAM_ID, G0, 0,
             address(this), address(this), address(this), 1 hours
         );
         assertEq(address(w), predicted);
@@ -494,7 +494,7 @@ contract SeqSigGateTest is Test {
             mv, ISeqSigVault(predicted), LEZ_CHAIN_ID, ZONE_ID, PROGRAM_ID, UPDATE_ID, EVIDENCE_ID, RELEASE_ID, keys, T, WINDOW, false
         );
         BridgeVault w = new BridgeVault(
-            IRiscZeroVerifier(address(mv)), UPDATE_ID, RELEASE_ID, LEZ_CHAIN_ID, ZONE_ID, PROGRAM_ID, G0, 0,
+            IRiscZeroVerifier(address(mv)), UPDATE_ID, RELEASE_ID, keccak256("g4"), LEZ_CHAIN_ID, ZONE_ID, PROGRAM_ID, G0, 0,
             address(this), address(this), address(this), 1 hours
         );
         assertEq(address(w), predicted);
@@ -507,7 +507,7 @@ contract SeqSigGateTest is Test {
             mv, ISeqSigVault(predicted), keccak256("another LEZ chain"), ZONE_ID, PROGRAM_ID, UPDATE_ID, EVIDENCE_ID, RELEASE_ID, keys, T, WINDOW, false
         );
         w = new BridgeVault(
-            IRiscZeroVerifier(address(g)), UPDATE_ID, RELEASE_ID, LEZ_CHAIN_ID, ZONE_ID, PROGRAM_ID, G0, 0,
+            IRiscZeroVerifier(address(g)), UPDATE_ID, RELEASE_ID, keccak256("g4"), LEZ_CHAIN_ID, ZONE_ID, PROGRAM_ID, G0, 0,
             address(this), address(this), address(this), 1 hours
         );
         (, full) = _goodFor(g, w, 0x7);
@@ -527,7 +527,7 @@ contract SeqSigGateTest is Test {
         gate.finalize(vj);
 
         BridgeVault w = new BridgeVault(
-            IRiscZeroVerifier(address(gate)), UPDATE_ID, RELEASE_ID, LEZ_CHAIN_ID, ZONE_ID, PROGRAM_ID, G0, 0,
+            IRiscZeroVerifier(address(gate)), UPDATE_ID, RELEASE_ID, keccak256("g4"), LEZ_CHAIN_ID, ZONE_ID, PROGRAM_ID, G0, 0,
             address(this), address(this), address(this), 1 hours
         );
         bytes memory vjw = _vjFor(w, w.cfgId(), G0, keccak256("w1"), 0, 0);

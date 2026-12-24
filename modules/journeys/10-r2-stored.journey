@@ -1,0 +1,32 @@
+# 10-r2-stored: stored deposits from older deployments are read from their own vaults while v5 is active (R2, live Sepolia reads).
+# Seeded with three public-only records (no secret): real 0.01 ETH deposits on sepolia-demo-v2 and on v5 (the default bridge), and a v4 record whose commitment is not on chain.
+# seed-positions: seeds/r2-positions.json
+# size: 1280 800
+
+step open LEZ Bridge
+timeout 60000
+eval backend.loadUiModule('lez_bridge_ui')
+expectvisible bridge.home.heading
+
+step Deposits and claims lists both stored deposits, each read from its own deployment
+timeout 240000
+click bridge.nav.pending
+expectvisible bridge.pending.noAttestationNote
+expectvisible bridge.pending.card.dep-a50e0f44940e
+expectvisible bridge.pending.card.dep-5e5e5e5e5e5e
+expectvisible bridge.pending.card.dep-dbba6fdb4a01
+expectgone bridge.pending.error
+expect bridge.root :: this.deposits.deposits.length === 3
+expect bridge.root :: this.deposits.deposits.some(function(d){ return d.id === "dep-a50e0f44940e" && d.stage === "finalized" && d.deployment.id === "sepolia-demo-v2" })
+expect bridge.root :: this.deposits.deposits.some(function(d){ return d.id === "dep-5e5e5e5e5e5e" && d.stage === "requested" && d.deployment.id === "bridge-test-network-v4" })
+expect bridge.root :: this.deposits.deposits.some(function(d){ return d.id === "dep-dbba6fdb4a01" && d.stage === "finalized" && d.deployment.id === "bridge-test-network-v5" })
+step a deposit from a bridge that is not the active one claims no anchor numbers of its own
+expect bridge.pending.card.dep-a50e0f44940e :: (function(n){ var s = ""; function walk(x){ if (x.text !== undefined) s += " " + x.text; for (var i = 0; i < x.children.length; i++) walk(x.children[i]); } walk(n); return s.indexOf("under the anchor") < 0 && s.indexOf("waits for the next attestation update") < 0 })(this)
+shot r2-stored
+
+step Deposit screen top: the no-attestation note shows and no private account is preselected
+timeout 60000
+click bridge.nav.deposit
+expectvisible bridge.deposit.noAttestationNote
+expect bridge.root :: this.depAccount === ""
+shot deposit-top

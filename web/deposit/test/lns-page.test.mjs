@@ -8,7 +8,7 @@ const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8');
 
 test('the account field takes an account or a name; a name is resolved, bound to its account, and checked again before the deposit', () => {
   const app = read('src/app.js');
-  assert.ok(app.includes("'Your LEZ 0.4 account or LNS name'") && app.includes("'Public/… or a name like alice'"));
+  assert.ok(app.includes("'Your account or LNS name on our test network'") && app.includes("'Public/… or a name like alice'"));
   assert.ok(app.includes('r = await lnsResolve(name, { derive });'));
   // bound to the account: the draft (and so the claim file) gets r.account, never the name
   assert.ok(app.includes('await flow.setDraft({ token: ui.token, denomIndex: ui.denomIndex, account: r.account })'));
@@ -18,10 +18,10 @@ test('the account field takes an account or a name; a name is resolved, bound to
   assert.ok(app.includes('c = await confirmSame(l.r, { derive });'));
   assert.ok(app.includes("() => depositNow()") && !/primary\(`Deposit \$\{amt\(total\)\} \$\{sym\(\)\}`, \(\) => flow\.deposit\(\)/.test(app));
   // the two lines about names under "Which account, and why"
-  assert.ok(app.includes('An LNS name works only if it is registered on LEZ 0.4 and its holder published a public account'));
+  assert.ok(app.includes('An LNS name works only if it is registered on our test network and its holder published a public account'));
 });
 
-test('the CSP lets the page (and its 404 page, same header) read the LEZ 0.4 RPC; the about pages stay closed', () => {
+test('the CSP lets the page (and its 404 page, same header) read our test network’s RPC; the about pages stay closed', () => {
   const meta = read('index.html').match(/http-equiv="Content-Security-Policy" content="([^"]*)"/)[1];
   assert.match(meta, /connect-src https:\/\/ethereum-sepolia-rpc\.publicnode\.com https:\/\/lez\.nameswallet\.app;/);
   assert.match(meta, /worker-src 'none'/);
@@ -44,11 +44,11 @@ test('Argon2id is the one vendored file, with its licence, version and source', 
 
 test('names are checked, never "looked up": LNS has no directory (owner, 2026-11-15)', () => {
   const app = read('src/app.js');
-  assert.ok(app.includes('`Checking ${l.name} on LEZ 0.4…`') && app.includes("'Go back to step 3 to check the name again.'"));
+  assert.ok(app.includes('`Checking ${l.name} on our test network…`') && app.includes("'Go back to step 3 to check the name again.'"));
   assert.ok(app.includes('The page checks the exact name you type. Names cannot be searched or listed.'));
   // no user-visible "look up" left (identifiers and comments may keep the word)
   const strings = [...app.matchAll(/(['`])((?:(?!\1).)*)\1/g)].map((m) => m[2]);
   assert.ok(!strings.some((t) => /look(?:ing)? ?up|lookup/i.test(t) && /\s/.test(t)), strings.filter((t) => /look(?:ing)? ?up|lookup/i.test(t)).join(' | '));
   const lns = read('src/lib/lns.js');
-  assert.ok(lns.includes("fail('not_found', 'No such name on LEZ 0.4.'"));
+  assert.ok(lns.includes("fail('not_found', 'No such name on our test network.'"));
 });

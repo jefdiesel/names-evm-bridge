@@ -1,0 +1,103 @@
+{
+  "_about": "Hand-made for the mini-app renders: v8 registry on a stock install when there is no light-client store on LEZ yet. Not a recording.",
+  "error": null,
+  "success": true,
+  "value": {
+    "as_of": 1794576606106,
+    "attestation": null,
+    "attestation_status": {
+      "anchor_block": null,
+      "checked": false,
+      "cli_missing": false,
+      "reason": "there is no light-client store on this network yet",
+      "update_cadence": "about every 4 h"
+    },
+    "deployment": {
+      "bridge_program": "11111111111111111111111111111112",
+      "cfg_id": "0x8888888888888888888888888888888888888888888888888888888888880008",
+      "chain_id": 11155111,
+      "label": "Sepolia v8 fixture (L1SigGate + RFP-021 light client) → Logos LEZ testnet (v0.4.1)",
+      "name": "v8-fixture-testnet",
+      "notes": [
+        "TEST FIXTURE ONLY: all contract addresses and IDs are fake placeholder values (v8 is not deployed yet).",
+        "Deposits wait for the RFP-021 light client (updated about every 4 h); withdrawals wait for the committee gate (about once a day, then 24 h)."
+      ],
+      "vault": "0x8888888888888888888888888888888888888801"
+    },
+    "lez": {
+      "admin": "11111111111111111111111111111112",
+      "burn_frozen": false,
+      "cfg_id_matches": true,
+      "claims_float_covers": 4,
+      "float": "80000000",
+      "float_text": "80,000,000",
+      "freezer": "11111111111111111111111111111112",
+      "mint_frozen": false,
+      "root_source": {
+        "instance": "0x8888888888888888888888888888888888888888888888888888888888888888",
+        "kind": "rfp-021",
+        "program": "11111111111111111111111111111116",
+        "slot": 83
+      },
+      "sponsor_amount": "20000000",
+      "sponsor_text": "20,000,000"
+    },
+    "partial": true,
+    "problems": [
+      "attestation: there is no light-client store on this network yet"
+    ],
+    "sources": {
+      "ethereum": "JSON-RPC https://ethereum-sepolia-rpc.publicnode.com",
+      "lez_network": "LEZ 0.4.1 · Logos testnet",
+      "sequencer": "LEZ 0.4.1 · Logos testnet (https://testnet.lez.logos.co)"
+    },
+    "tokens": [],
+    "vault": {
+      "admin": "0x37a46E7334Dd061E0C7E2298247EE9278d0d321F",
+      "cfg_id_matches": true,
+      "committee_gate": {
+        "address": "0x8888888888888888888888888888888888888803",
+        "checkpoint_tip_id": 4900,
+        "committee": true,
+        "contest_window_s": 86400,
+        "contest_window_text": "24 h",
+        "dispute": null,
+        "halted": false,
+        "notice": null,
+        "pending": null,
+        "usable": true
+      },
+      "deposit_count": 5,
+      "deposit_root": "0xbe1e080d85207b6b7832392daf38ce65347cabe7902bed16e3251ee03a21d3e8",
+      "deposits_frozen": false,
+      "exit_count": 1,
+      "exits_possible": true,
+      "fee_recipient": "0x37a46E7334Dd061E0C7E2298247EE9278d0d321F",
+      "freezer": "0x37a46E7334Dd061E0C7E2298247EE9278d0d321F",
+      "global_cap": {
+        "deposit_cap": "100000000000",
+        "deposit_used": "1330000000",
+        "release_cap": "100000000000",
+        "release_used": "0",
+        "window_s": 86400
+      },
+      "global_cap_pct": {
+        "deposit": 1.3,
+        "release": 0.0
+      },
+      "global_cap_text": {
+        "deposit_cap": "$100,000",
+        "deposit_used": "$1,330",
+        "release_cap": "$100,000",
+        "release_used": "$0"
+      },
+      "min_release_delay_s": 0,
+      "pending_admin": "0x0000000000000000000000000000000000000000",
+      "release_detail": "How: committee updates submit to L1SigGate and finalize after its contest window; release proofs are checked by RISC Zero's verifier on Sepolia.",
+      "release_kind": "proof",
+      "release_note": "Withdrawals back to Ethereum are checked through the committee gate and proof on Ethereum.",
+      "releases_frozen": false,
+      "update_image_id": "0x8888888888888888888888888888888888888888888888888888888888880003"
+    }
+  }
+}

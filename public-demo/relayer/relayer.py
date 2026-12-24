@@ -7,7 +7,7 @@ alone (DESIGN.md §3.6). The claimer's own signature admits its account; this se
 the fee: it co-signs the claim as the transaction's fee payer, from a DEDICATED payer account
 (never the bridge admin/attestor/freezer; the CLI refuses one that holds a bridge role).
 
-  GET  /relay/info   {"payer", "bridge", "max_gas", "max_fee", "burns"}: what the CLI builds against
+  GET  /relay/info   {"payer", "bridge", "max_gas", "max_fee", "burns", "payer_next_key", "zone_id"}: what the CLI builds against
   POST /relay        {"tx": "<hex of a half-signed PublicTransaction>", "check_only": false}
   POST /relay/burn   the same for a public BURN to this bridge ("Send back to Ethereum"): the
                      token program's BurnWithNotice of one registered denomination, notifying this
@@ -79,7 +79,9 @@ deposit can cost is MAX_RELAYS x MAX_FEE (defaults 1 x 2,500,000) and the most i
 one of those deposits paid the desk's bridge fee on Sepolia (`feeBps`: 3% at deploy, 0.3% since
 2026-11-14).
 
-The payer key must be NEW for each chain (each genesis, each network), review M2: LEZ rc3 signs
+The payer key must be NEW for each chain (each genesis, each network), review M2 (LEZ v0.4.1 closes
+it for new chains: its signatures cover the chain's zone, SHA256("/LEZ/v0.4/GenesisZone" | channel id |
+genesis hash), and /relay/info publishes that zone_id; rc3 and v0.4.0 do not): LEZ rc3 signs
 the hash of "/LEE/v0.3/Message/Public/" + the message (lee/state_machine/src/public_transaction/
 message.rs), with no chain id, channel or genesis in it, so a co-signed claim is valid on every
 chain where the payer's nonce matches; after a re-genesis that funds the same payer, anyone could
@@ -456,7 +458,12 @@ def run_cli(tx_hex, submit, kind="claim"):
         args = [CLI, "relay-cosign", "--tx-file", path, "--bridge", BRIDGE, "--token-program", TOKEN_PROGRAM,
                 "--payer", PAYER, "--max-gas", str(MAX_GAS), "--max-fee", str(MAX_FEE)] + (["--submit"] if submit else []) \
             + (["--kind", "burn"] if kind == "burn" else [])
-        env = dict(os.environ, LEE_WALLET_HOME_DIR=WALLET, LEE_WALLET_PASSWORD="", LEZ_BRIDGE_SEQUENCER=SEQUENCER)
+        env = dict(
+            os.environ,
+            LEE_WALLET_HOME_DIR=WALLET,
+            LEE_WALLET_PASSWORD=os.environ.get("LEE_WALLET_PASSWORD", ""),
+            LEZ_BRIDGE_SEQUENCER=SEQUENCER,
+        )
         r = subprocess.run(args, env=env, capture_output=True, text=True, timeout=CLI_TIMEOUT)
         for line in r.stdout.splitlines():
             if line.startswith("RELAY "):
@@ -471,6 +478,33 @@ def run_cli(tx_hex, submit, kind="claim"):
             os.unlink(path)
         except OSError:
             pass
+
+
+def payer_next_key():
+    """`lez-bridge relay-payer-key`: the payer's next SigningKeyState hex for LEZ v0.4 co-signing."""
+    return payer_key_info().get("PAYER_NEXT_KEY")
+
+
+def payer_key_info():
+    """`lez-bridge relay-payer-key`'s lines as a dict: PAYER_NEXT_KEY and, from LEZ v0.4.1, ZONE_ID
+    (the zone the payer signs for; claimers refuse a relay of another zone). {} on any failure."""
+    out = {}
+    try:
+        args = [CLI, "relay-payer-key", "--payer", PAYER]
+        env = dict(
+            os.environ,
+            LEE_WALLET_HOME_DIR=WALLET,
+            LEE_WALLET_PASSWORD=os.environ.get("LEE_WALLET_PASSWORD", ""),
+            LEZ_BRIDGE_SEQUENCER=SEQUENCER,
+        )
+        r = subprocess.run(args, env=env, capture_output=True, text=True, timeout=15)
+        for line in r.stdout.splitlines():
+            for k in ("PAYER_NEXT_KEY", "ZONE_ID"):
+                if line.startswith(k + "="):
+                    out[k] = line.split("=", 1)[1].strip()
+    except Exception:
+        pass
+    return out
 
 
 # ---------------------------------------------------------------- one request
@@ -820,7 +854,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path.rstrip("/") in ("/relay/info", "/info"):
-            return self.reply(200, {"payer": PAYER, "bridge": BRIDGE, "max_gas": MAX_GAS, "max_fee": str(MAX_FEE), "burns": BURNS})
+            out = {"payer": PAYER, "bridge": BRIDGE, "max_gas": MAX_GAS, "max_fee": str(MAX_FEE), "burns": BURNS}
+            info = payer_key_info()
+            if info.get("PAYER_NEXT_KEY"):
+                out["payer_next_key"] = info["PAYER_NEXT_KEY"]
+            if info.get("ZONE_ID"):
+                out["zone_id"] = info["ZONE_ID"]
+            return self.reply(200, out)
         self.reply(404, {"ok": False, "reason": "not found"})
 
     def do_POST(self):

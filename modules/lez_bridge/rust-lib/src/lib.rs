@@ -29,14 +29,18 @@
 //! rendered without a chain. The recorded replies come from this module against the real v2
 //! demo (`modules/fixtures/`).
 
+mod admin_eth;
+mod attested;
 mod bridge_code;
 mod bridges;
 mod cli;
 mod compare;
 mod config;
+mod delay;
 mod eth;
 mod jobs;
 mod lez;
+mod lez_blocks;
 mod names_mode;
 mod plan;
 mod privacy;
@@ -44,6 +48,7 @@ mod qr;
 mod receive;
 mod relayed;
 mod request;
+mod retry;
 mod sendback;
 mod store;
 mod text;
@@ -72,10 +77,11 @@ use util::{format_amount, hex0x, now_ms, units};
 /// `send_back_address`: `send_back_check` / `send_back_plan` also take a plain EIP-55 Ethereum address.
 /// `send_back_recipients`: the Ethereum addresses sent back to before (`send_back_recipients`, `send_back_forget`).
 /// `account_history`: `send_back_check` of a pasted address carries `history` (transactions sent, balance).
-pub const FEATURES: [&str; 21] = [
+pub const FEATURES: [&str; 25] = [
     "relayed_claim", "relayed_claim_check_with", "relayed_claim_build", "relayed_claim_submit", "account_hint",
     "receive", "deposit_code", "public_receive", "receive_status", "receives", "relayed_claim_check_deposit", "account_add", "build_id",
     "receive_request", "receive_deployment", "send_back", "send_back_settle", "bridges", "send_back_address", "send_back_recipients", "account_history",
+    "admin_eth_plan", "admin_eth_pending", "eth_module_status", "recover_exits",
 ];
 
 pub const MODULE_VERSION: &str = "0.1.0";
@@ -97,9 +103,12 @@ pub trait LezBridgeModule: Send + 'static {
     /// The Ethereum JSON-RPC that serves `eth_getProof` well behind the head (for claims).
     fn set_eth_proof_rpc(&mut self, chain_id: String, url: String) -> String;
 
-    /// Where Ethereum reads come from: `rpc`, or `logos_module` (the Logos Ethereum module; not
-    /// wired in this build, and says so).
+    /// Where Ethereum reads come from: `rpc`, or `logos_module` (Basecamp's `eth_rpc_module`).
     fn set_eth_source(&mut self, source: String) -> String;
+
+    /// Read-only status of Basecamp's `eth_rpc_module` for the active chain: loaded or not, chain
+    /// configured, verified proxy on or off, and the head block it reads.
+    fn eth_module_status(&mut self) -> String;
 
     /// The LEZ sequencer (http/https). Loopback only while the CLI refuses anything else.
     fn set_sequencer(&mut self, url: String) -> String;
@@ -210,6 +219,12 @@ pub trait LezBridgeModule: Send + 'static {
     /// The wallet's accounts and their kind, to choose a claim target (private pre-selected).
     fn accounts(&mut self) -> String;
 
+    /// Status of this deployment's LEZ bridge-blocks cache (`{state: "reading"|"done"|"error",
+    /// progress: {scanned, total, next_block, target_block, message}, error}`). Reads the tip and
+    /// starts the background reader when more than 500 blocks behind; answers from shared state
+    /// while the worker runs.
+    fn lez_blocks_status(&mut self) -> String;
+
     /// A redemption plan: `amount` of `token` to Ethereum address `eth_to`, relay fee choice
     /// `relay_fee_index` ("0" none, "1".. the menu), split into burns, with warnings about
     /// the recipient and what the vault can release.
@@ -228,6 +243,11 @@ pub trait LezBridgeModule: Send + 'static {
     /// Finds this account's positions again (`gap_limit` deposits past the last one found).
     fn recover(&mut self, account: String, gap_limit: String) -> String;
 
+    /// Finds unredeemed burns of `account` in Names Wallet mode from the wallet's `RFP022/exit`
+    /// values and `eth_dests` (JSON array of 1–8 Ethereum withdrawal addresses), scanning Ethereum
+    /// exit leaves and LEZ bridge blocks across gap rounds of 64.
+    fn recover_exits(&mut self, account: String, eth_dests: String, gap_limit: String) -> String;
+
     /// What is public and what each chosen override leaks: `choices_json` `{flow, <override>:
     /// true, anonymity_set}` (see privacy.rs). An empty choice is the private default.
     fn privacy_report(&mut self, choices_json: String) -> String;
@@ -240,9 +260,19 @@ pub trait LezBridgeModule: Send + 'static {
 
     /// One admin operation: `{op, ...}` with op `freeze`, `unfreeze` (`mint`, `burn`, `token`),
     /// `set_sponsor` (`amount`), `fund_float` (`amount`, `from`), `register_token`
-    /// (`eth_token`, `definition`, `decimals`, `denoms`), or an Ethereum-side op, which this
-    /// build does not offer and says so.
+    /// (`eth_token`, `definition`, `decimals`, `denoms`), or an Ethereum-side `eth_*` op, which
+    /// delegates to `admin_eth_plan` and returns transaction steps for the person's Ethereum wallet.
     fn admin_action(&mut self, action_json: String) -> String;
+
+    /// Plans an Ethereum vault admin transaction (`{op, …}`): builds `{step, to, value, data, text}`
+    /// steps for the person's own Ethereum wallet (never signs or sends). Decides instant vs.
+    /// timelocked (`schedule` + later `execute`) via `eth_call` against the vault.
+    fn admin_eth_plan(&mut self, action_json: String) -> String;
+
+    /// Lists scheduled, ready, expired, executed, and cancelled vault timelock actions from the
+    /// vault's event logs since the deployment's start block, re-checking `scheduledEta(id)` for
+    /// waiting and ready entries and providing `execute` / `cancel` steps.
+    fn admin_eth_pending(&mut self) -> String;
 
     // ── The Names Wallet ────────────────────────────────────────────────
 
@@ -255,7 +285,12 @@ pub trait LezBridgeModule: Send + 'static {
     fn wallet_connect(&mut self) -> String;
 
     /// How a Names Wallet request this module made stands (`request_status`, in general terms).
+    /// Used by the 2.5 s timer poll: respects an active unreachable cooldown without clearing it.
     fn wallet_request(&mut self, request_id: String) -> String;
+
+    /// Manual "Check now" for a Names Wallet request: clears any remembered unreachable cooldown
+    /// first, then asks `request_status` once.
+    fn wallet_request_now(&mut self, request_id: String) -> String;
 
     /// `names` (the Names Wallet) or `cli` (the lez-bridge CLI's own wallet folder).
     fn set_wallet_mode(&mut self, mode: String) -> String;
@@ -457,7 +492,10 @@ fn reply(outcome: Result<Value, String>) -> String {
 
 /// Seconds after which a cached registry read is read again.
 const REGISTRY_FRESH_MS: u64 = 30_000;
+const GATE_STATE_FRESH_MS: u64 = 30_000;
 const HOLDINGS_FRESH_MS: u64 = 60_000;
+/// Fallback reason when a light-client bridge's attestation state cannot be read from LEZ.
+pub(crate) const LIGHT_CLIENT_UNAVAILABLE: &str = "the light client could not be read";
 /// Data folders whose holdings are being read now (one read per folder at a time).
 // Fully qualified: the generated provider code (included below) imports `Mutex` itself.
 static HOLDINGS_REFRESHING: std::sync::Mutex<BTreeSet<PathBuf>> = std::sync::Mutex::new(BTreeSet::new());
@@ -474,6 +512,37 @@ fn start_refresh(dir: &Path) -> bool {
 fn end_refresh(dir: &Path) {
     if let Ok(mut s) = HOLDINGS_REFRESHING.lock() {
         s.remove(dir);
+    }
+}
+
+pub(crate) enum VaultEvents {
+    Done { events: Vec<eth::DepositEvent>, finalized: eth::BlockInfo, latest: u64 },
+    Reading { progress: eth::ScanProgress, finalized: eth::BlockInfo },
+}
+
+pub(crate) enum ClaimMaterial {
+    Ready {
+        leaves: PathBuf,
+        dir: PathBuf,
+        root: String,
+        anchor: String,
+        anchor_number: u64,
+        leaf_index: u64,
+        eth_reads: u32,
+    },
+    Reading(eth::ScanProgress),
+}
+
+pub(crate) enum FetchMaterialError {
+    ProofInvalid(String),
+    Other(String),
+}
+
+impl FetchMaterialError {
+    pub(crate) fn into_message(self) -> String {
+        match self {
+            Self::ProofInvalid(m) | Self::Other(m) => m,
+        }
     }
 }
 
@@ -528,6 +597,44 @@ impl Bridge {
         self.eth_for(self.cfg.deployment.chain_id)
     }
 
+    fn eth_module_transport(&self) -> std::sync::Arc<dyn eth::EthModuleTransport> {
+        self.relayed
+            .eth_module_transport
+            .clone()
+            .unwrap_or_else(eth::default_eth_module_transport)
+    }
+
+    fn clear_eth_proxy_cache(&self) {
+        if let Ok(mut cache) = self.relayed.eth_proxy_cache.lock() {
+            cache.clear();
+        }
+    }
+
+    fn logos_eth_for(&self, chain_id: u64) -> LogosEthModule {
+        let transport = self.eth_module_transport();
+        let init = self.relayed.eth_module_init.clone();
+        let epoch = init.epoch();
+        let vp = if let Ok(cache) = self.relayed.eth_proxy_cache.lock() {
+            cache.get(&chain_id).and_then(|&(e, st)| (e == epoch).then_some(st))
+        } else {
+            None
+        };
+        let vp = match vp {
+            Some(state) => state,
+            None => {
+                let (state, cacheable) = eth::probe_verified_proxy_with_init(transport.as_ref(), &init, chain_id);
+                if cacheable {
+                    let cur_epoch = init.epoch();
+                    if let Ok(mut cache) = self.relayed.eth_proxy_cache.lock() {
+                        cache.insert(chain_id, (cur_epoch, state));
+                    }
+                }
+                state
+            }
+        };
+        LogosEthModule::with_state(chain_id, transport, vp, init)
+    }
+
     /// Ethereum chain `chain_id` through this module's own RPC settings (never a URL from a code
     /// or a deposit): a stored item is read on its own deployment's chain.
     pub(crate) fn eth_for(&self, chain_id: u64) -> Result<Box<dyn EthSource + '_>, String> {
@@ -535,11 +642,107 @@ impl Bridge {
             return Ok(Box::new(Borrowed(e.as_ref())));
         }
         if self.cfg.eth_source == "logos_module" {
-            return Ok(Box::new(LogosEthModule));
+            return Ok(Box::new(self.logos_eth_for(chain_id)));
         }
         let url = self.cfg.rpc_for(chain_id).ok_or_else(|| format!("no Ethereum RPC is set for chain {chain_id}; set one in Settings"))?;
-        let fallbacks = if chain_id == 11_155_111 { config::SEPOLIA_FALLBACK_RPCS.iter().map(|u| (*u).to_owned()).collect() } else { Vec::new() };
-        Ok(Box::new(JsonRpc::new(url).with_fallbacks(fallbacks)))
+        Ok(Box::new(
+            JsonRpc::new(url)
+                .with_fallbacks(sepolia_fallbacks(chain_id, url))
+                .with_provider_spans(self.relayed.log_reader.hard_caps_for_chain(chain_id)),
+        ))
+    }
+
+    /// Ethereum proof RPC source for `eth_getProof` at historical blocks: stays on the Logos
+    /// Ethereum module when chosen (no silent fallback), otherwise uses `proof_rpc_for` directly
+    /// without falling back to pruned endpoints like PublicNode.
+    pub(crate) fn proof_eth_for(&self, chain_id: u64) -> Result<(Box<dyn EthSource + '_>, String), String> {
+        if let Some(e) = &self.eth_override {
+            if self.cfg.eth_source == "logos_module" {
+                return Ok((Box::new(Borrowed(e.as_ref())), e.describe()));
+            }
+            let url = self
+                .cfg
+                .proof_rpc_for(chain_id)
+                .ok_or_else(|| "no Ethereum RPC for proofs is set".to_owned())?
+                .to_owned();
+            return Ok((Box::new(Borrowed(e.as_ref())), url));
+        }
+        if self.cfg.eth_source == "logos_module" {
+            let m = self.logos_eth_for(chain_id);
+            let desc = m.describe();
+            return Ok((Box::new(m), desc));
+        }
+        let url = self
+            .cfg
+            .proof_rpc_for(chain_id)
+            .ok_or_else(|| "no Ethereum RPC for proofs is set".to_owned())?
+            .to_owned();
+        Ok((Box::new(JsonRpc::new(&url)), url))
+    }
+
+    /// Read-only LEZ JSON-RPC client for deployment `d` (`rpc_override` in tests, else `d.lez_rpc`,
+    /// wrapped in `lez::Patient`). Does not require a claim relay.
+    pub(crate) fn lez_read_rpc_for(&self, d: &Deployment) -> Result<std::sync::Arc<dyn lez::LezRpc + Send + Sync>, String> {
+        let raw: std::sync::Arc<dyn lez::LezRpc + Send + Sync> = match &self.relayed.rpc_override {
+            Some(r) => r.clone(),
+            None if !d.lez_rpc.is_empty() => std::sync::Arc::new(lez::Http::new(&d.lez_rpc)),
+            None => return Err(format!("{} has no LEZ RPC endpoint set", d.label)),
+        };
+        Ok(std::sync::Arc::new(lez::Patient::new(raw)))
+    }
+
+    /// Tells an `L1SigGate` deployment apart from the chain (`vault.verifier()` answering
+    /// `CONTEST_WINDOW()`), read once per `(chain_id, vault)` and cached.
+    pub(crate) fn committee_gate(&self, d: &Deployment) -> Result<Option<vault::CommitteeGate>, String> {
+        let key = (d.chain_id, d.vault);
+        if let Ok(cache) = self.relayed.gate_cache.lock() {
+            if let Some(found) = cache.get(&key) {
+                return Ok(found.clone());
+            }
+        }
+        let eth = self.eth_for(d.chain_id)?;
+        let probed = vault::probe_committee_gate(eth.as_ref(), &d.vault)?;
+        if let Ok(mut cache) = self.relayed.gate_cache.lock() {
+            cache.insert(key, probed.clone());
+        }
+        Ok(probed)
+    }
+
+    /// Stores a gate probe result already read (e.g. during `bridge_check`).
+    pub(crate) fn cache_committee_gate(&self, chain_id: u64, vault: [u8; 20], gate: Option<vault::CommitteeGate>) {
+        if let Ok(mut cache) = self.relayed.gate_cache.lock() {
+            cache.insert((chain_id, vault), gate);
+        }
+    }
+
+    /// Clears cached gate state (or all gate caches) for a chain when RPC settings change.
+    pub(crate) fn clear_gate_caches_for_chain(&self, chain_id: u64) {
+        if let Ok(mut cache) = self.relayed.gate_cache.lock() {
+            cache.retain(|(c, _), _| *c != chain_id);
+        }
+        if let Ok(mut cache) = self.relayed.gate_state_cache.lock() {
+            cache.retain(|(c, _), _| *c != chain_id);
+        }
+    }
+
+    /// Reads the dynamic state of an `L1SigGate` (`checkpointTipId`, `halted`, `usable`,
+    /// `pending`, `dispute`), paced via a 30 s per-gate cache. Returns `(state, fetched_now)`.
+    pub(crate) fn committee_gate_state(&self, d: &Deployment, gate: &vault::CommitteeGate) -> Result<(vault::CommitteeGateState, bool), String> {
+        let key = (d.chain_id, gate.address);
+        let now = now_ms();
+        if let Ok(cache) = self.relayed.gate_state_cache.lock() {
+            if let Some((at, state)) = cache.get(&key) {
+                if now.saturating_sub(*at) < GATE_STATE_FRESH_MS {
+                    return Ok((state.clone(), false));
+                }
+            }
+        }
+        let eth = self.eth_for(d.chain_id)?;
+        let state = vault::read_committee_gate_state(eth.as_ref(), gate)?;
+        if let Ok(mut cache) = self.relayed.gate_state_cache.lock() {
+            cache.insert(key, (now, state.clone()));
+        }
+        Ok((state, true))
     }
 
     fn cli(&self) -> Result<cli::Cli, String> {
@@ -582,13 +785,13 @@ impl Bridge {
     }
 
     /// Every job: the CLI's and, in Names Wallet mode, the wallet's.
-    fn all_jobs(&self) -> Vec<Value> {
+    fn all_jobs(&self) -> Result<Vec<Value>, String> {
         let mut list = self.runner().list();
         if self.names_mode() {
-            list.extend(self.wallet_jobs());
+            list.extend(self.wallet_jobs()?);
             list.sort_by_key(|j| std::cmp::Reverse(j["started"].as_u64().unwrap_or(0)));
         }
-        list
+        Ok(list)
     }
 
     /// A recorded reply, in fixture mode.
@@ -655,7 +858,7 @@ impl Bridge {
             }
         }
         let d = self.deployment().clone();
-        let mut problems = Vec::new();
+        let mut problems: Vec<(String, bool)> = Vec::new();
         // The LEZ side: read natively from the deployment's endpoint (no CLI needed: the Names
         // Wallet mode in Basecamp sets none), else through the developer CLI.
         let native = !d.lez_rpc.is_empty() && (self.names_mode() || self.wallet_cli().is_err());
@@ -664,21 +867,55 @@ impl Bridge {
                 Some(r) => Box::new(lez::Patient::new(r.clone())),
                 None => Box::new(lez::Patient::new(std::sync::Arc::new(lez::Http::new(&d.lez_rpc)))),
             };
-            util::lez_account(&d.bridge_program)
-                .and_then(|b| lez::show_json(rpc.as_ref(), &b))
-                .map_err(|e| problems.push(format!("LEZ bridge ({}): {e}", d.network)))
-                .ok()
-        } else {
-            self.wallet_cli().and_then(|c| c.show(&d.bridge_program)).map_err(|e| problems.push(format!("LEZ bridge: {e}"))).ok()
-        };
-        // A stand-in deployment has no attestation instance to read.
-        let attest = if d.attest_program.is_empty() {
-            None
+            match util::lez_account(&d.bridge_program) {
+                Ok(b) => match lez::show_json_detailed(rpc.as_ref(), &b) {
+                    Ok(v) => Some(v),
+                    Err(e) => {
+                        problems.push((format!("LEZ bridge ({}): {}", d.network, e.message), e.transient));
+                        None
+                    }
+                },
+                Err(e) => {
+                    problems.push((format!("LEZ bridge ({}): {e}", d.network), false));
+                    None
+                }
+            }
         } else {
             self.wallet_cli()
-                .and_then(|c| c.attest_show(&d.attest_program, &d.attest_instance, None))
-                .map_err(|e| problems.push(format!("attestation: {e}")))
+                .and_then(|c| c.show(&d.bridge_program))
+                .map_err(|e| problems.push((format!("LEZ bridge: {e}"), false)))
                 .ok()
+        };
+        // A stand-in deployment has no attestation instance to read.
+        let mut attest_problem: Option<(bool, String, bool, Option<&'static str>)> = None;
+        let attest = if d.attest_program.is_empty() {
+            None
+        } else if self.cfg.cli.is_none() {
+            match self.lez_read_rpc_for(&d) {
+                Ok(rpc) => match lez::read_light_client_detailed(rpc.as_ref(), &d) {
+                    Ok(lc) => Some(lc.to_attest_json()),
+                    Err(e) => {
+                        problems.push((format!("attestation: {}", e.message), e.transient));
+                        let net = if e.transient { Some("lez") } else { None };
+                        attest_problem = Some((false, e.message, e.transient, net));
+                        None
+                    }
+                },
+                Err(e) => {
+                    problems.push((format!("attestation: {e}"), false));
+                    attest_problem = Some((false, e, false, None));
+                    None
+                }
+            }
+        } else {
+            match self.wallet_cli().and_then(|c| c.attest_show(&d.attest_program, &d.attest_instance, None)) {
+                Ok(a) => Some(a),
+                Err(e) => {
+                    problems.push((format!("attestation: {e}"), false));
+                    attest_problem = Some((false, e, false, None));
+                    None
+                }
+            }
         };
         let eth = self.eth()?;
         let token_addrs: Vec<[u8; 20]> = d.tokens.iter().map(|t| t.eth_token).collect();
@@ -691,18 +928,110 @@ impl Bridge {
                     .unwrap_or(3)
             })
             .collect();
-        let vault = vault::read(eth.as_ref(), &d.vault, &token_addrs, &denoms_per).map_err(|e| problems.push(format!("Ethereum vault: {e}"))).ok();
+        let is_eth_transient = |e: &str| crate::vault::is_transient_rpc_error(e) || eth::is_eth_module_setup_error(e);
+        let vault = vault::read(eth.as_ref(), &d.vault, &token_addrs, &denoms_per)
+            .map_err(|e| problems.push((format!("Ethereum vault: {e}"), is_eth_transient(&e))))
+            .ok();
         // The anchor's block, for its age: the attestation records a block hash only (Gloas).
         let anchor = attest.as_ref().and_then(|a| a["latest_anchor"]["value"].as_str().map(str::to_owned));
-        let anchor_block = anchor.as_deref().and_then(|h| eth.block_by_hash(h).map_err(|e| problems.push(format!("anchor block: {e}"))).ok().flatten());
-        let finalized = eth.block("finalized").map_err(|e| problems.push(format!("finalized block: {e}"))).ok();
-        if lez.is_none() && vault.is_none() {
-            return Err(problems.join("; "));
-        }
+        let mut anchor_block_transient = false;
+        let anchor_block = anchor.as_deref().and_then(|h| {
+            eth.block_by_hash(h)
+                .map_err(|e| {
+                    let tr = is_eth_transient(&e);
+                    anchor_block_transient = tr;
+                    problems.push((format!("anchor block: {e}"), tr));
+                })
+                .ok()
+                .flatten()
+        });
+        let finalized = eth
+            .block("finalized")
+            .map_err(|e| problems.push((format!("finalized block: {e}"), is_eth_transient(&e))))
+            .ok();
         let lez_source = if native { format!("{} ({})", d.network, d.lez_rpc) } else { self.cfg.sequencer.clone() };
-        let v = shape_registry(&d, lez.as_ref(), vault.as_ref(), attest.as_ref(), anchor_block.as_ref(), finalized.as_ref(), &problems, &eth.describe(), &lez_source);
+        let eth_desc = eth.describe();
         drop(eth);
-        self.registry_cache = Some((now_ms(), v.clone()));
+        if lez.is_none() && vault.is_none() {
+            let problem_texts: Vec<String> = problems.iter().map(|(t, _)| t.clone()).collect();
+            return Err(problem_texts.join("; "));
+        }
+        let committee_gate = if d.release != "never" && vault.is_some() {
+            match self.committee_gate(&d) {
+                Ok(Some(g)) => match self.committee_gate_state(&d, &g) {
+                    Ok((s, _)) => Some(s),
+                    Err(e) => {
+                        problems.push((format!("committee gate state: {e}"), is_eth_transient(&e)));
+                        // Keep showing last known gate state during a transient outage instead of
+                        // dropping it, while marking the registry partial so it retries.
+                        self.relayed
+                            .gate_state_cache
+                            .lock()
+                            .ok()
+                            .and_then(|c| c.get(&(d.chain_id, g.address)).map(|(_, s)| s.clone()))
+                    }
+                },
+                Ok(None) => None,
+                Err(e) => {
+                    problems.push((format!("committee gate: {e}"), is_eth_transient(&e)));
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let problem_texts: Vec<String> = problems.iter().map(|(t, _)| t.clone()).collect();
+        let problems_transient = !problems.is_empty() && problems.iter().all(|(_, transient)| *transient);
+        let eth_net = if self.cfg.eth_source == "logos_module" {
+            crate::retry::ETH_MODULE_NETWORK
+        } else {
+            crate::retry::ETH_NETWORK
+        };
+        let status_note: Option<String> = if problems_transient {
+            let lez_down = problems.iter().any(|(t, _)| t.starts_with("LEZ bridge") || t.starts_with("attestation"));
+            let eth_down = problems.iter().any(|(t, _)| {
+                t.starts_with("Ethereum vault")
+                    || t.starts_with("anchor block")
+                    || t.starts_with("finalized block")
+                    || t.starts_with("committee gate")
+            });
+            let net = match (lez_down, eth_down) {
+                (true, true) => format!("{} and {}", crate::retry::LEZ_NETWORK, eth_net),
+                (true, false) => crate::retry::LEZ_NETWORK.to_owned(),
+                (false, true) => eth_net.to_owned(),
+                (false, false) => eth_net.to_owned(),
+            };
+            Some(crate::retry::plain_outage_note(&net, None))
+        } else {
+            None
+        };
+        let mut v = shape_registry(
+            &d,
+            lez.as_ref(),
+            vault.as_ref(),
+            attest.as_ref(),
+            attest_problem.as_ref(),
+            anchor_block.as_ref(),
+            anchor_block_transient,
+            finalized.as_ref(),
+            &problem_texts,
+            problems_transient,
+            &eth_desc,
+            &lez_source,
+        );
+        if let Some(note) = status_note {
+            v["status_note"] = json!(note);
+        }
+        if let Some(gs) = committee_gate {
+            if v["vault"].is_object() {
+                v["vault"]["committee_gate"] = gs.to_json(now_ms() / 1000);
+            }
+        }
+        if problems_transient {
+            self.registry_cache = None;
+        } else {
+            self.registry_cache = Some((now_ms(), v.clone()));
+        }
         Ok(v)
     }
 
@@ -715,67 +1044,345 @@ impl Bridge {
 
     // ── Deposits ────────────────────────────────────────────────────────
 
-    fn events(&self) -> Result<(Vec<eth::DepositEvent>, eth::BlockInfo, u64), String> {
+    pub(crate) fn log_budget(&self) -> std::time::Duration {
+        #[cfg(test)]
+        if let Some(b) = self.relayed.log_reader.budget_override {
+            return b;
+        }
+        eth::DEFAULT_LOG_BUDGET
+    }
+
+    /// Shared vault-deposit reader for one deployment within `budget`: caches finalized blocks in
+    /// the module's data folder and keeps multi-budget unfinalized tail progress in memory only.
+    pub(crate) fn read_events_for(&mut self, d: &Deployment, budget: std::time::Duration) -> Result<VaultEvents, String> {
+        self.read_events_for_typed(d, budget).map_err(|e| e.message)
+    }
+
+    pub(crate) fn read_events_for_typed(&mut self, d: &Deployment, budget: std::time::Duration) -> Result<VaultEvents, eth::VaultReadError> {
+        let mut reader = std::mem::take(&mut self.relayed.log_reader);
+        let outcome = (|| -> Result<VaultEvents, eth::VaultReadError> {
+            let eth = self.eth_for(d.chain_id).map_err(eth::VaultReadError::from_eth_err)?;
+            let _scope = eth::read_scope(eth.as_ref());
+            let finalized = eth.block("finalized").map_err(eth::VaultReadError::from_eth_err)?;
+            let count_raw = eth
+                .call(&d.vault, &eth::calldata("depositCount()", &[]))
+                .map_err(eth::VaultReadError::from_eth_err)?;
+            let count = eth::Words(&count_raw).u64(0).map_err(eth::VaultReadError::from_eth_err)?;
+            let latest = eth.block("latest").map_err(eth::VaultReadError::from_eth_err)?;
+            let root_cfg = if !d.tokens.is_empty() && d.tokens.iter().all(|t| !t.denoms.is_empty()) {
+                util::hex32(&d.cfg_id).ok()
+            } else {
+                None
+            };
+            let denom_lookup = |token: &[u8; 20], idx: u32| -> Option<u128> {
+                d.tokens.iter().find(|t| &t.eth_token == token).and_then(|t| t.denoms.get(idx as usize).copied())
+            };
+            let root_check = root_cfg.map(|cfg_id| eth::VaultRootCheck { cfg_id, denoms: &denom_lookup });
+            let read = eth::read_vault_deposits_typed(
+                eth.as_ref(),
+                &self.data,
+                d.chain_id,
+                &d.vault,
+                d.vault_create_block,
+                finalized.number,
+                latest.number,
+                count,
+                budget,
+                &mut reader,
+                root_check.as_ref(),
+            )?;
+            Ok(match read {
+                eth::DepositRead::Done(events) => VaultEvents::Done { events, finalized, latest: latest.number },
+                eth::DepositRead::Reading(progress) => VaultEvents::Reading { progress, finalized },
+            })
+        })();
+        self.relayed.log_reader = reader;
+        outcome
+    }
+
+    #[cfg(test)]
+    fn events(&mut self) -> Result<(Vec<eth::DepositEvent>, eth::BlockInfo, u64), String> {
         let d = self.deployment().clone();
         self.events_for(&d)
     }
 
     /// [`Self::events`] of deployment `d`'s vault (a deposit read on the deployment it was made on).
-    pub(crate) fn events_for(&self, d: &Deployment) -> Result<(Vec<eth::DepositEvent>, eth::BlockInfo, u64), String> {
-        let eth = self.eth()?;
-        let latest = eth.block("latest")?;
-        let finalized = eth.block("finalized")?;
-        let count_raw = eth.call(&d.vault, &eth::calldata("depositCount()", &[]))?;
-        let count = eth::Words(&count_raw).u64(0)?;
-        let events = eth::deposit_events(eth.as_ref(), &d.vault, d.vault_create_block, latest.number, count)?;
-        Ok((events, finalized, latest.number))
+    #[cfg(test)]
+    pub(crate) fn events_for(&mut self, d: &Deployment) -> Result<(Vec<eth::DepositEvent>, eth::BlockInfo, u64), String> {
+        match self.read_events_for(d, self.log_budget())? {
+            VaultEvents::Done { events, finalized, latest } => Ok((events, finalized, latest)),
+            VaultEvents::Reading { progress, .. } => Err(format!("{}; try again to continue.", progress.message())),
+        }
     }
 
     fn deposits_now(&mut self) -> Result<Value, String> {
-        let list = self.store().load()["deposits"].as_array().cloned().unwrap_or_default();
-        if list.is_empty() {
-            return Ok(json!({ "deposits": [], "as_of": now_ms() }));
+        enum DepRead {
+            Done(Vec<eth::DepositEvent>, eth::BlockInfo),
+            Reading(Option<eth::ScanProgress>, Option<u64>),
+            Outage(String),
+            Failed(String),
         }
-        let (events, finalized, _) = self.events()?;
+        let list = self.store().load()?["deposits"].as_array().cloned().unwrap_or_default();
+        let cur = self.deployment().clone();
+        let cur_has_attest = !cur.attest_program.is_empty();
+        if list.is_empty() {
+            return Ok(json!({ "deposits": [], "as_of": now_ms(), "has_attestation": cur_has_attest }));
+        }
+        let retry_now = crate::retry::clock::now_ms();
+        let eth_net = if self.cfg.eth_source == "logos_module" {
+            crate::retry::ETH_MODULE_NETWORK
+        } else {
+            crate::retry::ETH_NETWORK
+        };
         let reg = self.registry_now().ok();
-        let anchor_number = reg.as_ref().and_then(|r| r["attestation"]["anchor_block"].as_u64());
-        let jobs = self.all_jobs();
+        let cur_anchor = reg.as_ref().and_then(|r| r["attestation"]["anchor_block"].as_u64());
+        let cur_anchor_recorded = reg.as_ref().and_then(|r| r["attestation"]["anchor_recorded"].as_bool()).unwrap_or(true);
+        let cur_attest_reason: Option<String> = if cur_has_attest && cur_anchor.is_none() {
+            let status = reg.as_ref().map(|r| &r["attestation_status"]);
+            let transient = status.is_some_and(|s| s["transient"] == true);
+            let outage_net = status.and_then(|s| s["outage_network"].as_str());
+            if transient {
+                let net = if outage_net == Some("eth") { eth_net } else { crate::retry::LEZ_NETWORK };
+                Some(crate::retry::plain_outage_note(net, None))
+            } else {
+                status
+                    .and_then(|s| s["reason"].as_str().map(str::to_owned))
+                    .or_else(|| Some(LIGHT_CLIENT_UNAVAILABLE.to_owned()))
+            }
+        } else {
+            None
+        };
+        let jobs = self.all_jobs().unwrap_or_default();
+        let started = std::time::Instant::now();
+        let budget = self.log_budget();
+        let mut by_dep: std::collections::HashMap<String, DepRead> = std::collections::HashMap::new();
+        let mut cur_finalized: Option<u64> = None;
+        let mut any_reading = false;
+        let mut scanned_sum = 0u64;
+        let mut total_sum = 0u64;
         let mut out = Vec::new();
+        let mut first_deposit_ts_by_dep: std::collections::HashMap<String, Option<u64>> = std::collections::HashMap::new();
         for mut d in list {
-            let decimals = self.deployment().token(d["symbol"].as_str().unwrap_or("")).map(|t| t.decimals).unwrap_or(18);
-            d["decimals"] = Value::from(decimals);
-            let ev = events.iter().find(|e| hex0x(&e.commitment).eq_ignore_ascii_case(d["commitment"].as_str().unwrap_or("")));
-            if let Some(e) = ev {
-                if d["deposit_time"].is_null() {
-                    if let Ok(eth) = self.eth() {
-                        if let Ok(b) = eth.block(&format!("0x{:x}", e.block)) {
-                            d["deposit_time"] = Value::from(b.timestamp);
-                            let _ = self.store().put_deposit(d.clone());
+            let dep = match self.deposit_deployment(&d) {
+                Ok(dep) => dep,
+                Err(why) => {
+                    let decimals = cur.token(d["symbol"].as_str().unwrap_or("")).map(|t| t.decimals).unwrap_or(18);
+                    d["decimals"] = Value::from(decimals);
+                    let mut row = public_view(&d);
+                    row["denom_text"] = Value::from(d["denom"].as_str().and_then(|x| units(x).ok()).map(|n| format_amount(n, decimals)).unwrap_or_default());
+                    row["has_attestation"] = Value::from(false);
+                    row["stage"] = Value::from("unknown");
+                    row["stage_text"] = Value::from(why.clone());
+                    row["error"] = Value::from(why);
+                    row["deployment"] = Value::Null;
+                    row["timeline"] = json!([]);
+                    out.push(row);
+                    continue;
+                }
+            };
+            if !by_dep.contains_key(&dep.name) {
+                let dep_key = format!("deposits:{}", dep.name);
+                if let Some((net, rem)) = self.relayed.backoff.active(&dep_key, retry_now) {
+                    by_dep.insert(dep.name.clone(), DepRead::Outage(crate::retry::plain_outage_note(&net, Some(rem))));
+                } else {
+                    let elapsed = started.elapsed();
+                    if any_reading && elapsed >= budget {
+                        by_dep.insert(dep.name.clone(), DepRead::Reading(None, None));
+                    } else {
+                        let remaining = budget.saturating_sub(elapsed);
+                        match self.read_events_for_typed(&dep, remaining) {
+                            Ok(VaultEvents::Done { events, finalized, latest }) => {
+                                self.relayed.backoff.reset(&dep_key);
+                                if dep.name == cur.name {
+                                    cur_finalized = Some(finalized.number);
+                                }
+                                let blocks = latest.saturating_sub(dep.vault_create_block).saturating_add(1);
+                                scanned_sum = scanned_sum.saturating_add(blocks);
+                                total_sum = total_sum.saturating_add(blocks);
+                                by_dep.insert(dep.name.clone(), DepRead::Done(events, finalized));
+                            }
+                            Ok(VaultEvents::Reading { progress, finalized }) => {
+                                self.relayed.backoff.reset(&dep_key);
+                                any_reading = true;
+                                if dep.name == cur.name {
+                                    cur_finalized = Some(finalized.number);
+                                }
+                                scanned_sum = scanned_sum.saturating_add(progress.scanned);
+                                total_sum = total_sum.saturating_add(progress.total);
+                                by_dep.insert(dep.name.clone(), DepRead::Reading(Some(progress), Some(finalized.number)));
+                            }
+                            Err(e) => {
+                                if e.transient {
+                                    let (_, wait_s) = self.relayed.backoff.record_failure(&dep_key, retry_now, eth_net, None);
+                                    by_dep.insert(dep.name.clone(), DepRead::Outage(crate::retry::plain_outage_note(eth_net, Some(wait_s))));
+                                } else {
+                                    by_dep.insert(dep.name.clone(), DepRead::Failed(e.message));
+                                }
+                            }
                         }
                     }
                 }
             }
-            out.push(deposit_status(&d, ev, &events, finalized.number, anchor_number, &jobs, now_ms() / 1000));
+            let decimals = dep.token(d["symbol"].as_str().unwrap_or("")).map(|t| t.decimals).unwrap_or(18);
+            d["decimals"] = Value::from(decimals);
+            let has_attest = !dep.attest_program.is_empty();
+            match &by_dep[&dep.name] {
+                DepRead::Done(events, finalized) => {
+                    let ev = events.iter().find(|e| hex0x(&e.commitment).eq_ignore_ascii_case(d["commitment"].as_str().unwrap_or("")));
+                    let now_s = delay::now_s();
+                    if let Some(e) = ev {
+                        let existing_valid = d["deposit_time"]
+                            .as_u64()
+                            .is_some_and(|t| valid_deposit_time(t, None, now_s));
+                        if !existing_valid {
+                            if !d["deposit_time"].is_null() {
+                                d["deposit_time"] = Value::Null;
+                            }
+                            if let Ok(eth) = self.eth_for(dep.chain_id) {
+                                let first_block = events.iter().map(|x| x.block).min();
+                                let first_ts_opt = match first_block {
+                                    Some(fb) if fb < e.block => Some(
+                                        *first_deposit_ts_by_dep.entry(dep.name.clone()).or_insert_with(|| {
+                                            eth.block(&format!("0x{:x}", fb))
+                                                .ok()
+                                                .map(|b| b.timestamp)
+                                                .filter(|&t| t > 0)
+                                        }),
+                                    ),
+                                    _ => None,
+                                };
+                                if let Ok(b) = eth.block(&format!("0x{:x}", e.block)) {
+                                    let valid = match first_ts_opt {
+                                        Some(Some(min_ts)) => valid_deposit_time(b.timestamp, Some(min_ts), now_s),
+                                        Some(None) => false,
+                                        None => valid_deposit_time(b.timestamp, None, now_s),
+                                    };
+                                    if valid {
+                                        d["deposit_time"] = Value::from(b.timestamp);
+                                        let _ = self.store().put_deposit(d.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let is_current = dep.name == cur.name;
+                    let dep_label = config::plain_label(&dep.name);
+                    let anchor_number = if has_attest && is_current { cur_anchor } else { None };
+                    let anchor_rec = if has_attest && is_current { cur_anchor_recorded } else { true };
+                    let attest_unavail = if has_attest && is_current { cur_attest_reason.as_deref() } else { None };
+                    let anchored_now = ev.is_some_and(|e| is_current && has_attest && anchor_rec && anchor_number.is_some_and(|a| e.block <= a));
+                    let claimed_now = d["claimed"] == true
+                        || jobs.iter().any(|j| j["subject"] == d["id"] && j["kind"] == "claim" && j["state"] == "done" && j["dry_run"] == false);
+                    if anchored_now && !claimed_now {
+                        if let Some(dep_id) = d["id"].as_str().map(str::to_owned) {
+                            if let Ok(st) = delay::ensure_deposit_claim_after(&self.store(), &dep_id, now_s) {
+                                d["claim_after"] = Value::from(st.ready_at);
+                                if st.early_override {
+                                    d["claim_early"] = Value::from(true);
+                                }
+                            }
+                        }
+                    }
+                    let mut row = deposit_status(&d, ev, events, finalized.number, anchor_number, anchor_rec, attest_unavail, has_attest, is_current, &dep_label, &jobs, now_s);
+                    row["deployment"] = self.deployment_view(&dep);
+                    out.push(row);
+                }
+                DepRead::Reading(progress, _) => {
+                    let mut row = public_view(&d);
+                    row["denom_text"] = Value::from(d["denom"].as_str().and_then(|x| units(x).ok()).map(|n| format_amount(n, decimals)).unwrap_or_default());
+                    row["has_attestation"] = Value::from(has_attest);
+                    row["stage"] = Value::from("unknown");
+                    row["stage_text"] = Value::from(progress.as_ref().map_or_else(|| "Reading the vault's deposits…".to_owned(), |p| p.message()));
+                    row["reading"] = Value::from(true);
+                    row["deployment"] = self.deployment_view(&dep);
+                    row["timeline"] = json!([]);
+                    out.push(row);
+                }
+                DepRead::Outage(note) => {
+                    let mut row = public_view(&d);
+                    row["denom_text"] = Value::from(d["denom"].as_str().and_then(|x| units(x).ok()).map(|n| format_amount(n, decimals)).unwrap_or_default());
+                    row["has_attestation"] = Value::from(has_attest);
+                    row["stage"] = Value::from("unknown");
+                    row["stage_text"] = Value::from(note.clone());
+                    row["note"] = Value::from(note.clone());
+                    row["busy"] = Value::from(true);
+                    row["error"] = Value::Null;
+                    row["deployment"] = self.deployment_view(&dep);
+                    row["timeline"] = json!([]);
+                    out.push(row);
+                }
+                DepRead::Failed(e) => {
+                    let mut row = public_view(&d);
+                    row["denom_text"] = Value::from(d["denom"].as_str().and_then(|x| units(x).ok()).map(|n| format_amount(n, decimals)).unwrap_or_default());
+                    row["has_attestation"] = Value::from(has_attest);
+                    row["stage"] = Value::from("unknown");
+                    row["stage_text"] = Value::from(e.clone());
+                    row["error"] = Value::from(e.clone());
+                    row["deployment"] = self.deployment_view(&dep);
+                    row["timeline"] = json!([]);
+                    out.push(row);
+                }
+            }
         }
-        Ok(json!({ "deposits": out, "as_of": now_ms(), "finalized_block": finalized.number, "anchor_block": anchor_number }))
+        let finalized_block = cur_finalized.or_else(|| {
+            by_dep.values().find_map(|r| match r {
+                DepRead::Done(_, f) => Some(f.number),
+                DepRead::Reading(_, f) => *f,
+                DepRead::Outage(_) | DepRead::Failed(_) => None,
+            })
+        });
+        let mut res = json!({
+            "deposits": out,
+            "as_of": now_ms(),
+            "finalized_block": finalized_block,
+            "anchor_block": cur_anchor,
+            "has_attestation": cur_has_attest,
+        });
+        if cur_has_attest {
+            res["light_client"] = json!({
+                "checked": cur_anchor.is_some(),
+                "anchor_block": cur_anchor,
+                "update_cadence": "about every 4 h",
+                "reason": cur_attest_reason,
+            });
+        }
+        if any_reading {
+            let msg = format!(
+                "Reading the vault's deposits: {} of {} blocks",
+                format_amount(u128::from(scanned_sum), 0),
+                format_amount(u128::from(total_sum), 0)
+            );
+            res["reading"] = json!({ "scanned": scanned_sum, "total": total_sum, "message": msg });
+        }
+        Ok(res)
     }
 
     /// Writes the leaves under `anchor_number` and makes sure the storage proof and header for
-    /// their root at the anchor are on disk. Returns (leaves file, material dir, root, anchor).
-    fn claim_material(&mut self, d: &Value) -> Result<(PathBuf, PathBuf, String, String), String> {
+    /// their root at the anchor are on disk. When no CLI is set, fetches the header RLP
+    /// (`eth_getBlockByHash` on the deployment's Ethereum RPC) and the storage proof
+    /// (`eth_getProof` on `proof_rpc_for`) natively, paced by in-memory + disk caching and counted
+    /// in `eth_reads`. When a CLI is set, delegates to `cli.fetch_material` unchanged.
+    pub(crate) fn claim_material(&mut self, d: &Value) -> Result<ClaimMaterial, String> {
         let reg = self.registry_now()?;
         let anchor = reg["attestation"]["anchor"].as_str().ok_or("the attestation instance has no recorded anchor yet")?.to_owned();
+        if self.cfg.cli.is_none() && reg["attestation"]["anchor_recorded"] == false {
+            return Err("the light client's latest anchor is not recorded on LEZ yet".to_owned());
+        }
         let anchor_number = reg["attestation"]["anchor_block"].as_u64().ok_or("the anchor's Ethereum block is unknown (the Ethereum RPC did not find it)")?;
-        let (events, _, _) = self.events()?;
+        let dep = self.deployment().clone();
+        let events = match self.read_events_for(&dep, self.log_budget())? {
+            VaultEvents::Done { events, .. } => events,
+            VaultEvents::Reading { progress, .. } => return Ok(ClaimMaterial::Reading(progress)),
+        };
         let under: Vec<eth::DepositEvent> = events.iter().filter(|e| e.block <= anchor_number).cloned().collect();
-        let mine = under.iter().find(|e| hex0x(&e.commitment).eq_ignore_ascii_case(d["commitment"].as_str().unwrap_or("")));
-        if mine.is_none() {
+        let Some(mine) = under.iter().find(|e| hex0x(&e.commitment).eq_ignore_ascii_case(d["commitment"].as_str().unwrap_or(""))) else {
             return Err(if events.iter().any(|e| hex0x(&e.commitment).eq_ignore_ascii_case(d["commitment"].as_str().unwrap_or(""))) {
                 "insufficient finality: this deposit is newer than the attestation's latest anchor; it becomes claimable after the next attestation update".to_owned()
             } else {
                 "this deposit has not been seen in the vault yet".to_owned()
             });
-        }
+        };
+        let leaf_index = mine.leaf_index;
         let root = hex0x(&under.last().unwrap().root);
         let tokens = reg["tokens"].as_array().cloned().unwrap_or_default();
         let denoms = |t: &[u8; 20], i: u32| -> Option<u128> {
@@ -788,13 +1395,190 @@ impl Bridge {
         let leaves_path = mdir.join(format!("leaves-{}.txt", &root[2..14]));
         util::write_private(&leaves_path, leaves.as_bytes()).map_err(|e| e.to_string())?;
         let dir = mdir.join(format!("{}-{}", &anchor[2..14], &root[2..14]));
-        if !dir.join("eth_getProof.json").exists() {
+        let mut eth_reads = 0u32;
+        if self.cfg.cli.is_none() {
+            let deposit_root_slot = reg["lez"]["root_source"]["slot"]
+                .as_u64()
+                .unwrap_or(attested::DEFAULT_DEPOSIT_ROOT_SLOT);
+            eth_reads = self
+                .fetch_material_native(&dep, &root, &anchor, anchor_number, deposit_root_slot, &dir)
+                .map_err(FetchMaterialError::into_message)?;
+        } else if !dir.join("eth_getProof.json").exists() {
             let rpc = self.cfg.proof_rpc_for(self.deployment().chain_id).ok_or("no Ethereum RPC for proofs is set")?.to_owned();
             self.wallet_cli()?.fetch_material(self.deployment(), &rpc, &root, &anchor, &dir).map_err(|e| {
                 format!("could not fetch the storage proof at the anchor from {rpc} ({e}). Public endpoints often serve only recent blocks; set an Ethereum RPC for proofs that keeps state history")
             })?;
         }
-        Ok((leaves_path, dir, root, anchor))
+        Ok(ClaimMaterial::Ready { leaves: leaves_path, dir, root, anchor, anchor_number, leaf_index, eth_reads })
+    }
+
+    /// Fetches `header.rlp.hex` and `eth_getProof.json` natively when not already cached on disk,
+    /// verifying both the header hash and the full Ethereum MPT account + storage trie proof
+    /// before caching, writing, or reusing them. A saved file that fails verification is deleted
+    /// and fetched again once. Returns the number of Ethereum RPC calls performed.
+    pub(crate) fn fetch_material_native(
+        &self,
+        dep: &Deployment,
+        root: &str,
+        anchor: &str,
+        anchor_number: u64,
+        deposit_root_slot: u64,
+        dir: &Path,
+    ) -> Result<u32, FetchMaterialError> {
+        let proof_path = dir.join("eth_getProof.json");
+        let header_path = dir.join("header.rlp.hex");
+        let anchor_bytes = util::hex32(anchor).map_err(FetchMaterialError::Other)?;
+        let root_bytes = util::hex32(root).map_err(FetchMaterialError::Other)?;
+        let slot = attested::deposit_root_slot_key(&root_bytes, deposit_root_slot);
+        let mut eth_reads = 0u32;
+
+        // 1. Execution header RLP (`eth_getBlockByHash` on the deployment's Ethereum RPC).
+        let mut header_on_disk = false;
+        let mut saved_header_failed = false;
+        let mut header_opt: Option<(Vec<u8>, [u8; 32])> = None;
+        if header_path.exists() {
+            let loaded = std::fs::read_to_string(&header_path)
+                .ok()
+                .and_then(|text| util::hex_bytes(text.trim()).ok())
+                .and_then(|bytes| {
+                    attested::check_header_rlp_bytes(&bytes, &anchor_bytes).ok()?;
+                    let sr = attested::state_root_from_header_rlp(&bytes).ok()?;
+                    Some((bytes, sr))
+                });
+            if let Some(pair) = loaded {
+                header_on_disk = true;
+                header_opt = Some(pair);
+            } else {
+                let _ = std::fs::remove_file(&header_path);
+                if let Ok(mut c) = self.relayed.header_rlp_cache.lock() {
+                    c.remove(&(dep.chain_id, anchor_bytes));
+                }
+                saved_header_failed = true;
+            }
+        }
+        if header_opt.is_none() && !saved_header_failed {
+            if let Some(cached) = self
+                .relayed
+                .header_rlp_cache
+                .lock()
+                .ok()
+                .and_then(|c| c.get(&(dep.chain_id, anchor_bytes)).cloned())
+            {
+                if attested::check_header_rlp_bytes(&cached, &anchor_bytes).is_ok() {
+                    if let Ok(sr) = attested::state_root_from_header_rlp(&cached) {
+                        header_opt = Some((cached, sr));
+                    }
+                }
+                if header_opt.is_none() {
+                    if let Ok(mut c) = self.relayed.header_rlp_cache.lock() {
+                        c.remove(&(dep.chain_id, anchor_bytes));
+                    }
+                }
+            }
+        }
+        let (header_rlp, state_root) = match header_opt {
+            Some(pair) => pair,
+            None => {
+                let eth = self.eth_for(dep.chain_id).map_err(FetchMaterialError::Other)?;
+                eth_reads += 1;
+                let hdr_json = eth
+                    .block_json_by_hash(anchor)
+                    .map_err(FetchMaterialError::Other)?
+                    .ok_or_else(|| FetchMaterialError::Other("the anchor's Ethereum block header was not found on the Ethereum RPC".to_owned()))?;
+                let rlp = attested::verified_header_rlp_object(&hdr_json, &anchor_bytes)
+                    .map_err(|r| FetchMaterialError::ProofInvalid(r.message))?;
+                let sr = attested::state_root_from_header_rlp(&rlp)
+                    .map_err(|r| FetchMaterialError::ProofInvalid(r.message))?;
+                if let Ok(mut c) = self.relayed.header_rlp_cache.lock() {
+                    c.insert((dep.chain_id, anchor_bytes), rlp.clone());
+                }
+                (rlp, sr)
+            }
+        };
+
+        // 2. Storage proof (`eth_getProof` on `proof_rpc_for`), verified against `state_root`.
+        let check_proof = |v: &Value| -> Result<(), crate::relayed::Refusal> {
+            let parsed = attested::parse_and_check_storage_proof(v, &dep.vault, &slot)?;
+            attested::verify_proof_trie(&state_root, &dep.vault, &slot, &parsed)
+        };
+        let cache_key = (dep.chain_id, dep.vault, anchor_bytes, slot);
+        let mut proof_on_disk = false;
+        let mut saved_proof_failed = false;
+        let mut proof_opt: Option<Value> = None;
+
+        if proof_path.exists() {
+            let valid = util::read_json(&proof_path).and_then(|v| {
+                check_proof(&v).ok()?;
+                Some(v.get("result").filter(|r| r.is_object()).cloned().unwrap_or(v))
+            });
+            if let Some(v) = valid {
+                proof_on_disk = true;
+                proof_opt = Some(v);
+            } else {
+                let _ = std::fs::remove_file(&proof_path);
+                if let Ok(mut c) = self.relayed.proof_cache.lock() {
+                    c.remove(&cache_key);
+                }
+                saved_proof_failed = true;
+            }
+        }
+        if proof_opt.is_none() && !saved_proof_failed {
+            if let Some(cached) = self
+                .relayed
+                .proof_cache
+                .lock()
+                .ok()
+                .and_then(|c| c.get(&cache_key).cloned())
+            {
+                if check_proof(&cached).is_ok() {
+                    proof_opt = Some(cached);
+                } else if let Ok(mut c) = self.relayed.proof_cache.lock() {
+                    c.remove(&cache_key);
+                }
+            }
+        }
+        let proof_val = match proof_opt {
+            Some(v) => v,
+            None => {
+                let (proof_eth, rpc) = self.proof_eth_for(dep.chain_id).map_err(FetchMaterialError::Other)?;
+                eth_reads += 1;
+                let raw = proof_eth.get_proof(&dep.vault, &[slot], anchor_number).map_err(|e| {
+                    if self.cfg.eth_source == "logos_module" && self.eth_override.is_none() {
+                        if eth::is_pruned_proof_error(&e) || eth::is_eth_module_setup_error(&e) {
+                            FetchMaterialError::Other(e)
+                        } else {
+                            FetchMaterialError::Other(format!(
+                                "could not fetch the storage proof at the anchor through {rpc} ({e})"
+                            ))
+                        }
+                    } else {
+                        FetchMaterialError::Other(format!(
+                            "could not fetch the storage proof at the anchor from {rpc} ({e}). Public endpoints often serve only recent blocks; set an Ethereum RPC for proofs that keeps state history"
+                        ))
+                    }
+                })?;
+                if let Err(r) = check_proof(&raw) {
+                    return Err(FetchMaterialError::ProofInvalid(attested::proof_mismatch_message(&rpc, &r.message)));
+                }
+                if let Ok(mut c) = self.relayed.proof_cache.lock() {
+                    c.insert(cache_key, raw.clone());
+                }
+                raw
+            }
+        };
+
+        if !header_on_disk || !proof_on_disk {
+            util::private_dir(dir).map_err(|e| FetchMaterialError::Other(e.to_string()))?;
+        }
+        if !header_on_disk {
+            let hex_line = format!("0x{}\n", util::to_hex(&header_rlp));
+            util::write_private(&header_path, hex_line.as_bytes()).map_err(|e| FetchMaterialError::Other(e.to_string()))?;
+        }
+        if !proof_on_disk {
+            let envelope = json!({ "jsonrpc": "2.0", "id": 1, "result": proof_val });
+            util::write_private(&proof_path, envelope.to_string().as_bytes()).map_err(|e| FetchMaterialError::Other(e.to_string()))?;
+        }
+        Ok(eth_reads)
     }
 
     /// The CLI wallet mode's claim and what it reads on stdin: the deposit's secret goes through
@@ -827,19 +1611,32 @@ impl Bridge {
         Ok((cli.command(&a), None))
     }
 
-    fn leaf_index(&self, d: &Value) -> Result<u64, String> {
-        let (events, _, _) = self.events()?;
+    #[allow(dead_code)]
+    pub(crate) fn leaf_index(&mut self, d: &Value) -> Result<Result<u64, eth::ScanProgress>, String> {
+        let dep = self.deployment().clone();
+        let events = match self.read_events_for(&dep, self.log_budget())? {
+            VaultEvents::Done { events, .. } => events,
+            VaultEvents::Reading { progress, .. } => return Ok(Err(progress)),
+        };
         events
             .iter()
             .find(|e| hex0x(&e.commitment).eq_ignore_ascii_case(d["commitment"].as_str().unwrap_or("")))
-            .map(|e| e.leaf_index)
+            .map(|e| Ok(e.leaf_index))
             .ok_or_else(|| "this deposit has not been seen in the vault yet".to_owned())
     }
 
     fn claim_plan_now(&mut self, id: &str) -> Result<Value, String> {
         let mut d = self.store().deposit(id)?;
-        let (leaves, dir, root, anchor) = self.claim_material(&d)?;
-        let index = self.leaf_index(&d)?;
+        let (leaves, dir, root, anchor, index) = match self.claim_material(&d)? {
+            ClaimMaterial::Ready { leaves, dir, root, anchor, leaf_index, .. } => (leaves, dir, root, anchor, leaf_index),
+            ClaimMaterial::Reading(progress) => {
+                return Ok(json!({
+                    "ok": false,
+                    "reading": progress.to_json(),
+                    "message": progress.message(),
+                }));
+            }
+        };
         let (cmd, input) = self.claim_command(&d, &leaves, &dir, &anchor, index, false, true)?;
         let (code, out) = cli::run_input(cmd, input.as_deref(), std::time::Duration::from_secs(25))?;
         let parsed = text::parse_claim(&out);
@@ -847,9 +1644,18 @@ impl Bridge {
             d["claimed"] = Value::from(true);
             self.store().put_deposit(d.clone())?;
         }
+        let now_s = delay::now_s();
+        let ok_dry = code == Some(0) && parsed["error"].is_null();
+        let delay_state = if ok_dry && d["claimed"] != true {
+            Some(delay::ensure_deposit_claim_after(&self.store(), id, now_s)?)
+        } else {
+            delay::get_deposit_claim_delay(&self.store(), id)?
+        };
         let status = self.deposits_now().ok().and_then(|v| v["deposits"].as_array()?.iter().find(|x| x["id"] == id).cloned()).unwrap_or(Value::Null);
         let set = status["anonymity_set"].as_u64();
-        let early = status["claim_after"].as_u64().is_some_and(|t| now_ms() / 1000 < t);
+        let claim_after = delay_state.as_ref().map(|s| s.ready_at).or_else(|| status["claim_after"].as_u64());
+        let early = claim_after.is_none_or(|t| now_s < t);
+        let override_recorded = delay_state.as_ref().is_some_and(|s| s.early_override) || d["claim_early"] == true;
         let private_target = d["account_kind"] != "public";
         let mut choices = json!({ "flow": "claim" });
         if let Some(n) = set {
@@ -858,14 +1664,14 @@ impl Bridge {
         if !private_target {
             choices["public_account"] = Value::from(true);
         }
-        if early {
+        if override_recorded {
             choices["claim_early"] = Value::from(true);
         }
         let reg = self.registry_now().ok();
         let sponsor = reg.as_ref().map(|r| r["lez"]["sponsor_amount"].clone()).unwrap_or(Value::Null);
         Ok(json!({
             "deposit": public_view(&status),
-            "ok": code == Some(0) && parsed["error"].is_null(),
+            "ok": ok_dry,
             "dry_run": parsed,
             "error": parsed["error"],
             "root": root,
@@ -876,6 +1682,8 @@ impl Bridge {
             "sponsored": parsed["sponsor"].as_str().is_some_and(|s| s != "0"),
             "sponsor": sponsor,
             "claim_early": early,
+            "claim_after": claim_after,
+            "claim_delay": delay_state.as_ref().map_or(Value::Null, |s| s.to_claim_json(now_s)),
             "privacy": privacy::report(&choices)?,
             "proving": proving_note(&self.cfg),
             "sends_enabled": self.cfg.proving_enabled,
@@ -883,22 +1691,62 @@ impl Bridge {
     }
 
     fn claim_now(&mut self, id: &str, options: &Value) -> Result<Value, String> {
+        let (dry_run, forced) = self.send_mode(options)?;
+        self.claim_with_mode(id, options, dry_run, forced)
+    }
+
+    pub(crate) fn claim_with_mode(&mut self, id: &str, options: &Value, dry_run: bool, forced: Option<String>) -> Result<Value, String> {
         let d = self.store().deposit(id)?;
+        let cli_jobs = self.runner().list();
+        // Claimed check runs first for both dry runs and real sends.
+        if d["claimed"] == true
+            || cli_jobs.iter().any(|j| j["kind"] == "claim" && j["subject"] == id && j["dry_run"] == false && j["state"] == "done")
+        {
+            return Err("This deposit was claimed already; nothing was sent.".to_owned());
+        }
+        if !dry_run
+            && cli_jobs.iter().any(|j| j["kind"] == "claim" && j["subject"] == id && j["dry_run"] == false && j["state"] == "unknown")
+        {
+            return Err("An earlier claim job for this deposit ended while the module was stopped and its outcome is unknown; check your deposits and holdings before trying again. Nothing was sent.".to_owned());
+        }
         let reveal = options["reveal_recipient"] == true;
         let mut choices = json!({ "flow": "claim", "confirm_weaker": options["confirm_weaker"] == true });
         if reveal {
             choices["reveal_recipient"] = Value::from(true);
         }
-        if options["claim_early"] == true {
+        if !dry_run && options["claim_early"] == true {
             choices["claim_early"] = Value::from(true);
         }
         if d["account_kind"] == "public" {
             choices["public_account"] = Value::from(true);
         }
         privacy::require_confirmation(&choices)?;
-        let (dry_run, forced) = self.send_mode(options)?;
-        let (leaves, dir, _, anchor) = self.claim_material(&d)?;
-        let index = self.leaf_index(&d)?;
+        // Build claim material FIRST so we never draw before the deposit is under the anchor.
+        let (leaves, dir, _, anchor, index) = match self.claim_material(&d)? {
+            ClaimMaterial::Ready { leaves, dir, root, anchor, leaf_index, .. } => (leaves, dir, root, anchor, leaf_index),
+            ClaimMaterial::Reading(progress) => {
+                return Ok(json!({
+                    "reading": progress.to_json(),
+                    "message": progress.message(),
+                }));
+            }
+        };
+        // A dry run neither draws, gates, nor records.
+        // An already in-flight claim job is not blocked by the privacy delay (keeps busy/in-flight behavior).
+        let in_flight = cli_jobs.iter().any(|j| j["kind"] == "claim" && j["subject"] == id && matches!(j["state"].as_str(), Some("running" | "paused")));
+        let mut record_early_at = None;
+        if !dry_run && !in_flight {
+            let now_s = delay::now_s();
+            let delay_state = delay::ensure_deposit_claim_after(&self.store(), id, now_s)?;
+            if !delay_state.early_override {
+                if delay::check_claim_gate(&delay_state, options, now_s)? {
+                    record_early_at = Some(now_s);
+                    choices["claim_early"] = Value::from(true);
+                }
+            } else {
+                choices["claim_early"] = Value::from(true);
+            }
+        }
         let (cmd, input) = self.claim_command(&d, &leaves, &dir, &anchor, index, reveal, dry_run)?;
         let mut job = self.start_job(Spec {
             kind: "claim".into(),
@@ -911,6 +1759,9 @@ impl Bridge {
             peak_estimate_mb: config::CLAIM_PROOF_PEAK_MB,
             meta: json!({ "deposit": id, "symbol": d["symbol"], "denom": d["denom"], "privacy": privacy::report(&choices)?["level"], "dry_run_forced": forced }),
         })?;
+        if let Some(at) = record_early_at {
+            delay::record_deposit_claim_early(&self.store(), id, at)?;
+        }
         if let Some(why) = forced {
             job["dry_run_forced"] = Value::from(why);
         }
@@ -951,7 +1802,6 @@ impl Bridge {
         let secret = hex0x(&util::random32()?);
         let c = cli.commitment(&secret, &acct, &eth::addr_hex(&t.eth_token), &denom.to_string(), &d.cfg_id)?;
         let stored = store::new_deposit(&eth::addr_hex(&t.eth_token), &t.symbol, i as u32, denom, &acct, &kind, &c, &secret, "module");
-        self.store().put_deposit(stored.clone())?;
         self.deposit_reply(&t, i, denom, fee, &c, &stored, &kind)
     }
 
@@ -1233,6 +2083,17 @@ impl Bridge {
             dry_run = true;
             forced = Some(plan["blocked"].as_str().unwrap_or("this vault cannot release").to_owned());
         }
+        if !dry_run {
+            let cli_jobs = self.runner().list();
+            let already_burned = plan["pieces"].as_array().is_some_and(|l| l.iter().any(|p| p["burned"] == true))
+                || cli_jobs.iter().any(|j| j["kind"] == "redeem" && j["subject"] == plan_id && j["dry_run"] == false && j["state"] == "done");
+            if already_burned {
+                return Err("This redemption plan was already burned; nothing was sent.".to_owned());
+            }
+            if cli_jobs.iter().any(|j| j["kind"] == "redeem" && j["subject"] == plan_id && j["dry_run"] == false && j["state"] == "unknown") {
+                return Err("An earlier burn job for this plan ended while the module was stopped and its outcome is unknown; check your holdings before trying again. Nothing was sent.".to_owned());
+            }
+        }
         let d = self.deployment().clone();
         let cli = self.wallet_cli()?;
         let definition = d.token(plan["symbol"].as_str().unwrap_or(""))?.definition.clone();
@@ -1272,35 +2133,176 @@ impl Bridge {
         Ok(job)
     }
 
-    fn exits_now(&self) -> Value {
-        let all = self.store().load();
-        let jobs = self.all_jobs();
+    /// Best-effort lookup of a burned redeem piece's exit root and `releasableAt` on Ethereum,
+    /// using the same vault read rules as send-backs: never stores `0` as a timestamp, and
+    /// silently leaves `releasable_at` unknown if the exit root is not on-chain yet or unreadable.
+    fn lookup_piece_releasable_at(
+        &mut self,
+        d: &Deployment,
+        updates_cache: &mut Option<Option<Vec<sendback::Update>>>,
+        eth_token_str: Option<&str>,
+        piece: &mut Value,
+        burned: bool,
+        now_s: u64,
+    ) -> bool {
+        let mut changed = false;
+        if piece["releasable_at"].as_u64() == Some(0) {
+            piece["releasable_at"] = Value::Null;
+            changed = true;
+        }
+        if d.release == "never" {
+            return changed;
+        }
+        if piece["releasable_at"].as_u64().is_some_and(|a| a > 0 && now_s >= a) {
+            return changed;
+        }
+        let Some(token) = eth_token_str.and_then(|s| util::eth_address(s).ok()) else {
+            return changed;
+        };
+        let root = if let Some(r) = piece["root"].as_str().and_then(|s| util::hex32(s).ok()) {
+            Some(r)
+        } else if burned {
+            let cfg_id = util::hex32(&d.cfg_id).ok();
+            let denom = piece["denom"].as_str().and_then(|s| units(s).ok());
+            let e_commit = piece["exit_commitment"].as_str().and_then(|s| util::hex32(s).ok());
+            if let (Some(cfg_id), Some(denom), Some(e_commit)) = (cfg_id, denom, e_commit) {
+                let leaf = sendback::exit_leaf(&cfg_id, &token, denom, &e_commit);
+                if updates_cache.is_none() {
+                    *updates_cache = Some(self.sb_updates_typed(d).ok().map(|(ups, _)| ups));
+                }
+                updates_cache
+                    .as_ref()
+                    .and_then(|opt| opt.as_ref())
+                    .and_then(|ups| ups.iter().find(|u| u.leaves.contains(&leaf)))
+                    .map(|u| {
+                        piece["root"] = json!(hex0x(&u.exit_root));
+                        changed = true;
+                        u.exit_root
+                    })
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let Some(root) = root else {
+            return changed;
+        };
+        let at = self
+            .eth_for(d.chain_id)
+            .ok()
+            .and_then(|eth| eth.call(&d.vault, &eth::calldata("releasableAt(address,bytes32)", &[eth::word_address(&token), root])).ok())
+            .and_then(|raw| eth::Words(&raw).u64(0).ok());
+        if let Some(at) = at.filter(|&t| t > 0) {
+            if piece["releasable_at"].as_u64() != Some(at) {
+                piece["releasable_at"] = json!(at);
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    fn exits_now(&mut self) -> Result<Value, String> {
+        let mut all = self.store().load()?;
+        let jobs = self.all_jobs()?;
+        let d = self.deployment().clone();
+        let gate_state = if d.release != "never" {
+            self.committee_gate(&d)
+                .ok()
+                .flatten()
+                .and_then(|g| self.committee_gate_state(&d, &g).ok().map(|(s, _)| s))
+        } else {
+            None
+        };
+        let now_s = delay::now_s();
+        let mut store_changed = false;
+        let mut updates_cache = None;
         let mut exits = Vec::new();
-        for r in all["redeems"].as_array().unwrap() {
-            let job = jobs.iter().find(|j| j["subject"] == r["id"] && j["wallet"] != "names");
-            for (k, p) in r["pieces"].as_array().unwrap().iter().enumerate() {
+        for r in all["redeems"].as_array_mut().unwrap() {
+            let rid = r["id"].clone();
+            let sym = r["symbol"].clone();
+            let eth_token = r["eth_token"].as_str().map(str::to_owned);
+            let eth_to = r["eth_to"].clone();
+            let exits_possible = r["exits_possible"] == true;
+            let job = jobs.iter().find(|j| j["subject"] == rid && j["wallet"] != "names");
+            for (k, p) in r["pieces"].as_array_mut().unwrap().iter_mut().enumerate() {
                 // A Names Wallet plan proposes its pieces one by one, each its own wallet job.
-                let wjob = jobs.iter().find(|j| j["wallet"] == "names" && j["subject"] == r["id"] && j["meta"]["piece"] == k as u64);
-                let burned = job.is_some_and(|j| j["state"] == "done" && j["dry_run"] == false) || wjob.is_some_and(|j| j["state"] == "done");
+                let wjob = jobs.iter().find(|j| j["wallet"] == "names" && j["subject"] == rid && j["meta"]["piece"] == k as u64);
+                let burned = p["burned"] == true || job.is_some_and(|j| j["state"] == "done" && j["dry_run"] == false) || wjob.is_some_and(|j| j["state"] == "done");
                 let stage = if burned {
                     "burned"
                 } else if wjob.is_some_and(|j| j["state"] == "running") {
                     "proposed"
+                } else if p["request"] == "unanswered" {
+                    "unanswered"
                 } else if job.is_some_and(|j| j["dry_run"] == true && j["state"] == "done") {
                     "simulated"
                 } else {
                     "planned"
                 };
-                exits.push(json!({
-                    "id": format!("{}-{k}", r["id"].as_str().unwrap_or("")),
-                    "plan": r["id"], "symbol": r["symbol"], "denom_text": p["denom_text"], "eth_to": r["eth_to"], "receive_text": p["receive_text"],
-                    "relay_fee_text": p["relay_fee_text"], "exit_commitment": p["exit_commitment"], "job": wjob.map(|j| j["id"].clone()),
+                if exits_possible {
+                    store_changed |= self.lookup_piece_releasable_at(&d, &mut updates_cache, eth_token.as_deref(), p, burned, now_s);
+                }
+                if let Some(rel_at) = p["releasable_at"].as_u64().filter(|&t| t > 0) {
+                    if let Ok((_, changed)) = delay::ensure_exit_release_after(p, rel_at, now_s) {
+                        store_changed |= changed;
+                    }
+                }
+                let release_delay = delay::read_exit_release_delay(p);
+                let mut row = json!({
+                    "id": format!("{}-{k}", rid.as_str().unwrap_or("")),
+                    "plan": rid, "symbol": sym, "denom_text": p["denom_text"], "eth_to": eth_to, "receive_text": p["receive_text"],
+                    "relay_fee_text": p["relay_fee_text"], "fee_from": p.get("fee_from").cloned().unwrap_or(Value::Null), "exit_commitment": p["exit_commitment"], "job": wjob.map(|j| j["id"].clone()),
                     "stage": stage,
-                    "release": release_unavailable(r["exits_possible"] == true, self.deployment()),
-                }));
+                    "release": release_unavailable(exits_possible, &d),
+                });
+                if let Some(st) = &release_delay {
+                    row["release_after"] = Value::from(st.ready_at);
+                    row["release_delay"] = st.to_release_json(now_s);
+                    row["claim_early_override"] = Value::from(st.early_override);
+                    let mut pchoices = json!({ "flow": "redeem" });
+                    if p["from_kind"] == "public" {
+                        pchoices["public_account"] = Value::from(true);
+                    }
+                    if p["relay_fee"].as_str().unwrap_or("0") == "0" {
+                        pchoices["self_relay"] = Value::from(true);
+                    }
+                    if st.early_override {
+                        pchoices["claim_early"] = Value::from(true);
+                    }
+                    if let Ok(rep) = privacy::report(&pchoices) {
+                        row["privacy"] = rep;
+                    }
+                }
+                if stage == "unanswered" {
+                    row["note"] = Value::from("Your Names Wallet didn't answer when this burn was proposed; check the Names app before making a new plan.");
+                }
+                if let Some(state) = &gate_state {
+                    let burn_block = p["burn_block"]
+                        .as_u64()
+                        .or_else(|| wjob.and_then(|j| j["result"]["block"].as_u64()))
+                        .or_else(|| job.and_then(|j| j["result"]["block"].as_u64()));
+                    if let Some(b) = burn_block {
+                        row["burn_block"] = Value::from(b);
+                    }
+                    if stage == "burned" {
+                        row["update_status"] = vault::committee_exit_status(state, burn_block, now_s);
+                    }
+                    if let Some(notice) = state.notice() {
+                        row["gate_notice"] = Value::from(notice);
+                    }
+                }
+                exits.push(row);
             }
         }
-        json!({ "exits": exits })
+        if store_changed {
+            let _ = self.store().save(&all);
+        }
+        let mut out = json!({ "exits": exits });
+        if let Some(state) = &gate_state {
+            out["gate"] = state.to_json(now_s);
+        }
+        Ok(out)
     }
 
     // ── Admin ───────────────────────────────────────────────────────────
@@ -1320,17 +2322,77 @@ impl Bridge {
             json!({ "op": op, "title": title, "side": "lez", "available": needs,
                     "reason": if needs { Value::from("runs through the lez-bridge CLI as a dry run in this build") } else { Value::from("this wallet does not hold the key this needs") } })
         };
-        let eth_op = |op: &str, title: &str| {
-            json!({ "op": op, "title": title, "side": "ethereum", "available": false,
-                    "reason": "not available in this build: Ethereum admin transactions go through the Logos Ethereum module, which is not wired yet" })
+        let eth_admin = reg["vault"]["admin"].as_str().unwrap_or("").to_owned();
+        let eth_freezer = reg["vault"]["freezer"].as_str().unwrap_or("").to_owned();
+        let eth_pending_admin = reg["vault"]["pending_admin"].as_str().unwrap_or("").to_owned();
+        let eth_fee_recipient = reg["vault"]["fee_recipient"].as_str().unwrap_or("").to_owned();
+        let eth_admin_delay_s = reg["vault"]["admin_delay_s"].as_u64();
+        let eth_op = |op: &str, from: &str| {
+            let title = admin_eth::action_title(op).expect("every listed Ethereum admin op has a plain title");
+            let (from_addr, from_alt, reason) = match from {
+                "admin" => (
+                    if eth_admin.is_empty() { Value::Null } else { Value::from(eth_admin.clone()) },
+                    Value::Null,
+                    format!("Builds transaction steps to send from the vault admin ({eth_admin})."),
+                ),
+                "freezer or admin" => {
+                    let no_freezer = eth_freezer.is_empty() || eth_freezer.eq_ignore_ascii_case("0x0000000000000000000000000000000000000000") || eth_freezer.eq_ignore_ascii_case(&eth_admin);
+                    if no_freezer {
+                        (
+                            if eth_admin.is_empty() { Value::Null } else { Value::from(eth_admin.clone()) },
+                            Value::Null,
+                            format!("Builds transaction steps to send from the freezer / admin ({eth_admin})."),
+                        )
+                    } else {
+                        (
+                            Value::from(eth_freezer.clone()),
+                            if eth_admin.is_empty() { Value::Null } else { Value::from(eth_admin.clone()) },
+                            format!("Builds transaction steps to send from the freezer ({eth_freezer}) or the admin ({eth_admin})."),
+                        )
+                    }
+                }
+                "pending_admin" => (
+                    if eth_pending_admin.is_empty() { Value::Null } else { Value::from(eth_pending_admin.clone()) },
+                    Value::Null,
+                    format!("Builds transaction steps to send from the proposed admin ({eth_pending_admin})."),
+                ),
+                _ => (
+                    Value::Null,
+                    Value::Null,
+                    format!("Builds transaction steps anyone can send; accrued fees go to the fee recipient ({eth_fee_recipient})."),
+                ),
+            };
+            json!({
+                "op": op,
+                "title": title,
+                "side": "ethereum",
+                "available": true,
+                "from": from,
+                "from_address": from_addr,
+                "from_alt_address": from_alt,
+                "reason": reason,
+            })
         };
         Ok(json!({
             "lez": { "admin": admin, "freezer": freezer, "this_wallet_is_admin": holds_admin, "this_wallet_is_freezer": holds_freezer,
                      "mint_frozen": reg["lez"]["mint_frozen"], "burn_frozen": reg["lez"]["burn_frozen"], "sponsor_amount": reg["lez"]["sponsor_amount"],
                      "float": reg["lez"]["float"], "claims_float_covers": reg["lez"]["claims_float_covers"], "root_source": reg["lez"]["root_source"] },
-            "ethereum": { "admin": reg["vault"]["admin"], "freezer": reg["vault"]["freezer"], "fee_recipient": reg["vault"]["fee_recipient"],
-                          "pending_admin": reg["vault"]["pending_admin"], "deposits_frozen": reg["vault"]["deposits_frozen"], "releases_frozen": reg["vault"]["releases_frozen"],
-                          "min_release_delay_s": reg["vault"]["min_release_delay_s"], "global_cap": reg["vault"]["global_cap"], "exits_possible": reg["vault"]["exits_possible"] },
+            "ethereum": {
+                "vault": reg["deployment"]["vault"],
+                "chain_id": reg["deployment"]["chain_id"],
+                "admin": reg["vault"]["admin"],
+                "freezer": reg["vault"]["freezer"],
+                "fee_recipient": reg["vault"]["fee_recipient"],
+                "pending_admin": reg["vault"]["pending_admin"],
+                "admin_delay_s": reg["vault"]["admin_delay_s"],
+                "admin_delay_text": eth_admin_delay_s.map(util::duration_text),
+                "deposits_frozen": reg["vault"]["deposits_frozen"],
+                "releases_frozen": reg["vault"]["releases_frozen"],
+                "reclaims_frozen": reg["vault"]["reclaims_frozen"],
+                "min_release_delay_s": reg["vault"]["min_release_delay_s"],
+                "global_cap": reg["vault"]["global_cap"],
+                "exits_possible": reg["vault"]["exits_possible"],
+            },
             "attestation": reg["attestation"],
             "tokens": reg["tokens"],
             "operations": [
@@ -1339,16 +2401,29 @@ impl Bridge {
                 lez_op("set_sponsor", "Set the sponsor amount per claim", holds_admin),
                 lez_op("fund_float", "Top up the float (anyone, from a public account)", !mine.is_empty()),
                 lez_op("register_token", "Register a token on LEZ", holds_admin),
-                eth_op("eth_register_token", "Register or delist a token in the vault"),
-                eth_op("eth_set_fees", "Deposit and withdraw fees"),
-                eth_op("eth_set_caps", "Caps and cap window"),
-                eth_op("eth_set_cap_weight", "Global cap weights"),
-                eth_op("eth_set_relay_menu", "Relay-fee menu"),
-                eth_op("eth_set_delay", "Release delay"),
-                eth_op("eth_freeze", "Freeze deposits or releases on Ethereum"),
-                eth_op("eth_roles", "Admin, freezer and fee recipient"),
+                eth_op("eth_register_token", "admin"),
+                eth_op("eth_deregister_token", "admin"),
+                eth_op("eth_add_denomination", "admin"),
+                eth_op("eth_set_fees", "admin"),
+                eth_op("eth_set_relay_menu", "admin"),
+                eth_op("eth_set_caps", "admin"),
+                eth_op("eth_set_global_caps", "admin"),
+                eth_op("eth_set_cap_weight", "admin"),
+                eth_op("eth_set_release_delay", "admin"),
+                eth_op("eth_freeze", "freezer or admin"),
+                eth_op("eth_freeze_all", "freezer or admin"),
+                eth_op("eth_freeze_reclaims", "freezer or admin"),
+                eth_op("eth_unfreeze", "admin"),
+                eth_op("eth_unfreeze_all", "admin"),
+                eth_op("eth_unfreeze_reclaims", "admin"),
+                eth_op("eth_set_freezer", "admin"),
+                eth_op("eth_propose_admin", "admin"),
+                eth_op("eth_accept_admin", "pending_admin"),
+                eth_op("eth_set_fee_recipient", "admin"),
+                eth_op("eth_withdraw_fees", "anyone"),
+                eth_op("eth_cancel", "freezer or admin"),
             ],
-            "updater": { "available": false, "reason": "The attestation update daemon is not built; a finality update took 7,074.7 s to prove on a 16 GB Apple M4 desktop." },
+            "updater": { "available": false, "reason": "The operator's light-client loop keeps this instance current with public LEZ transactions (no proof): a finality update once Sepolia has finalized past it, a period update once per sync-committee period. This app reads the instance; it never sends updates." },
             "as_of": reg["as_of"],
         }))
     }
@@ -1356,7 +2431,7 @@ impl Bridge {
     fn admin_action_now(&mut self, a: &Value) -> Result<Value, String> {
         let op = a["op"].as_str().ok_or("give an op")?;
         if op.starts_with("eth_") {
-            return Ok(json!({ "available": false, "op": op, "reason": "not available in this build: Ethereum admin transactions go through the Logos Ethereum module, which is not wired yet" }));
+            return self.admin_eth_plan_now(a);
         }
         let status = self.admin_status_now()?;
         let d = self.deployment().clone();
@@ -1411,12 +2486,19 @@ impl Bridge {
             _ => return Err(format!("unknown admin op \"{op}\"")),
         };
         let (dry_run, forced) = self.send_mode(a)?;
+        let kind = format!("admin-{}", op.replace('_', "-"));
+        if !dry_run {
+            let cli_jobs = self.runner().list();
+            if cli_jobs.iter().any(|j| j["kind"] == kind.as_str() && j["dry_run"] == false && j["state"] == "unknown") {
+                return Err(format!("An earlier {op} admin job ended while the module was stopped and its outcome is unknown; check admin_status before trying again. Nothing was sent."));
+            }
+        }
         if dry_run {
             args.insert(0, "--dry-run".into());
         }
         let cmd = self.wallet_cli()?.command(&args);
         let mut job = self.start_job(Spec {
-            kind: format!("admin-{}", op.replace('_', "-")),
+            kind,
             subject: op.to_owned(),
             steps: vec![cmd],
             inputs: vec![],
@@ -1431,6 +2513,27 @@ impl Bridge {
         }
         Ok(job)
     }
+    fn admin_eth_plan_now(&mut self, a: &Value) -> Result<Value, String> {
+        let d = self.deployment().clone();
+        let eth = self.eth_for(d.chain_id)?;
+        admin_eth::plan(eth.as_ref(), &d, a)
+    }
+
+    fn admin_eth_pending_now(&mut self) -> Result<Value, String> {
+        let d = self.deployment().clone();
+        let mut span_hints = self.relayed.log_reader.chain_span_hints(d.chain_id);
+        let (val, primary_key, has_fb, learned_spans) = {
+            let eth = self.eth_for(d.chain_id)?;
+            let primary_key = eth.provider_key();
+            let has_fb = eth.has_fallbacks();
+            let (val, learned) = admin_eth::pending_with_spans(eth.as_ref(), &d, &mut span_hints)?;
+            (val, primary_key, has_fb, learned)
+        };
+        for (owner, span) in learned_spans {
+            self.relayed.log_reader.record_provider_span(d.chain_id, &owner, &primary_key, has_fb, span);
+        }
+        Ok(val)
+    }
 }
 
 /// An `EthSource` borrowed from the test override.
@@ -1440,8 +2543,32 @@ impl EthSource for Borrowed<'_> {
     fn describe(&self) -> String {
         self.0.describe()
     }
+    fn provider_key(&self) -> String {
+        self.0.provider_key()
+    }
+    fn active_provider(&self) -> String {
+        self.0.active_provider()
+    }
+    fn has_fallbacks(&self) -> bool {
+        self.0.has_fallbacks()
+    }
+    fn provider_spans_snapshot(&self) -> Vec<(String, u64)> {
+        self.0.provider_spans_snapshot()
+    }
+    fn enter_read_scope(&self) {
+        self.0.enter_read_scope();
+    }
+    fn leave_read_scope(&self) {
+        self.0.leave_read_scope();
+    }
+    fn mark_provider_short(&self, provider: &str) -> bool {
+        self.0.mark_provider_short(provider)
+    }
     fn call(&self, to: &[u8; 20], data: &[u8]) -> Result<Vec<u8>, String> {
         self.0.call(to, data)
+    }
+    fn call_from(&self, from: &[u8; 20], to: &[u8; 20], data: &[u8]) -> Result<Vec<u8>, String> {
+        self.0.call_from(from, to, data)
     }
     fn calls(&self, to: &[u8; 20], data: &[Vec<u8>]) -> Result<Vec<Result<Vec<u8>, String>>, String> {
         self.0.calls(to, data)
@@ -1451,6 +2578,12 @@ impl EthSource for Borrowed<'_> {
     }
     fn block_by_hash(&self, hash: &str) -> Result<Option<eth::BlockInfo>, String> {
         self.0.block_by_hash(hash)
+    }
+    fn block_json_by_hash(&self, hash: &str) -> Result<Option<Value>, String> {
+        self.0.block_json_by_hash(hash)
+    }
+    fn get_proof(&self, address: &[u8; 20], keys: &[[u8; 32]], block_number: u64) -> Result<Value, String> {
+        self.0.get_proof(address, keys, block_number)
     }
     fn logs(&self, a: &[u8; 20], t: &[u8; 32], f: u64, to: u64) -> Result<Vec<Value>, String> {
         self.0.logs(a, t, f, to)
@@ -1487,14 +2620,17 @@ fn bps_text(fee: u128, denom: u128) -> String {
 
 /// The registry reply from the three reads; any of them may be missing (`partial`).
 #[allow(clippy::too_many_arguments)]
-fn shape_registry(
+pub(crate) fn shape_registry(
     d: &Deployment,
     lez: Option<&Value>,
     vault: Option<&Value>,
     attest: Option<&Value>,
+    attest_problem: Option<&(bool, String, bool, Option<&'static str>)>,
     anchor_block: Option<&eth::BlockInfo>,
+    anchor_block_transient: bool,
     finalized: Option<&eth::BlockInfo>,
     problems: &[String],
+    problems_transient: bool,
     eth_source: &str,
     sequencer: &str,
 ) -> Value {
@@ -1516,6 +2652,7 @@ fn shape_registry(
                 let n = units(s).unwrap_or(0);
                 let dep_fee = units(v["deposit_fees"][i].as_str().unwrap_or("0")).unwrap_or(0);
                 let wd_fee = units(v["withdraw_fees"][i].as_str().unwrap_or("0")).unwrap_or(0);
+                let menu_read = v["relay_fee_menu"].get(i).and_then(Value::as_array).is_some();
                 let menu: Vec<Value> = v["relay_fee_menu"][i]
                     .as_array()
                     .map(|m| {
@@ -1530,6 +2667,7 @@ fn shape_registry(
                     "deposit_fee": dep_fee.to_string(), "deposit_fee_text": bps_text(dep_fee, n),
                     "withdraw_fee": wd_fee.to_string(), "withdraw_fee_text": bps_text(wd_fee, n),
                     "relay_fee_menu": menu,
+                    "relay_fee_menu_read": menu_read,
                     "deposits": v["counters"][i]["deposits"], "lez_claims": l["claims"][i], "lez_burns": l["burns"][i],
                 })
             })
@@ -1562,7 +2700,12 @@ fn shape_registry(
         (Some(s), Some(f)) if s > 0 => Value::from((f / s) as u64),
         _ => Value::Null,
     };
-    json!({
+    let updater_text = if !d.lez_rpc.is_empty() && !config::is_loopback(&d.lez_rpc) {
+        "The light client updates about every 4 h."
+    } else {
+        "No update daemon runs; each finality update is proved by hand (about 2 h on a 16 GB Apple M4 desktop)."
+    };
+    let mut out = json!({
         "deployment": { "name": d.name, "label": d.label, "notes": d.notes, "chain_id": d.chain_id, "vault": util::checksum_address(&d.vault), "bridge_program": d.bridge_program, "cfg_id": d.cfg_id },
         "tokens": tokens,
         "lez": lez.map(|l| json!({
@@ -1573,7 +2716,9 @@ fn shape_registry(
         })).unwrap_or(Value::Null),
         "vault": vault.map(|v| json!({
             "deposit_count": v["deposit_count"], "deposit_root": v["deposit_root"], "exit_count": v["exit_count"],
-            "deposits_frozen": v["deposits_frozen"], "releases_frozen": v["releases_frozen"], "global_cap": gc,
+            "deposits_frozen": v["deposits_frozen"], "releases_frozen": v["releases_frozen"],
+            "reclaims_frozen": v["reclaims_frozen"], "admin_delay_s": v["admin_delay_s"],
+            "global_cap": gc,
             "global_cap_text": { "deposit_used": usd(&gc["deposit_used"]), "deposit_cap": usd(&gc["deposit_cap"]), "release_used": usd(&gc["release_used"]), "release_cap": usd(&gc["release_cap"]) },
             "global_cap_pct": { "deposit": pct(gc["deposit_used"].as_str().unwrap_or(""), gc["deposit_cap"].as_str().unwrap_or("")),
                                 "release": pct(gc["release_used"].as_str().unwrap_or(""), gc["release_cap"].as_str().unwrap_or("")) },
@@ -1591,40 +2736,113 @@ fn shape_registry(
             "anchor_age_s": anchor_block.map(|b| now_s.saturating_sub(b.timestamp)),
             "anchor_age_text": anchor_block.map(|b| util::duration_text(now_s.saturating_sub(b.timestamp))),
             "behind_finalized_blocks": match (anchor_block, finalized) { (Some(a), Some(f)) => Value::from(f.number.saturating_sub(a.number)), _ => Value::Null },
-            "updater": "No update daemon runs; each finality update is proved by hand (about 2 h on a 16 GB Apple M4 desktop).",
+            "updater": updater_text,
         })).unwrap_or(Value::Null),
         "sources": { "ethereum": eth_source, "sequencer": sequencer, "lez_network": if config::is_loopback(sequencer) { "local sequencer".to_owned() } else if sequencer.starts_with(&d.network) { d.network.clone() } else { "remote sequencer".to_owned() } },
         "partial": !problems.is_empty(),
         "problems": problems,
+        "problems_transient": !problems.is_empty() && problems_transient,
         "as_of": now_ms(),
-    })
+    });
+    if !d.attest_program.is_empty() {
+        out["attestation_status"] = if attest.is_some() {
+            json!({
+                "checked": anchor_block.is_some(),
+                "cli_missing": false,
+                "anchor_block": anchor_block.map(|b| b.number),
+                "update_cadence": "about every 4 h",
+                "reason": if anchor_block.is_some() { Value::Null } else { Value::from("the light client's anchor block could not be read") },
+                "transient": anchor_block.is_none() && anchor_block_transient,
+                "outage_network": if anchor_block.is_none() && anchor_block_transient { Value::from("eth") } else { Value::Null },
+            })
+        } else {
+            let (cli_missing, reason, transient, outage_network) = attest_problem
+                .map(|(m, r, t, n)| (*m, r.clone(), *t, *n))
+                .unwrap_or_else(|| (false, "the light client could not be read".to_owned(), false, None));
+            json!({
+                "checked": false,
+                "cli_missing": cli_missing,
+                "anchor_block": Value::Null,
+                "update_cadence": "about every 4 h",
+                "reason": reason,
+                "transient": transient,
+                "outage_network": outage_network,
+            })
+        };
+    }
+    out
 }
 
 /// A deposit's stage, timeline and anonymity set.
-fn deposit_status(d: &Value, ev: Option<&eth::DepositEvent>, events: &[eth::DepositEvent], finalized: u64, anchor: Option<u64>, jobs: &[Value], now_s: u64) -> Value {
+#[allow(clippy::too_many_arguments)]
+/// Maximum allowed clock skew in the future for an Ethereum deposit block's timestamp (1 hour).
+const MAX_DEPOSIT_TIME_FUTURE_S: u64 = 3_600;
+
+/// Checks whether a deposit block's timestamp is plausible: non-zero, no earlier than the
+/// vault's first deposit block (when provided), and no later than `now_s + 1 hour`.
+pub(crate) fn valid_deposit_time(ts: u64, first_deposit_ts: Option<u64>, now_s: u64) -> bool {
+    if ts == 0 || ts > now_s.saturating_add(MAX_DEPOSIT_TIME_FUTURE_S) {
+        return false;
+    }
+    if let Some(min_ts) = first_deposit_ts {
+        if min_ts == 0 || ts < min_ts {
+            return false;
+        }
+    }
+    true
+}
+
+fn deposit_status(
+    d: &Value,
+    ev: Option<&eth::DepositEvent>,
+    events: &[eth::DepositEvent],
+    finalized: u64,
+    anchor: Option<u64>,
+    anchor_recorded: bool,
+    attest_unavailable: Option<&str>,
+    has_attest: bool,
+    is_current: bool,
+    dep_label: &str,
+    jobs: &[Value],
+    now_s: u64,
+) -> Value {
     let mut v = public_view(d);
     let claim_job = jobs.iter().find(|j| j["subject"] == d["id"] && j["kind"] == "claim");
     let claimed = d["claimed"] == true || claim_job.is_some_and(|j| j["state"] == "done" && j["dry_run"] == false);
     v["denom_text"] = Value::from(d["denom"].as_str().and_then(|x| units(x).ok()).map(|n| format_amount(n, d["decimals"].as_u64().unwrap_or(18) as u8)).unwrap_or_default());
+    v["has_attestation"] = Value::from(has_attest);
+    let other_bridge_detail = format!("made on {dep_label}; can be claimed after switching to {dep_label} in Settings");
     let Some(e) = ev else {
         v["stage"] = Value::from("requested");
-        v["stage_text"] = Value::from("Waiting for the deposit on Ethereum");
-        v["timeline"] = json!([{ "step": "sent", "done": false, "label": "Send the deposit on Ethereum" }]);
+        v["stage_text"] = Value::from(if is_current {
+            "Waiting for the deposit on Ethereum".to_owned()
+        } else {
+            format!("Waiting for the deposit on Ethereum ({other_bridge_detail})")
+        });
+        v["timeline"] = if is_current {
+            json!([{ "step": "sent", "done": false, "label": "Send the deposit on Ethereum" }])
+        } else {
+            json!([{ "step": "sent", "done": false, "label": "Send the deposit on Ethereum", "detail": other_bridge_detail }])
+        };
         return v;
     };
     let is_final = e.block <= finalized;
-    let anchored = anchor.is_some_and(|a| e.block <= a);
-    let deposit_time = d["deposit_time"].as_u64();
-    let claim_after = deposit_time.map(|t| t + plan::CLAIM_WAIT_S);
+    let anchored = is_current && has_attest && anchor_recorded && anchor.is_some_and(|a| e.block <= a);
+    let deposit_time = d["deposit_time"].as_u64().filter(|&t| valid_deposit_time(t, None, now_s));
+    let claim_after = d["claim_after"].as_u64().filter(|&t| t > 0);
+    let claim_early_override = d["claim_early"] == true;
     let same = |x: &&eth::DepositEvent| x.token == e.token && x.denom_index == e.denom_index;
-    let set = events.iter().filter(|x| same(x) && anchor.is_some_and(|a| x.block <= a)).count() as u64;
+    let set = events
+        .iter()
+        .filter(|x| same(x) && if is_current && has_attest { anchor.is_some_and(|a| x.block <= a) } else { x.block <= finalized })
+        .count() as u64;
     let after = events.iter().filter(|x| same(x) && x.leaf_index > e.leaf_index).count() as u64;
     let stage = if claimed {
         "claimed"
-    } else if anchored && claim_after.is_some_and(|t| now_s >= t) {
+    } else if anchored && (claim_early_override || claim_after.is_some_and(|t| now_s >= t)) {
         "claimable"
     } else if anchored {
-        "anchored"
+        "waiting"
     } else if is_final {
         "finalized"
     } else {
@@ -1632,11 +2850,32 @@ fn deposit_status(d: &Value, ev: Option<&eth::DepositEvent>, events: &[eth::Depo
     };
     v["stage"] = Value::from(stage);
     v["stage_text"] = Value::from(match stage {
-        "claimed" => "Claimed",
-        "claimable" => "Ready to claim",
-        "anchored" => "Claimable now; waiting is more private",
-        "finalized" => "Final on Ethereum; waiting for the attestation to pass it",
-        _ => "Included on Ethereum; waiting for finality (about 13 min)",
+        "claimed" => "Claimed".to_owned(),
+        "claimable" => "Ready to claim".to_owned(),
+        "waiting" => match claim_after {
+            Some(t) => format!(
+                "Waiting random privacy delay until {} (in {}). {}",
+                delay::format_utc_time(t),
+                util::duration_text(t.saturating_sub(now_s)),
+                delay::CLAIM_DELAY_WHY
+            ),
+            None => format!("Waiting random privacy delay. {}", delay::CLAIM_DELAY_WHY),
+        },
+        "finalized" if !is_current && !has_attest => format!("Final on Ethereum; {other_bridge_detail} (private claims need an Ethereum attestation, and {dep_label} has none yet)"),
+        "finalized" if !is_current => format!("Final on Ethereum; {other_bridge_detail}"),
+        "finalized" if !has_attest => "Final on Ethereum; private claims need a bridge with an Ethereum attestation, and this one has none yet".to_owned(),
+        "finalized" => match anchor {
+            Some(a) if e.block <= a && !anchor_recorded => format!(
+                "Final on Ethereum; the light client is at Ethereum block {} (its anchor is not recorded on LEZ yet; it updates about every 4 h).",
+                a
+            ),
+            Some(a) => format!("Final on Ethereum; waiting for the light client to pass Ethereum block {} (now at block {}; it updates about every 4 h).", e.block, a),
+            None => {
+                let why = attest_unavailable.unwrap_or(LIGHT_CLIENT_UNAVAILABLE);
+                format!("Final on Ethereum; waiting for the light client to pass Ethereum block {} (it updates about every 4 h; {why}).", e.block)
+            }
+        },
+        _ => "Included on Ethereum; waiting for finality (about 13 min)".to_owned(),
     });
     v["leaf_index"] = Value::from(e.leaf_index);
     v["block"] = Value::from(e.block);
@@ -1644,13 +2883,64 @@ fn deposit_status(d: &Value, ev: Option<&eth::DepositEvent>, events: &[eth::Depo
     v["anonymity_set"] = Value::from(set);
     v["deposits_after"] = Value::from(after);
     v["claim_after"] = claim_after.map_or(Value::Null, Value::from);
+    v["claim_early_override"] = Value::from(claim_early_override);
+    if let Some(t) = claim_after {
+        v["claim_delay"] = json!({
+            "waiting": now_s < t,
+            "ready_at": t,
+            "remaining_s": t.saturating_sub(now_s),
+            "why": delay::CLAIM_DELAY_WHY,
+            "override_recorded": claim_early_override,
+        });
+    }
     v["claim_job"] = claim_job.map_or(Value::Null, |j| j["id"].clone());
+    if is_current && has_attest {
+        v["light_client"] = json!({
+            "checked": anchor.is_some(),
+            "anchor_block": anchor,
+            "anchor_recorded": anchor.map(|_| anchor_recorded),
+            "waiting_for_block": if anchored { Value::Null } else { Value::from(e.block) },
+            "update_cadence": "about every 4 h",
+            "reason": if anchor.is_some() { Value::Null } else { Value::from(attest_unavailable.unwrap_or(LIGHT_CLIENT_UNAVAILABLE)) },
+        });
+    }
+    let anchor_step = if !is_current {
+        json!({ "step": "anchored", "done": false, "label": "Other bridge deployment", "detail": other_bridge_detail })
+    } else if has_attest {
+        let detail = match (anchored, anchor) {
+            (true, Some(a)) => format!("the light client passed Ethereum block {} (now at block {})", e.block, a),
+            (true, None) => "the light client has a finalized anchor past this deposit".to_owned(),
+            (false, Some(a)) if e.block <= a && !anchor_recorded => format!("the light client reached Ethereum block {}, waiting for its anchor to be recorded on LEZ", a),
+            (false, Some(a)) => format!("waiting for the light client to pass Ethereum block {} (now at block {}; it updates about every 4 h)", e.block, a),
+            (false, None) => {
+                let why = attest_unavailable.unwrap_or(LIGHT_CLIENT_UNAVAILABLE);
+                format!("waiting for the light client to pass Ethereum block {} (it updates about every 4 h; {why})", e.block)
+            }
+        };
+        json!({ "step": "anchored", "done": anchored, "label": "Anchor recorded on LEZ", "detail": detail })
+    } else {
+        json!({ "step": "anchored", "done": false, "label": "Ethereum attestation on LEZ", "detail": "private claims need a bridge with an Ethereum attestation, and this deployment has none yet" })
+    };
+    let finalized_set = events.iter().filter(|x| same(x) && x.block <= finalized).count() as u64;
+    let suggested_detail = if is_current && has_attest && !anchored {
+        if is_final {
+            format!(
+                "not under the anchor yet ({} of this amount finalized on Ethereum; {after} arrived after yours)",
+                util::count(finalized_set, "deposit", "deposits")
+            )
+        } else {
+            "waiting for finality on Ethereum and the anchor on LEZ".to_owned()
+        }
+    } else {
+        let set_label = if is_current && has_attest { "under the anchor" } else { "finalized" };
+        format!("{} of this amount {set_label}; {after} arrived after yours", util::count(set, "deposit", "deposits"))
+    };
     v["timeline"] = json!([
         { "step": "sent", "done": true, "label": "Included on Ethereum", "detail": format!("block {}", e.block), "at": deposit_time },
         { "step": "finalized", "done": is_final, "label": "Final on Ethereum", "detail": if is_final { "past the finalized checkpoint".to_owned() } else { "about 13 minutes after inclusion".to_owned() } },
-        { "step": "anchored", "done": anchored, "label": "Anchor recorded on LEZ", "detail": if anchored { "the attestation instance has a finalized anchor past this deposit".to_owned() } else { "waits for the next attestation update".to_owned() } },
-        { "step": "suggested", "done": claim_after.is_some_and(|t| now_s >= t), "label": "Suggested claim time", "at": claim_after,
-          "detail": format!("{} of this amount under the anchor; {after} arrived after yours", util::count(set, "deposit", "deposits")) },
+        anchor_step,
+        { "step": "suggested", "done": claim_after.is_some_and(|t| now_s >= t), "label": "Random privacy delay", "at": claim_after,
+          "detail": suggested_detail },
         { "step": "claimed", "done": claimed, "label": "Claimed on LEZ" },
     ]);
     v
@@ -1741,6 +3031,14 @@ fn release_unavailable(exits_possible: bool, d: &Deployment) -> Value {
     })
 }
 
+pub(crate) fn sepolia_fallbacks(chain_id: u64, url: &str) -> Vec<String> {
+    if chain_id == 11_155_111 && url == config::DEFAULT_SEPOLIA_RPC {
+        config::SEPOLIA_FALLBACK_RPCS.iter().map(|u| (*u).to_owned()).collect()
+    } else {
+        Vec::new()
+    }
+}
+
 fn options(text: &str) -> Result<Value, String> {
     if text.trim().is_empty() {
         return Ok(json!({}));
@@ -1752,8 +3050,23 @@ fn options(text: &str) -> Result<Value, String> {
     Ok(v)
 }
 
+fn wallet_request_inner(request_id: &str) -> Result<Value, String> {
+    // Polled by the screen: asked once, the next poll is the retry.
+    let r = wallet::names_once("request_status", json!([request_id.trim()])).map_err(|f| f.text())?;
+    let failed_check = matches!(r["check"].as_str(), Some("failed" | "refused"));
+    Ok(json!({
+        "request": r["request"], "kind": r["kind"], "state": r["state"], "check": r["check"], "phase": r["phase"], "tx": r["tx"],
+        "accounts": r["accounts"],
+        "error": if failed_check { Value::from("The Names Wallet's check stopped this call. Open the Names app to see why.") } else { r["error"].clone() },
+    }))
+}
+
 impl LezBridgeModule for Bridge {
     fn config(&mut self) -> String {
+        if let Err(e) = Config::load_strict(&self.data) {
+            return reply(Err(e));
+        }
+        self.clear_eth_proxy_cache();
         let cli = self.cli();
         let (cli_ok, why) = match cli.as_ref().map_err(|e| e.clone()).and_then(|c| c.check()) {
             Ok(()) => (true, Value::Null),
@@ -1793,6 +3106,13 @@ impl LezBridgeModule for Bridge {
             self.cfg.eth_rpc.retain(|(x, _)| *x != c);
             self.cfg.eth_rpc.push((c, u.clone()));
             self.registry_cache = None;
+            self.relayed.log_reader.clear_chain(c);
+            self.relayed.log_cache = None;
+            self.clear_gate_caches_for_chain(c);
+            if let Ok(mut h) = self.relayed.header_rlp_cache.lock() {
+                h.retain(|(ch, _), _| *ch != c);
+            }
+            eth::clear_vault_caches_for_chain(&self.data, c);
             self.save()?;
             // Say at once whether it answers, and for which chain.
             let check = JsonRpc::new(&u).chain_id();
@@ -1804,8 +3124,14 @@ impl LezBridgeModule for Bridge {
         reply((|| {
             let c: u64 = chain_id.trim().parse().map_err(|_| "chain id must be a number")?;
             let u = config::check_url(&url, "Ethereum RPC")?;
+            if c == 11_155_111 && Config::is_publicnode_rpc(&u) {
+                return Err("PublicNode prunes old state and cannot serve eth_getProof for claims; use https://sepolia.rpc.thirdweb.com or another archive RPC".to_owned());
+            }
             self.cfg.eth_proof_rpc.retain(|(x, _)| *x != c);
             self.cfg.eth_proof_rpc.push((c, u.clone()));
+            if let Ok(mut p) = self.relayed.proof_cache.lock() {
+                p.retain(|(ch, _, _, _), _| *ch != c);
+            }
             self.save()?;
             Ok(json!({ "chain_id": c, "url": u }))
         })())
@@ -1819,9 +3145,60 @@ impl LezBridgeModule for Bridge {
             }
             self.cfg.eth_source = s.to_owned();
             self.registry_cache = None;
+            self.clear_eth_proxy_cache();
+            if s == "logos_module" {
+                self.relayed.eth_module_init.reset();
+            }
+            self.relayed.log_cache = None;
+            eth::clear_all_vault_caches(&self.data);
+            self.relayed.backoff.clear_all();
+            self.relayed.log_reader.span_by_chain.clear();
+            self.relayed.log_reader.span_by_provider.clear();
+            self.relayed.log_reader.tail_by_vault.clear();
+            if let Ok(mut g) = self.relayed.gate_cache.lock() {
+                g.clear();
+            }
+            if let Ok(mut g) = self.relayed.gate_state_cache.lock() {
+                g.clear();
+            }
+            if let Ok(mut h) = self.relayed.header_rlp_cache.lock() {
+                h.clear();
+            }
+            if let Ok(mut p) = self.relayed.proof_cache.lock() {
+                p.clear();
+            }
             self.save()?;
-            Ok(json!({ "eth_source": s, "note": if s == "logos_module" { Value::from(eth::LOGOS_ETH_UNAVAILABLE) } else { Value::Null } }))
+            Ok(json!({ "eth_source": s, "note": Value::Null }))
         })())
+    }
+
+    fn eth_module_status(&mut self) -> String {
+        if let Some(f) = self.fixture("eth_module_status") {
+            return f;
+        }
+        let chain_id = self.cfg.deployment.chain_id;
+        let transport = self.eth_module_transport();
+        let status = eth::probe_eth_module_status_with_init(
+            transport.as_ref(),
+            &self.relayed.eth_module_init,
+            chain_id,
+        );
+        let vp = match (status.verified_proxy_mode.as_deref(), status.verified_proxy_usable) {
+            (Some("required"), true) => eth::VerifiedProxyState::On,
+            (Some("required"), false) => eth::VerifiedProxyState::RequiredNotReady,
+            (Some("off"), _) => eth::VerifiedProxyState::Off,
+            (_, true) => eth::VerifiedProxyState::On,
+            _ => eth::VerifiedProxyState::Unknown,
+        };
+        if status.loaded && (status.verified_proxy_mode.is_some() || status.verified_proxy.is_some()) {
+            let epoch = self.relayed.eth_module_init.epoch();
+            if let Ok(mut cache) = self.relayed.eth_proxy_cache.lock() {
+                cache.insert(chain_id, (epoch, vp));
+            }
+        } else if !status.loaded {
+            self.clear_eth_proxy_cache();
+        }
+        reply(Ok(status.to_json()))
     }
 
     fn set_sequencer(&mut self, url: String) -> String {
@@ -1870,13 +3247,14 @@ impl LezBridgeModule for Bridge {
             };
             self.cfg.deployment = d;
             self.registry_cache = None;
+            self.clear_eth_proxy_cache();
             self.save()?;
             Ok(self.cfg.deployment.to_json())
         })())
     }
 
     fn bridges(&mut self) -> String {
-        reply(Ok(self.bridges_now()))
+        reply(self.bridges_now())
     }
 
     fn bridge_code(&mut self, id: String) -> String {
@@ -1892,6 +3270,7 @@ impl LezBridgeModule for Bridge {
     }
 
     fn bridge_use(&mut self, id: String) -> String {
+        self.clear_eth_proxy_cache();
         reply(self.bridge_use_now(&id))
     }
 
@@ -1900,7 +3279,7 @@ impl LezBridgeModule for Bridge {
     }
 
     fn send_back_recipients(&mut self, account: String) -> String {
-        reply(Ok(self.send_back_recipients_now(&account)))
+        reply(self.send_back_recipients_now(&account))
     }
 
     fn send_back_forget(&mut self, account: String, address: String) -> String {
@@ -1941,9 +3320,56 @@ impl LezBridgeModule for Bridge {
             let (t, row) = self.token_info(&token)?;
             let value = util::parse_amount(&amount, t.decimals)?;
             let denoms: Vec<u128> = row["denoms"].as_array().unwrap().iter().filter_map(|x| units(x["value"].as_str()?).ok()).collect();
-            let fees: Vec<u128> = row["denoms"].as_array().unwrap().iter().map(|x| units(x["deposit_fee"].as_str().unwrap_or("0")).unwrap_or(0)).collect();
+            let mut fees: Vec<u128> = row["denoms"].as_array().unwrap().iter().map(|x| units(x["deposit_fee"].as_str().unwrap_or("0")).unwrap_or(0)).collect();
+            let desk_addr = {
+                let s = self.deployment().desk.clone();
+                if s.is_empty() { None } else { util::eth_address(&s).ok() }
+            };
+            let mut desk_fee_note: Option<String> = None;
+            if let Some(desk) = desk_addr {
+                let mut quoted = Vec::with_capacity(denoms.len());
+                let ok_all = if let Ok(eth) = self.eth() {
+                    denoms.iter().enumerate().all(|(i, _)| {
+                        match eth.call(&desk, &vault::desk_quote_calldata(&t.eth_token, i as u32)).and_then(|q| {
+                            let w = eth::Words(&q);
+                            let vf = units(&w.dec(1)?)?;
+                            let bf = units(&w.dec(2)?)?;
+                            Ok(vf.saturating_add(bf))
+                        }) {
+                            Ok(f) => {
+                                quoted.push(f);
+                                true
+                            }
+                            Err(_) => false,
+                        }
+                    })
+                } else {
+                    false
+                };
+                if ok_all && quoted.len() == fees.len() {
+                    fees = quoted;
+                } else {
+                    let bps = self
+                        .eth()
+                        .ok()
+                        .and_then(|eth| eth.call(&desk, &eth::calldata("feeBps()", &[])).ok())
+                        .and_then(|raw| eth::Words(&raw).u64(0).ok());
+                    desk_fee_note = Some(match bps {
+                        Some(b) => format!(
+                            "The deposit desk's bridge fee ({}%) could not be quoted now; you also send it on Ethereum.",
+                            util::format_amount(u128::from(b), 2)
+                        ),
+                        None => "The deposit desk's bridge fee could not be quoted now; you also send it on Ethereum.".to_owned(),
+                    });
+                }
+            }
             let sets: Vec<u64> = row["denoms"].as_array().unwrap().iter().map(|x| x["deposits"].as_u64().unwrap_or(0)).collect();
             let mut p = plan::deposit_plan(&t.symbol, t.decimals, value, &denoms, &fees, &sets, &plan::random_jitter(plan::MAX_PIECES as usize))?;
+            if let Some(note) = desk_fee_note {
+                if let Some(w) = p["warnings"].as_array_mut() {
+                    w.push(Value::from(note));
+                }
+            }
             let frozen = row["freeze"]["eth_deposits"] == true || self.registry_now()?["vault"]["deposits_frozen"] == true;
             if frozen {
                 p["blocked"] = Value::from("Deposits of this token are frozen on Ethereum right now; the vault would refuse them.");
@@ -1999,10 +3425,31 @@ impl LezBridgeModule for Bridge {
                     .and_then(|a| a["accounts"].as_array()?.iter().find(|x| x["account"] == acct.as_str()).and_then(|x| x["kind"].as_str().map(str::to_owned)))
                     .unwrap_or_else(|| "unknown".to_owned())
             };
-            let c = cli.commitment(secret, &acct, &eth::addr_hex(&t.eth_token), &denom.to_string(), &self.deployment().cfg_id)?;
-            let d = store::new_deposit(&eth::addr_hex(&t.eth_token), &t.symbol, i as u32, denom, &acct, &kind, &c, secret, "imported");
-            self.store().put_deposit(d.clone())?;
-            Ok(public_view(&d))
+            let dep = self.deployment().clone();
+            let c = cli.commitment(secret, &acct, &eth::addr_hex(&t.eth_token), &denom.to_string(), &dep.cfg_id)?;
+            let mut d = store::new_deposit(&eth::addr_hex(&t.eth_token), &t.symbol, i as u32, denom, &acct, &kind, &c, secret, "imported");
+            if let Some(o) = d.as_object_mut() {
+                o.insert("chain_id".into(), Value::from(dep.chain_id));
+                o.insert("vault".into(), Value::from(eth::addr_hex(&dep.vault)));
+                o.insert("deployment".into(), Value::from(dep.name));
+            }
+            let id = d["id"].as_str().unwrap_or_default().to_owned();
+            if let Some(mut existing) = self.store().find_deposit(&id)? {
+                let was_claimed = existing["claimed"] == true;
+                if let (Some(dst), Some(src)) = (existing.as_object_mut(), d.as_object()) {
+                    for (k, v) in src {
+                        if k == "claimed" && was_claimed {
+                            continue;
+                        }
+                        dst.insert(k.clone(), v.clone());
+                    }
+                }
+                self.store().put_deposit(existing)?;
+            } else {
+                self.store().put_deposit(d)?;
+            }
+            let stored = self.store().deposit(&id)?;
+            Ok(public_view(&stored))
         })())
     }
 
@@ -2037,7 +3484,7 @@ impl LezBridgeModule for Bridge {
         if let Some(f) = self.fixture("jobs") {
             return f;
         }
-        reply(Ok(json!({ "jobs": self.all_jobs() })))
+        reply(self.all_jobs().map(|j| json!({ "jobs": j })))
     }
 
     fn job(&mut self, id: String) -> String {
@@ -2114,6 +3561,13 @@ impl LezBridgeModule for Bridge {
         })())
     }
 
+    fn lez_blocks_status(&mut self) -> String {
+        if let Some(f) = self.fixture("lez_blocks_status") {
+            return f;
+        }
+        reply(self.lez_blocks_status_now())
+    }
+
     fn plan_redeem(&mut self, token: String, amount: String, eth_to: String, relay_fee_index: String) -> String {
         if let Some(f) = self.fixture("plan_redeem") {
             return f;
@@ -2138,18 +3592,112 @@ impl LezBridgeModule for Bridge {
         if let Some(f) = self.fixture("exits") {
             return f;
         }
-        reply(Ok(self.exits_now()))
+        reply(self.exits_now())
     }
 
     fn release(&mut self, exit_id: String, relayer_json: String) -> String {
         if let Some(f) = self.fixture("release") {
             return f;
         }
-        let possible = self.registry_cache.as_ref().map(|(_, r)| r["vault"]["exits_possible"] == true).unwrap_or(false);
-        let mut v = release_unavailable(possible, &self.cfg.deployment);
-        v["exit_id"] = Value::from(exit_id.trim());
-        v["relayer"] = options(&relayer_json).unwrap_or(Value::Null);
-        reply(Ok(v))
+        reply((|| {
+            let eid = exit_id.trim();
+            let opts = options(&relayer_json)?;
+            let now_s = delay::now_s();
+            // 1. Send-back exit (`sb-…`): enforce its random release delay and record confirmed overrides.
+            if let Ok(mut sb) = self.sb_get_pub(eid) {
+                if sb["stage"] == "released" || (sb["settle_id"].is_string() && sb["settle_failed"] != true) {
+                    return self.send_back_status_now(eid);
+                }
+                let rel_at = sb["releasable_at"].as_u64().unwrap_or(0);
+                if rel_at == 0 && sb["root"].is_string() {
+                    return Err(sendback::VAULT_ROOT_UNKNOWN_WAIT_TEXT.to_owned());
+                }
+                let (st, changed) = delay::ensure_exit_release_after(&mut sb, rel_at, now_s)?;
+                if changed {
+                    self.sb_put_pub(&sb)?;
+                }
+                if !st.early_override && delay::check_release_gate(&st, &opts, now_s)? {
+                    delay::record_exit_release_early(&mut sb, now_s);
+                    self.sb_put_pub(&sb)?;
+                }
+                if sb["seal"].is_string() && sb["releasable_at"].as_u64().is_some_and(|a| a > 0 && now_s >= a) {
+                    return self.send_back_release_code_now(eid);
+                }
+                return Ok(self.sb_view_pub(&sb));
+            }
+            // 2. Stored redemption piece (`<plan_id>-<k>`): learn its exit root / `releasable_at`
+            //    when possible and apply the same delay rule as send-backs. While `releasable_at`
+            //    is unknown, return `release_unavailable` (never trapping the user in an error).
+            let mut plan_exits_possible: Option<bool> = None;
+            if let Some((plan_id, idx_str)) = eid.rsplit_once('-') {
+                if let Ok(k) = idx_str.parse::<usize>() {
+                    let mut all = self.store().load()?;
+                    let d = self.deployment().clone();
+                    let mut updates_cache = None;
+                    let mut piece_changed = false;
+                    let mut found = None;
+                    if let Some(plan) = all["redeems"].as_array_mut().and_then(|l| l.iter_mut().find(|r| r["id"] == plan_id)) {
+                        let exits_possible = plan["exits_possible"] == true;
+                        plan_exits_possible = Some(exits_possible);
+                        let eth_token = plan["eth_token"].as_str().map(str::to_owned);
+                        if let Some(piece) = plan["pieces"].as_array_mut().and_then(|ps| ps.get_mut(k)) {
+                            if exits_possible {
+                                let burned = piece["burned"] == true;
+                                piece_changed |= self.lookup_piece_releasable_at(&d, &mut updates_cache, eth_token.as_deref(), piece, burned, now_s);
+                                if let Some(rel_at) = piece["releasable_at"].as_u64().filter(|&t| t > 0) {
+                                    let (st, changed) = delay::ensure_exit_release_after(piece, rel_at, now_s)?;
+                                    piece_changed |= changed;
+                                    found = Some(st);
+                                }
+                            }
+                        }
+                    }
+                    if piece_changed {
+                        self.store().save(&all)?;
+                    }
+                    if let Some(mut st) = found {
+                        if !st.early_override && delay::check_release_gate(&st, &opts, now_s)? {
+                            if let Some(piece) = all["redeems"]
+                                .as_array_mut()
+                                .and_then(|l| l.iter_mut().find(|r| r["id"] == plan_id))
+                                .and_then(|plan| plan["pieces"].as_array_mut())
+                                .and_then(|ps| ps.get_mut(k))
+                            {
+                                delay::record_exit_release_early(piece, now_s);
+                            }
+                            st.early_override = true;
+                            st.early_override_at = Some(now_s);
+                            self.store().save(&all)?;
+                        }
+                        let possible = self
+                            .registry_cache
+                            .as_ref()
+                            .map(|(_, r)| r["vault"]["exits_possible"] == true)
+                            .unwrap_or(plan_exits_possible.unwrap_or(false));
+                        let mut v = release_unavailable(possible, &self.cfg.deployment);
+                        v["exit_id"] = Value::from(eid);
+                        v["relayer"] = opts;
+                        v["release_after"] = Value::from(st.ready_at);
+                        v["release_delay"] = st.to_release_json(now_s);
+                        let mut choices = json!({ "flow": "redeem" });
+                        if st.early_override {
+                            choices["claim_early"] = Value::from(true);
+                        }
+                        v["privacy"] = privacy::report(&choices)?;
+                        return Ok(v);
+                    }
+                }
+            }
+            let possible = self
+                .registry_cache
+                .as_ref()
+                .map(|(_, r)| r["vault"]["exits_possible"] == true)
+                .unwrap_or(plan_exits_possible.unwrap_or(false));
+            let mut v = release_unavailable(possible, &self.cfg.deployment);
+            v["exit_id"] = Value::from(eid);
+            v["relayer"] = opts;
+            Ok(v)
+        })())
     }
 
     fn recover(&mut self, account: String, gap_limit: String) -> String {
@@ -2166,7 +3714,26 @@ impl LezBridgeModule for Bridge {
                 return self.names_recover(account.trim(), gap);
             }
             util::lez_account(&acct)?;
+            let existing = self.store().load()?["deposits"].as_array().cloned().unwrap_or_default();
+            for mut rec in existing {
+                if rec["account"] == acct.as_str() {
+                    if let Ok(rec_dep) = self.deposit_deployment(&rec) {
+                        if self.recheck_claimed_nullifier(&mut rec, &rec_dep) {
+                            self.store().put_deposit(rec)?;
+                        }
+                    }
+                }
+            }
             let deposits = self.deposits_now()?;
+            if let Some(reading) = deposits.get("reading").filter(|r| !r.is_null()) {
+                return Ok(json!({
+                    "account": acct,
+                    "gap_limit": gap,
+                    "reading": reading,
+                    "message": reading["message"],
+                    "found_on_this_computer": [],
+                }));
+            }
             let found: Vec<Value> = deposits["deposits"].as_array().cloned().unwrap_or_default().into_iter().filter(|d| d["account"] == acct.as_str()).collect();
             Ok(json!({
                 "account": acct,
@@ -2175,6 +3742,24 @@ impl LezBridgeModule for Bridge {
                 "found_on_this_computer": found,
                 "scanned": "the vault's Deposit events, matched against the secrets stored on this computer",
             }))
+        })())
+    }
+
+    fn recover_exits(&mut self, account: String, eth_dests: String, gap_limit: String) -> String {
+        if let Some(f) = self.fixture("recover_exits") {
+            return f;
+        }
+        reply((|| {
+            let gap: u64 = gap_limit.trim().parse().map_err(|_| "gap limit must be a number, e.g. 20")?;
+            if !(1..=1000).contains(&gap) {
+                return Err("gap limit must be between 1 and 1000".to_owned());
+            }
+            if !self.names_mode() {
+                return Err("Recovering unredeemed burns from your recovery phrase needs the Names Wallet (Settings → Wallet). In developer CLI mode, run `lez-bridge recover --eth-dest 0x…` or restore a backup of positions.json.".to_owned());
+            }
+            let vault = self.deployment().vault;
+            let dests = names_mode::parse_recover_eth_dests(&eth_dests, &vault)?;
+            self.names_recover_exits(account.trim(), &dests, gap)
         })())
     }
 
@@ -2196,6 +3781,20 @@ impl LezBridgeModule for Bridge {
         reply(options(&action_json).and_then(|a| self.admin_action_now(&a)))
     }
 
+    fn admin_eth_plan(&mut self, action_json: String) -> String {
+        if let Some(f) = self.fixture("admin_eth_plan") {
+            return f;
+        }
+        reply(options(&action_json).and_then(|a| self.admin_eth_plan_now(&a)))
+    }
+
+    fn admin_eth_pending(&mut self) -> String {
+        if let Some(f) = self.fixture("admin_eth_pending") {
+            return f;
+        }
+        reply(self.admin_eth_pending_now())
+    }
+
     fn wallet_status(&mut self) -> String {
         if let Some(f) = self.fixture("wallet_status") {
             return f;
@@ -2210,6 +3809,7 @@ impl LezBridgeModule for Bridge {
         if let Some(f) = self.fixture("wallet_connect") {
             return f;
         }
+        wallet::clear_unreachable();
         reply(wallet::names("request_access", json!([wallet::ACCESS_REASON])))
     }
 
@@ -2217,16 +3817,15 @@ impl LezBridgeModule for Bridge {
         if let Some(f) = self.fixture("wallet_request") {
             return f;
         }
-        reply((|| {
-            // Polled by the screen: asked once, the next poll is the retry.
-            let r = wallet::names_once("request_status", json!([request_id.trim()])).map_err(|f| f.text())?;
-            let failed_check = matches!(r["check"].as_str(), Some("failed" | "refused"));
-            Ok(json!({
-                "request": r["request"], "kind": r["kind"], "state": r["state"], "check": r["check"], "phase": r["phase"], "tx": r["tx"],
-                "accounts": r["accounts"],
-                "error": if failed_check { Value::from("The Names Wallet's check stopped this call. Open the Names app to see why.") } else { r["error"].clone() },
-            }))
-        })())
+        reply(wallet_request_inner(&request_id))
+    }
+
+    fn wallet_request_now(&mut self, request_id: String) -> String {
+        if let Some(f) = self.fixture("wallet_request_now").or_else(|| self.fixture("wallet_request")) {
+            return f;
+        }
+        wallet::clear_unreachable();
+        reply(wallet_request_inner(&request_id))
     }
 
     fn relayed_claim_check(&mut self, claim: String) -> String {
@@ -2261,7 +3860,7 @@ impl LezBridgeModule for Bridge {
         if let Some(f) = self.fixture("receives") {
             return f;
         }
-        reply(Ok(self.receives_now()))
+        reply(self.receives_now())
     }
 
     fn receive_request(&mut self, id: String) -> String {
@@ -2303,7 +3902,7 @@ impl LezBridgeModule for Bridge {
         if let Some(f) = self.fixture("relayed_claims") {
             return f;
         }
-        reply(Ok(Value::from(self.relayed_jobs())))
+        reply(self.relayed_jobs().map(Value::from))
     }
 
     fn relayed_claim_cancel(&mut self, job_id: String) -> String {
@@ -2339,7 +3938,7 @@ impl LezBridgeModule for Bridge {
     }
 
     fn send_backs(&mut self) -> String {
-        reply(Ok(self.send_backs_now()))
+        reply(self.send_backs_now())
     }
 
     fn send_back_status(&mut self, id: String) -> String {
@@ -2414,3 +4013,15 @@ mod tests_relayed;
 mod tests_scaffold;
 #[cfg(test)]
 mod tests_bridges;
+#[cfg(test)]
+mod tests_v8;
+#[cfg(test)]
+mod tests_r6;
+#[cfg(test)]
+mod tests_r7;
+#[cfg(test)]
+mod tests_r9;
+#[cfg(test)]
+mod tests_u5;
+#[cfg(test)]
+mod tests_devdoc;

@@ -14,7 +14,7 @@ license = "MIT OR Apache-2.0"
 outbound_core = { path = "../../outbound/core" }
 claim_acc = { path = "../../outbound/claim-acc" }
 bridge_core = { path = "../../bridge" }
-lee_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.0-rc3" }
+lee_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
 # Caret, as release_core: the guest pins its own version in its lock.
-risc0-zkvm = { version = "3.0.5", default-features = false, features = ["std"] }
+risc0-zkvm = { version = "3.1.0", default-features = false, features = ["std"] }
 borsh = { version = "1.5.7", features = ["derive"] }

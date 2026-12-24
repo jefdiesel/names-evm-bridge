@@ -4,8 +4,16 @@
 //! Every guest result is checked against the same handler run natively. Nothing here proves.
 //!
 //!   attest_cycles            run every scenario
+//!   attest_cycles public     the public update path only (src/public.rs; exit 1 at or over the cap)
+//!   attest_cycles public-real ...   a real saved update (src/public.rs)
+//!   attest_cycles sweep      participation sweep, synthetic committee (src/sweep.rs)
+//!   attest_cycles stmt-log | stmt-account | consumer ...   statements on real data (src/stmt.rs)
 
 include!(concat!(env!("OUT_DIR"), "/methods.rs"));
+
+mod public;
+mod sweep;
+mod stmt;
 
 use std::path::{Path, PathBuf};
 
@@ -135,7 +143,8 @@ fn next_committee(u: &[u8]) -> Vec<u8> {
 }
 
 fn root_input(signer: AccountId, program: AccountId, message: Vec<u8>) -> ReceiveInput {
-    ReceiveInput { receiver: Actor::new(signer, program), from: None, is_authorized: true, pre_state: ActorState::empty(), message }
+    let receiver = Actor::new(signer, program);
+    ReceiveInput { receiver, from: None, grants: std::collections::BTreeSet::from([receiver]), pre_state: ActorState::empty(), message }
 }
 
 fn msg<M: borsh::BorshSerialize>(m: &M) -> Vec<u8> {
@@ -166,6 +175,16 @@ fn next_of(t: &Transition) -> Result<LcSummary> {
 }
 
 fn main() -> Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("public") => std::process::exit(if public::fixtures_run()? { 0 } else { 1 }),
+        Some("public-real") => std::process::exit(if public::real_run(&args[1..])? { 0 } else { 1 }),
+        Some("sweep") => std::process::exit(if sweep::run()? { 0 } else { 1 }),
+        Some("split") => std::process::exit(if sweep::split()? { 0 } else { 1 }),
+        Some("synth-chain") => std::process::exit(if sweep::synth_chain(&args[1..])? { 0 } else { 1 }),
+        Some("stmt-log" | "stmt-account" | "consumer") => std::process::exit(if stmt::run(&args)? { 0 } else { 1 }),
+        _ => {}
+    }
     let mut rows = Vec::new();
     let r = &mut rows;
     let attest = eth_attest::handle;
@@ -192,7 +211,7 @@ fn main() -> Result<()> {
     let advance = ReceiveInput {
         receiver: Actor::new(store_address(&ATTEST, &id), ATTEST),
         from: Some(Actor::new(BOB, ATTEST)),
-        is_authorized: false,
+        grants: std::collections::BTreeSet::new(),
         pre_state: ActorState::from(msg(&genesis)),
         message: msg(&Message::Effect(Effect::Advance { prev: genesis.clone(), next: next.clone() })),
     };
@@ -214,7 +233,7 @@ fn main() -> Result<()> {
     let record = ReceiveInput {
         receiver: Actor::new(anchor_address(&ATTEST, &id, &anchor), ATTEST),
         from: Some(Actor::new(store_address(&ATTEST, &id), ATTEST)),
-        is_authorized: false,
+        grants: std::collections::BTreeSet::new(),
         pre_state: ActorState::empty(),
         message: msg(&Message::Effect(Effect::RecordAnchor(rec.clone()))),
     };
@@ -222,7 +241,7 @@ fn main() -> Result<()> {
     let assert_anchor = ReceiveInput {
         receiver: Actor::new(anchor_address(&ATTEST, &id, &anchor), ATTEST),
         from: Some(Actor::new(ALICE, BRIDGE)),
-        is_authorized: false,
+        grants: std::collections::BTreeSet::new(),
         pre_state: ActorState::from(msg(&rec)),
         message: msg(&Message::Query(Query::AssertAnchor { instance_id: id, evm_chain_id: cfg.evm_chain_id, anchor })),
     };
@@ -411,7 +430,7 @@ fn bridge(r: &mut Vec<Row>) -> Result<()> {
     let assert_root = ReceiveInput {
         receiver: Actor::new(root_address(&BRIDGE, &root), BRIDGE),
         from: Some(Actor::new(ALICE, BRIDGE)),
-        is_authorized: false,
+        grants: std::collections::BTreeSet::new(),
         pre_state: ActorState::from(vec![1u8]),
         message: msg(&BMessage::Effect(BEffect::AssertRoot)),
     };
@@ -444,11 +463,12 @@ fn bridge(r: &mut Vec<Row>) -> Result<()> {
         }],
         root_source,
         sponsor_amount: 0,
+        mint_wound_down: bridge_core::WoundDown(false),
     };
     let claim_cfg = |root_source, e: BEffect| ReceiveInput {
         receiver: Actor::new(bridge_config_address(&BRIDGE), BRIDGE),
         from: Some(Actor::new(ALICE, BRIDGE)),
-        is_authorized: false,
+        grants: std::collections::BTreeSet::new(),
         pre_state: ActorState::from(msg(&config(root_source))),
         message: msg(&BMessage::Effect(e)),
     };

@@ -122,7 +122,7 @@ pub fn account_root(wallet: &WalletCore<SequencerClient>, id: AccountId) -> Opti
         Some(app) => AccountRoot::names_app(secret, app),
     };
     let from_phrase = |found: Option<bool>| names_app().is_none() || found == Some(true);
-    if let Some(key) = kc.pub_account_signing_key(id) {
+    if let Some(key) = kc.pub_account_secret(id) {
         if !from_phrase(kc.public_account_ids().find(|(a, _)| *a == id).map(|(_, index)| index.is_some())) {
             return None;
         }

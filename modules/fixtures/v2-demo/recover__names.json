@@ -5,8 +5,9 @@
   "value": {
     "account": "2if1EJVcZwFT3oXxF4uewB2mk2XDXpmCWwTtBwUQ6HUC",
     "exits": {
-      "available": false,
-      "reason": "Burns are found by the lez-bridge program from your recovery phrase (lez-bridge --names-app lez_bridge recover --eth-dest 0x\u2026): finding them needs the LEZ blocks, which this module does not scan yet."
+      "available": true,
+      "method": "recover_exits",
+      "reason": "Unredeemed burns are recovered with recover_exits(account, eth_dests, gap_limit): give the Ethereum withdrawal address(es) you sent back to (1 to 8), because nothing on chain names the recipient."
     },
     "found": [
       {
@@ -31,7 +32,7 @@
         "key_index": 0,
         "leaf_index": 1,
         "source": "recovered",
-        "stage": "anchored",
+        "stage": "waiting",
         "stage_text": "Claimable now; waiting is more private",
         "symbol": "dUSDC",
         "timeline": [

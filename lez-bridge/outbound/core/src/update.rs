@@ -24,15 +24,14 @@ pub trait ReceiptVerifier {
 /// Accepts every receipt. Unit tests of extraction only.
 pub struct AcceptAll;
 
-/// The TRUSTED-TIP build's receipt policy (the guest's `unchecked-private` feature, on in
-/// `outbound_guest_trusted_tip` only): a private transaction that reaches the bridge is extracted
-/// from its public part (boundary messages, public root) as the sequencer applied it, with no
-/// privacy-circuit receipt checked, the same footing as a public transaction's execution, which
-/// G2-lite already takes on the sequencer's word (crate docs, "Trust"). Why: LEZ v0.4.0-rc3 makes
-/// its privacy receipts with risc0 3.0.5, which RISC Zero's advisory GHSA-g6qg-9j8p-7j87 covers
-/// and which a risc0 3.1 prover cannot use as an assumption, so a checking guest could never prove
-/// past one private claim or burn. The light-client build keeps the check ([`ReceiptVerifier`]
-/// with `env::verify`); it needs LEZ on a patched risc0 first.
+/// Optional opt-out receipt policy (the guest's `unchecked-private` feature, off by default on
+/// LEZ v0.4.0): a private transaction that reaches the bridge is extracted from its public part
+/// (boundary messages, public root) as the sequencer applied it, with no privacy-circuit receipt
+/// checked, the same footing as a public transaction's execution, which G2-lite already takes on
+/// the sequencer's word (crate docs, "Trust"). This workaround was needed on LEZ v0.4.0-rc3
+/// (risc0 3.0.5 vs 3.1.0, GHSA-g6qg-9j8p-7j87); on LEZ v0.4.0 both LEZ and G2-lite run on
+/// risc0 3.1.0 / recursion 4.1.0, so `outbound_guest_trusted_tip` verifies privacy receipts via
+/// `env::verify` by default.
 #[derive(Default)]
 pub struct SequencerTrusted;
 impl ReceiptVerifier for SequencerTrusted {

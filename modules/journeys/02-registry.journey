@@ -1,0 +1,41 @@
+# 02-registry: Registry reads live v5 tokens, caps, freezes, zero release delay as "none" (R16), and refreshes cleanly.
+# size: 1280 800
+
+step open LEZ Bridge and wait for initial load
+timeout 60000
+eval backend.loadUiModule('lez_bridge_ui')
+expectvisible bridge.home.heading
+expectgone bridge.home.loading
+
+step open Registry and check ETH and dUSDC cards
+click bridge.nav.registry
+expectvisible bridge.registry.heading
+expectgone bridge.registry.loading
+expectgone bridge.registry.error
+expectvisible bridge.registry.token.ETH
+expectvisible bridge.registry.denoms.ETH
+scrollto bridge.registry.delay.ETH
+expect bridge.registry.delay.ETH :: this.v.indexOf("none") === 0 && this.v.indexOf("1 s") < 0
+scrollto bridge.registry.token.dUSDC
+expectvisible bridge.registry.denoms.dUSDC
+scrollto bridge.registry.delay.dUSDC
+expect bridge.registry.delay.dUSDC :: this.v.indexOf("none") === 0 && this.v.indexOf("1 s") < 0
+
+step check Whole bridge card and zero minimum release delay (R16)
+scrollto bridge.registry.minDelay
+expect bridge.registry.minDelay :: this.v.indexOf("none") === 0 && this.v.indexOf("1 s") < 0
+scrollto bridge.registry.ethFreeze
+expect bridge.registry.ethFreeze :: this.v.indexOf("deposits") >= 0 && this.v.indexOf("releases") >= 0
+scrollto bridge.registry.lezFreeze
+expect bridge.registry.lezFreeze :: this.v.indexOf("claims") >= 0 && this.v.indexOf("burns") >= 0
+scrollto bridge.registry.exits
+expect bridge.registry.exits :: this.v.indexOf("checked by proof") >= 0
+
+step click Refresh and confirm clean reload
+scrollto bridge.registry.refresh
+click bridge.registry.refresh
+expect bridge.root :: !this.registryLoading && this.registry !== null
+expectgone bridge.registry.error
+
+step capture Registry
+shot registry

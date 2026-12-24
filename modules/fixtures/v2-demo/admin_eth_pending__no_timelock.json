@@ -1,0 +1,25 @@
+{
+  "error": null,
+  "success": true,
+  "value": {
+    "actions": [],
+    "admin": "0x37a46E7334Dd061E0C7E2298247EE9278d0d321F",
+    "admin_delay_s": null,
+    "chain_id": 11155111,
+    "counts": {
+      "waiting": 0,
+      "ready": 0,
+      "expired": 0,
+      "executed": 0,
+      "cancelled": 0
+    },
+    "freezer": "0x37a46E7334Dd061E0C7E2298247EE9278d0d321F",
+    "from_block": 12120000,
+    "grace_period_s": 604800,
+    "latest_block": 12126075,
+    "now": 1794574236,
+    "vault": "0x8C8b2664De28e5287158db4DB65D448638871b74",
+    "timelock": false,
+    "note": "This vault has no timelock (it predates it): its admin changes take effect at once, so nothing is ever scheduled here."
+  }
+}

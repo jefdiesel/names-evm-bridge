@@ -1,0 +1,33 @@
+{
+ "kind": "rotation",
+ "era": "1111111111111111111111111111111111111111111111111111111111111111",
+ "committee": {
+  "channel": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+  "config_id": "cfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcf",
+  "threshold": 3,
+  "keys": [
+   "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+   "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+   "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1",
+   "ca93ac1705187071d67b83c7ff0efe8108e8ec4530575d7726879333dbdabe7c"
+  ]
+ },
+ "config": {
+  "tx": "11111111111111111111111111111111111111111111111111111111111111110110c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4cfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcf03008139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b3946e7a1cdd29b0b78fd13af4c5598feff4ef2a97166e3ca6f2e4fbfccd80505bf18a875fff1eb38451577acd5afee405456568dd7c89e090863a0557bc7af49f17840300009600000002000200",
+  "sigs": [
+   {
+    "index": 0,
+    "sig": "06fdd42838d5520578fc0ebe000a453aadcca73ca8e1b976aef51c4a7476c01518d6d45770ed169822ab8132fe1e7c7b5568c7412a27e603206a83081a97eb0d"
+   },
+   {
+    "index": 1,
+    "sig": "4fa58a481e99f7ca00ebbe6bc9f4924d2771bbc586115fa6624342b807e62d07cd94768c68c68efa4f6b77c801320af76ad3b1f0b2d639694a0183df20c84101"
+   },
+   {
+    "index": 3,
+    "sig": "10332a147c00edf1bb00e20b4ce191d52c689cff25eced2998e0ac1fc7e5d8bddb49c2eb02a1d851a9b02f9cde9f249871bd69fc10b53c2becc9092a2decc506"
+   }
+  ]
+ },
+ "note": "SYNTHETIC: throwaway keys from one-byte seeds"
+}

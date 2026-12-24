@@ -1,0 +1,33 @@
+# 01-overview: first-launch Overview reads the live v5 bridge (no wallet, no writes) and clears stale moduleProblem (R9).
+# size: 1280 800
+
+step open the LEZ Bridge mini-app
+timeout 60000
+eval backend.loadUiModule('lez_bridge_ui')
+expectvisible bridge.home.heading
+
+step wait for live bridge read on Overview
+expectgone bridge.home.loading
+expectgone bridge.home.error
+expectgone bridge.shell.moduleError
+expectvisible bridge.home.tiles
+
+step verify sidebar network labels and deployment details
+expect bridge.sidebar.ethNetwork :: this.text.indexOf("Sepolia") >= 0
+expect bridge.sidebar.lezNetwork :: this.text.indexOf("LEZ 0.4") >= 0 && !/official/i.test(this.text)
+expect bridge.sidebar.dataMode :: this.text === "Reading the chains"
+expect bridge.home.deploymentLabel :: this.text.indexOf("v5") >= 0
+expectvisible bridge.home.notes
+expectvisible bridge.home.tile.0
+expectvisible bridge.home.tile.1
+expectvisible bridge.home.tile.2
+expect bridge.root :: this.registry !== null && this.registry.vault !== null && this.registry.lez !== null
+
+step verify stale module-error banner clears once the module answers (R9)
+on bridge.root :: this.moduleProblem = "synthetic stale error"
+expectvisible bridge.shell.moduleError
+on bridge.root :: this.loadConfig()
+expectgone bridge.shell.moduleError
+
+step capture Overview
+shot overview

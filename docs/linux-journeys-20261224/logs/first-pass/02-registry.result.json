@@ -1,0 +1,33 @@
+{
+ "journey": "02-registry",
+ "ok": true,
+ "ms": 18661,
+ "steps": [
+  {
+   "step": "open LEZ Bridge and wait for initial load",
+   "ok": true,
+   "ms": 10135
+  },
+  {
+   "step": "open Registry and check ETH and dUSDC cards",
+   "ok": true,
+   "ms": 1648
+  },
+  {
+   "step": "check Whole bridge card and zero minimum release delay (R16)",
+   "ok": true,
+   "ms": 1809
+  },
+  {
+   "step": "click Refresh and confirm clean reload",
+   "ok": true,
+   "ms": 4939
+  },
+  {
+   "step": "capture Registry",
+   "ok": true,
+   "ms": 130
+  }
+ ],
+ "skipped": []
+}

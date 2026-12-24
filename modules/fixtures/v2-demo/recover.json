@@ -82,7 +82,7 @@
         "id": "dep-188c6f3a5a40",
         "leaf_index": 1,
         "source": "imported",
-        "stage": "anchored",
+        "stage": "waiting",
         "stage_text": "Claimable now; waiting is more private",
         "symbol": "dUSDC",
         "timeline": [
@@ -140,7 +140,7 @@
         "id": "dep-4b7b9d32f6b5",
         "leaf_index": 2,
         "source": "imported",
-        "stage": "anchored",
+        "stage": "waiting",
         "stage_text": "Claimable now; waiting is more private",
         "symbol": "dUSDC",
         "timeline": [
@@ -198,7 +198,7 @@
         "id": "dep-ffb6f3360e0a",
         "leaf_index": 4,
         "source": "imported",
-        "stage": "anchored",
+        "stage": "waiting",
         "stage_text": "Claimable now; waiting is more private",
         "symbol": "ETH",
         "timeline": [

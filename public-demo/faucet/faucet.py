@@ -14,7 +14,8 @@ wallet calls it through the public endpoint's RPC filter (public-demo/proxy/lez-
 Why the public key and not only the id: on rc3 a transfer to a public account that was never
 used must name its key (`--to-pk`); `--to <id>` of such an account is included and reverted, and
 only the fee is charged (RUNBOOK §10). The id is SHA-256("/LEE/v0.3/AccountId/Public/" | 5 zero
-bytes | key), so the key also fixes the account; an `account` given beside it must match.
+bytes | key) on rc3, and derived through the key commitment on LEZ v0.4 (LEZ_PROTOCOL, the table
+below), so the key also fixes the account; an `account` given beside it must match.
 
 Limits, over a ROLLING 24 h: one grant per account (PER_ACCOUNT_HOURS), PER_CLIENT_DAY per client
 (IPv4 address or IPv6 /64, from CF-Connecting-IP only with the filter's shared secret), DAILY_MAX
@@ -52,9 +53,39 @@ AUTH = None
 LOCK = threading.Lock()
 
 NATIVE_PROGRAM = "11111111111111111111111111111111"
-PUBLIC_PREFIX = b"/LEE/v0.3/AccountId/Public/" + b"\0" * 5
 SECP_P = 2**256 - 2**32 - 977
 B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+
+# The LEZ protocol this service speaks (LEZ_PROTOCOL; default the live rc3 demo chain) and the fields
+# of networks/lez-protocols.json it uses, copied here so the file stays standalone (the live copy runs
+# alone); networks/test_lez_protocols.py pins this copy to the table and its golden vectors.
+LEZ_PROTOCOLS = {
+    "v0.4.0-rc3": {"public_account_id": "pk", "public_prefix": "/LEE/v0.3/AccountId/Public/", "initial_key_prefix": None,
+                   "key_commitment_prefix": None, "pda_prefix": "/LEE/v0.2/AccountId/PDA/"},
+    "v0.4.0": {"public_account_id": "initial-key", "public_prefix": "/LEE/v0.3/AccountId/Public/",
+               "initial_key_prefix": "/LEE/v0.3/AccountId/Public/Schn/", "key_commitment_prefix": "/LEE/v0.3/KeyCommitment/Schnorr/",
+               "pda_prefix": "/LEE/v0.2/AccountId/PDA/"},
+    "v0.4.1": {"public_account_id": "initial-key", "public_prefix": "/LEE/v0.3/AccountId/Public/",
+               "initial_key_prefix": "/LEE/v0.3/AccountId/Public/Schn/", "key_commitment_prefix": "/LEE/v0.3/KeyCommitment/Schnorr/",
+               "pda_prefix": "/LEE/v0.2/AccountId/PDA/"},
+}
+LEZ_PROTOCOL = E("LEZ_PROTOCOL", "v0.4.0-rc3")
+if LEZ_PROTOCOL not in LEZ_PROTOCOLS:
+    raise SystemExit("LEZ_PROTOCOL %r: not one of %s (networks/lez-protocols.json)" % (LEZ_PROTOCOL, ", ".join(LEZ_PROTOCOLS)))
+
+
+def _p32(text):
+    return text.encode() + b"\0" * (32 - len(text))
+
+
+def public_account_raw(pk, protocol=None):
+    """A public account's id from its (nonce-0) public key, as the protocol derives it."""
+    p = LEZ_PROTOCOLS[protocol or LEZ_PROTOCOL]
+    if p["public_account_id"] == "pk":
+        return hashlib.sha256(_p32(p["public_prefix"]) + pk).digest()
+    commitment = hashlib.sha256(_p32(p["key_commitment_prefix"]) + pk).digest()
+    inner = hashlib.sha256(_p32(p["initial_key_prefix"]) + commitment).digest()
+    return hashlib.sha256(_p32(p["public_prefix"]) + inner).digest()
 
 
 # ---------------------------------------------------------------- pure helpers
@@ -79,7 +110,7 @@ def valid_public_key(pk):
 
 
 def account_id(pk):
-    return b58encode(hashlib.sha256(PUBLIC_PREFIX + pk).digest())
+    return b58encode(public_account_raw(pk))
 
 
 def native_of(account_json):

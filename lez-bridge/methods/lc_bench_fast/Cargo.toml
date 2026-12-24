@@ -13,8 +13,8 @@ license = "MIT OR Apache-2.0"
 [dependencies]
 eth_attest_core = { path = "../../attest/core" }
 lcbench_common = { path = "../../attest/lcbench/common" }
-lee_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.0-rc3" }
-risc0-zkvm = { version = "=3.0.5", default-features = false, features = ["std", "unstable"] }
+lee_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
+risc0-zkvm = { version = "=3.1.0", default-features = false, features = ["std", "unstable"] }
 borsh = "1.5.7"
 helios-consensus-core = { git = "https://github.com/a16z/helios", rev = "2af9b41887e069144ee56cd710f3ddca195473f8" }
 ethereum_ssz = "0.9"

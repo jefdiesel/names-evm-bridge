@@ -321,9 +321,10 @@ test('desk off: the vault is called directly (the switch is the address alone)',
 
 test('the page states the fee in the owner’s words and keeps the network label', () => {
   const app = readFileSync(new URL('../src/app.js', import.meta.url), 'utf8');
-  assert.ok(app.includes('It covers the claim’s fee on the bridge test network.'));
+  assert.ok(app.includes('It covers the claim’s fee on our test network.'));
   assert.ok(app.includes('Bridge fee ('));
-  assert.ok(app.includes('bridge test network. Not on LEZ 0.3.'));
+  assert.ok(app.includes("h('b', {}, 'our test network'), ' ', h('span', {}, 'a demo: test coins only, and our network is reset now and then.')"));
+  assert.ok(!/LEZ 0\.3/.test(app.replace(/^\s*\/\/.*$/gm, '')), 'no user-visible LEZ 0.3: that testnet is shut down');
   assert.ok(!/official/i.test(app), 'no "official"');
   assert.ok(!/public key/i.test(app), 'the page asks for no public key');
   assert.ok(app.includes('The bridge pays the claim’s fee (the bridge fee covers it), so your account needs no LEZ.'));
@@ -349,18 +350,18 @@ test('one save: the claim file is saved before the deposit only; after it, an op
   assert.equal((app.match(/primary\('Save claim file', \(\) => saveFile/g) || []).length, 1, 'one save prompt with an action');
 });
 
-test('the account field states the one rule: the account’s keys are in the LEZ 0.4 wallet; the tick says it too', () => {
+test('the account field states the one rule: the account’s keys are in the wallet for our test network; the tick says it too', () => {
   // near-miss 2026-11-14: an account only in the LEZ 0.3 wallet was pasted; a restored LEZ 0.4 wallet
   // has the same public ids, a new one does not, so the rule is about the keys
   const app = readFileSync(new URL('../src/app.js', import.meta.url), 'utf8');
-  assert.ok(app.includes('Use a public account whose keys are in your LEZ 0.4 wallet (Names Wallet 0.17), or another LEZ 0.4 account whose keys you hold.'));
-  assert.ok(app.includes('on the Wallet page choose LEZ 0.4, then use Copy next to Public account in the Bridge test network card. Make sure LEZ 0.4 is the network selected when you copy.'));
+  assert.ok(app.includes('Use a public account whose keys are in your Names Wallet on our test network, or another account on our test network whose keys you hold.'));
+  assert.ok(app.includes('on the Wallet page choose LEZ 0.4 (our test network), then use Copy next to Public account in the Bridge test network card. Make sure LEZ 0.4 is the network selected when you copy.'));
   assert.ok(!app.includes('open Settings → Accounts') && !app.includes('marked Pays'), 'Settings → Accounts shows ids shortened, without Copy');
   assert.ok(app.includes('This page cannot check which wallet holds an account; the Names Wallet checks it when you claim.'));
-  assert.ok(app.includes('An account that is only in your LEZ 0.3 wallet cannot claim this deposit.'));
+  assert.ok(app.includes('An account from a wallet on another network cannot claim this deposit.'));
   assert.ok(!app.includes('Create my wallet'), 'the page does not steer people into new keys');
   assert.ok(!app.includes('Not an account from your LEZ 0.3 wallet'));
-  assert.ok(app.includes('The keys of this account are in my LEZ 0.4 wallet (Names Wallet 0.17), or I hold them myself.'));
+  assert.ok(app.includes('The keys of this account are in my Names Wallet on our test network, or I hold them myself.'));
   assert.ok(app.includes('I understand the claim waits for that wallet build.'));
 });
 

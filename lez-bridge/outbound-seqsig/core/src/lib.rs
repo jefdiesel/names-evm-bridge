@@ -25,12 +25,10 @@
 //! setHash = SHA256("RFP022/seqsig/set/v1" | u32be(n) | key_0 | ... | key_{n-1})
 //! ```
 //!
-//! **What a signature must vouch for.** The G2 guest takes private transactions on the sequencer's
-//! word (`SequencerTrusted`): a signer that only attests "this block was published" would let one
-//! block producer's made-up private burn through. A signer must re-execute blocks `prevId+1..blockId`
-//! and check every privacy receipt before it signs. The repository's attestor (`seqsig attest`)
-//! re-derives the hash chain and the claim/burn extraction natively; it does NOT verify privacy
-//! receipts (LEZ rc3 makes them with risc0 3.0.5, which a 3.1 host refuses) or public execution.
+//! **What a signature must vouch for.** On LEZ v0.4.0, both `outbound_guest_seqsig` and
+//! `seqsig attest` verify every privacy receipt natively/in-guest via `PRIVACY_PRESERVING_CIRCUIT_ID`
+//! (both LEZ v0.4.0 and the outbound prover run on risc0 3.1.0 / recursion 4.1.0). A signer still
+//! vouches for block finality and public execution validity (which LEZ does not prove).
 //!
 //! [`check`] accepts a checkpoint when at least `threshold` DISTINCT keys of the set that are not
 //! ejected (`ejected`, a bitmask over the set's indexes, kept by the Ethereum gate) signed it. A key
@@ -41,7 +39,7 @@
 //! [`evidence_journal`]: which keys signed a checkpoint (the gate compares it with a pending update).
 //!
 //! STAND-INS: in this repository's demo the keys are keys of ours made by `seqsig keygen`, not
-//! LEZ sequencer keys. LEZ v0.4.0-rc3 standalone block headers carry no signature, and the
+//! LEZ sequencer keys. LEZ v0.4.0 standalone block headers carry no signature, and the
 //! inscription signatures LEZ sequencers make on the Logos Blockchain are not available on a
 //! local chain.
 

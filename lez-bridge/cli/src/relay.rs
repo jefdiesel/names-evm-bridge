@@ -18,20 +18,29 @@
 //!    claim pre-checks (attested root, unspent nullifier, denomination, the deposit in the root),
 //!    simulates it (it must apply), then signs as payer and submits.
 //!
-//! The payer's signature covers the whole message (`Message::hash`), with its nonce: it is good for
-//! this one transaction only, on every chain where the payer's nonce matches: the rc3 message hash
-//! (`/LEE/v0.3/Message/Public/` + the message, `lee/state_machine/src/public_transaction/message.rs`)
-//! names no chain, channel or genesis, so the relayer's payer must be a new key for each chain (the
-//! relayer binds it to one chain and refuses any other). The payer is authorized in the execution
-//! (LEZ requires `authorized_accounts` = signers), so the relayer refuses any message that declares
-//! an actor of the payer's account, and refuses to run with a payer that holds a bridge role.
+//! The payer's signature covers `Message::message_with_keys(&zone, &next_keys)` (LEZ v0.4.1: the
+//! zone, the message and every signer's rotating next key in `nonces` order,
+//! `lee/state_machine/src/public_transaction/message.rs` and `transaction_message.rs`), with its
+//! nonce: it is good for this one transaction on this one zone only. The zone is
+//! `SHA256("/LEZ/v0.4/GenesisZone" | channel id | genesis block hash)`, so since v0.4.1 a co-signed
+//! claim no longer replays on another chain or after a re-genesis; the relayer still binds its payer
+//! to one chain (defence in depth, and v0.4.0/rc3 chains signed no zone). The zone comes from the
+//! wallet (`crate::signing_zone`: the network profile's pinned `lez_zone_id`, else `getZoneId`). The payer is authorized in the execution (LEZ requires
+//! `authorized_accounts` = signers), so the relayer refuses any message that declares an actor of
+//! the payer's account, and refuses to run with a payer that holds a bridge role.
+//!
+//! Because `message_with_keys` commits to both signers' next keys, `GET /relay/info`
+//! (`bridge_relayInfo`) returns `payer_next_key` (the 33-byte borsh `SigningKeyState` the payer
+//! will rotate to on its current nonce). The half-signed transaction carries two `WitnessEntry`
+//! slots in `nonces` (`AccountId`) order: the sender's slot is signed, and the payer's slot holds
+//! `payer_next_key` with empty `auth_data` until the relayer fills it in.
 //!
 //! The relayer has one co-signed claim in flight at a time: two built on the same payer nonce
 //! would leave one silently dropped. While its last one is not in a block it answers "busy" with
 //! `retry_after`; [`post`] waits that long (capped) and the caller rebuilds the claim on the
-//! payer's fresh nonce. Texts a client sees are fixed; internal errors go to the relayer's log only
-//! (`detail`). A submission whose answer was lost is reported `uncertain`, with the transaction's
-//! hash, so the relayer can settle it from the chain.
+//! payer's fresh nonce and `payer_next_key`. Texts a client sees are fixed; internal errors go to
+//! the relayer's log only (`detail`). A submission whose answer was lost is reported `uncertain`,
+//! with the transaction's hash, so the relayer can settle it from the chain.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -40,10 +49,17 @@ use bridge_core::{self as bc, Config, Instruction, Message as BridgeMessage, Roo
 use bridge_token_core::Message as TokenMessage;
 use common::{HashType, transaction::LeeTransaction};
 use lee::{
-    FeeDeclaration, PublicKey, PublicTransaction, Signature, Simulation,
-    public_transaction::{Message, WitnessSet},
+    Authority, FeeDeclaration, PublicTransaction, SignedTransaction as _, Simulation,
+    public_transaction::{Message, WitnessEntry, WitnessSet},
+    signature::{
+        INITIAL_KEY_TYPE, SchnorrAuthData, Signer, authenticate, current_key, is_well_formed,
+        key_state,
+    },
 };
-use lee_core::account::{AccountId, Actor, ActorState};
+use lee_core::{
+    account::{AccountId, Actor, ActorState, Nonce},
+    signing_key::{KeyType, SigningKeyState, signature_program_id},
+};
 use sequencer_service_rpc::SequencerClient;
 use serde_json::{Value, json};
 use wallet::{AccountMention, DryRunReport, ExecutionFailureKind, WalletCore};
@@ -112,31 +128,86 @@ fn unhex(text: &str) -> Result<Vec<u8>> {
     (0..t.len()).step_by(2).map(|i| u8::from_str_radix(&t[i..i + 2], 16).map_err(Into::into)).collect()
 }
 
-/// The declared actors of `accounts`, first mention first, without repeats (as the wallet does).
-fn actors_of(accounts: &[AccountMention]) -> Vec<Actor> {
-    let mut out = Vec::new();
+/// The declared actors of `accounts` and their authority, first mention first, without repeats
+/// (matching the wallet's `AccountManager::public_actor_authority`).
+fn actors_of(accounts: &[AccountMention]) -> Vec<(Actor, Authority)> {
+    let mut out: Vec<(Actor, Authority)> = Vec::new();
     for m in accounts {
         let a = m.actor();
-        if !out.contains(&a) {
-            out.push(a);
+        let auth = if m.authorizes { Authority::Signer } else { Authority::None };
+        if let Some(existing) = out.iter_mut().find(|(x, _)| *x == a) {
+            if auth == Authority::Signer {
+                existing.1 = Authority::Signer;
+            }
+        } else {
+            out.push((a, auth));
         }
     }
     out
 }
 
-/// The wire size settlement prices: the whole signed transaction with `signers` signatures.
-fn wire_bytes(message: &Message, signers: usize) -> Result<u64> {
+/// The wire size settlement prices: the whole signed transaction with one rotating Schnorr
+/// `WitnessEntry` per signer in `message.nonces`, plus the 33-byte initial key for each nonce-0
+/// signer (matching `lez/wallet/src/lib.rs` `signed_wire_bytes`).
+fn wire_bytes(message: &Message) -> Result<u64> {
     let bare = borsh::to_vec(&LeeTransaction::Public(PublicTransaction::new(message.clone(), WitnessSet::from_raw_parts(Vec::new()))))?;
-    let witness = size_of::<Signature>() + size_of::<PublicKey>();
-    Ok(u64::try_from(bare.len() + signers * witness)?)
+    let dummy_key = SigningKeyState { key_type: KeyType::Schnorr, key_commitment: [0; 32] };
+    let entry_bytes = borsh::object_length(&WitnessEntry {
+        auth_data: vec![0; size_of::<SchnorrAuthData>()],
+        next: dummy_key,
+    })?;
+    let initial_key_bytes = borsh::object_length(&dummy_key)?;
+    let witness_bytes: usize = message
+        .nonces
+        .values()
+        .map(|nonce| if *nonce == Nonce(0) { entry_bytes + initial_key_bytes } else { entry_bytes })
+        .sum();
+    Ok(u64::try_from(bare.len() + witness_bytes)?)
 }
 
 /// The relayed claim's message: the root call to the first mention's actor, the declared actors,
 /// both signers' nonces, the fee naming the relay's payer, no admission evidence. The one place
 /// `claim --relay` builds it; the vector test below builds it here too.
-pub fn relayed_message(accounts: &[AccountMention], message: Vec<u8>, nonces: BTreeMap<AccountId, lee_core::account::Nonce>, fee: FeeDeclaration) -> Result<Message> {
+pub fn relayed_message(accounts: &[AccountMention], message: Vec<u8>, nonces: BTreeMap<AccountId, Nonce>, fee: FeeDeclaration) -> Result<Message> {
     let to = accounts.first().ok_or_else(|| anyhow!("no accounts"))?.actor();
     Ok(Message::new(to, message, actors_of(accounts), nonces, Some(fee), Vec::new()))
+}
+
+/// Builds the half-signed `WitnessSet` in `nonces` (`AccountId`) order: `sender`'s entry signed
+/// over `message_with_keys([..])` and `payer`'s entry carrying `payer_next_key` with empty
+/// `auth_data`.
+fn half_sign_witness(msg: &Message, zone: &[u8; 32], sender: &Signer, payer: AccountId, payer_next_key: SigningKeyState) -> WitnessSet {
+    let next_keys: Vec<SigningKeyState> = msg
+        .nonces
+        .keys()
+        .map(|id| if *id == payer { payer_next_key } else { sender.next() })
+        .collect();
+    let mwk = crate::network::mwk(msg, zone, &next_keys);
+    let entries = msg
+        .nonces
+        .keys()
+        .map(|id| {
+            if *id == payer {
+                WitnessEntry { auth_data: Vec::new(), next: payer_next_key }
+            } else {
+                WitnessEntry { auth_data: sender.auth_data(&mwk), next: sender.next() }
+            }
+        })
+        .collect();
+    WitnessSet::from_raw_parts(entries)
+}
+
+/// The payer's next `SigningKeyState` at its current on-chain nonce (what `GET /relay/info`
+/// publishes as `payer_next_key` so senders can sign `message_with_keys`).
+pub async fn payer_next_key(wallet: &WalletCore<SequencerClient>, payer: AccountId) -> Result<SigningKeyState> {
+    let secret = wallet
+        .storage()
+        .key_chain()
+        .pub_account_secret(payer)
+        .ok_or_else(|| anyhow!("{payer} is not a public account of this wallet"))?;
+    let mut next_nonce = wallet.get_accounts_nonces(&[payer]).await?[0];
+    next_nonce.public_account_nonce_increment();
+    Ok(key_state(secret, INITIAL_KEY_TYPE, next_nonce))
 }
 
 /// What the claimer's CLI sends: the claim signed by the claimer, the payer's signature missing.
@@ -153,6 +224,7 @@ pub async fn build(
     accounts: Vec<AccountMention>,
     message: Vec<u8>,
     payer: AccountId,
+    payer_next_key: SigningKeyState,
     fee_cap: u128,
     dry_run_after: bool,
 ) -> Result<HalfSigned> {
@@ -161,7 +233,7 @@ pub async fn build(
     if claimer == payer {
         bail!("the relay's payer is the claimer itself: claim without --relay");
     }
-    if wallet.get_account_public_signing_key(claimer).is_none() {
+    if wallet.storage().key_chain().pub_account_secret(claimer).is_none() {
         bail!("{claimer} is not a public account of this wallet: a relayed claim is signed by the claimer");
     }
     wallet.set_dry_run(true);
@@ -179,10 +251,11 @@ pub async fn build(
         bail!("it would revert: {why}; nothing sent");
     }
     let nonces = wallet.get_accounts_nonces(&[claimer, payer]).await?;
-    let nonces: BTreeMap<_, _> = [(claimer, nonces[0]), (payer, nonces[1])].into_iter().collect();
+    let claimer_nonce = nonces[0];
+    let nonces: BTreeMap<_, _> = [(claimer, claimer_nonce), (payer, nonces[1])].into_iter().collect();
     let mut msg = relayed_message(&accounts, message, nonces, FeeDeclaration::new(payer, fee.gas_limit, fee.tip, fee.max_fee))?;
     // The payer adds a nonce, an authorized account and a witness: price the larger transaction.
-    let bytes = wire_bytes(&msg, 2)?;
+    let bytes = wire_bytes(&msg)?;
     let scale = |v: u128| v.saturating_mul(u128::from(bytes)).div_ceil(u128::from(measured_bytes.max(1))).max(v);
     // The wallet's max_fee prices base-fee headroom; the relay caps it. Admission needs at least
     // the reserve at head (the gas limit at today's base fees), so clamp to the cap above that.
@@ -191,31 +264,58 @@ pub async fn build(
         bail!("its fee reserve {reserve} is above the relay's cap {fee_cap}; nothing sent");
     }
     let max_fee = scale(fee.max_fee).min(fee_cap);
-    msg.execution.fee = Some(FeeDeclaration::new(payer, fee.gas_limit, fee.tip, max_fee));
-    let key = wallet.get_account_public_signing_key(claimer).expect("checked above");
-    let hash = msg.hash();
-    let witness = WitnessSet::from_raw_parts(vec![(Signature::new(key, &hash), PublicKey::new_from_private_key(key))]);
+    msg.fee = Some(FeeDeclaration::new(payer, fee.gas_limit, fee.tip, max_fee));
+    let key_type = wallet.current_key_type(claimer).await?;
+    let secret = wallet.storage().key_chain().pub_account_secret(claimer).expect("checked above");
+    let sender = Signer::new(secret, claimer_nonce, key_type, INITIAL_KEY_TYPE);
+    let zone = crate::signing_zone(wallet).await?;
+    let witness = half_sign_witness(&msg, &zone, &sender, payer, payer_next_key);
     Ok(HalfSigned { tx: PublicTransaction::new(msg, witness), gas: fee.gas_limit, max_fee, cycles })
 }
 
 /// The relayed version of a call, signed by its sender, NOT measured first: the relay's own caps
 /// as gas and max fee. Only for probes of the relay's refusals (`burn --relay --no-precheck`): a
 /// call that would revert is refused by the relay's simulation, never sent.
-pub async fn build_unmeasured(wallet: &mut WalletCore<SequencerClient>, accounts: Vec<AccountMention>, message: Vec<u8>, payer: AccountId, gas: u64, max_fee: u128) -> Result<HalfSigned> {
-    let sender = accounts.first().ok_or_else(|| anyhow!("no accounts"))?.actor().account_id;
-    if sender == payer {
+pub async fn build_unmeasured(
+    wallet: &mut WalletCore<SequencerClient>,
+    accounts: Vec<AccountMention>,
+    message: Vec<u8>,
+    payer: AccountId,
+    payer_next_key: SigningKeyState,
+    gas: u64,
+    max_fee: u128,
+) -> Result<HalfSigned> {
+    let sender_id = accounts.first().ok_or_else(|| anyhow!("no accounts"))?.actor().account_id;
+    if sender_id == payer {
         bail!("the relay's payer is the sender itself");
     }
-    let nonces = wallet.get_accounts_nonces(&[sender, payer]).await?;
-    let nonces: BTreeMap<_, _> = [(sender, nonces[0]), (payer, nonces[1])].into_iter().collect();
+    let nonces = wallet.get_accounts_nonces(&[sender_id, payer]).await?;
+    let sender_nonce = nonces[0];
+    let nonces: BTreeMap<_, _> = [(sender_id, sender_nonce), (payer, nonces[1])].into_iter().collect();
     let msg = relayed_message(&accounts, message, nonces, FeeDeclaration::new(payer, gas, 0, max_fee))?;
-    let key = wallet.get_account_public_signing_key(sender).ok_or_else(|| anyhow!("{sender} is not a public account of this wallet"))?;
-    let hash = msg.hash();
-    let witness = WitnessSet::from_raw_parts(vec![(Signature::new(key, &hash), PublicKey::new_from_private_key(key))]);
+    let key_type = wallet.current_key_type(sender_id).await?;
+    let secret = wallet
+        .storage()
+        .key_chain()
+        .pub_account_secret(sender_id)
+        .ok_or_else(|| anyhow!("{sender_id} is not a public account of this wallet"))?;
+    let sender = Signer::new(secret, sender_nonce, key_type, INITIAL_KEY_TYPE);
+    let zone = crate::signing_zone(wallet).await?;
+    let witness = half_sign_witness(&msg, &zone, &sender, payer, payer_next_key);
     Ok(HalfSigned { tx: PublicTransaction::new(msg, witness), gas, max_fee, cycles: 0 })
 }
 
-/// The relay's payer and caps (`GET <relay>/info`).
+/// What `GET <relay>/info` (`bridge_relayInfo`) returns.
+pub struct RelayInfo {
+    pub payer: AccountId,
+    pub payer_next_key: SigningKeyState,
+    pub max_gas: u64,
+    pub max_fee: u128,
+    /// The zone the relay's payer signs for (LEZ v0.4.1 relays publish it as `zone_id`, 64 hex);
+    /// `None` from an older relay. A claimer refuses a relay whose zone is not its own.
+    pub zone_id: Option<[u8; 32]>,
+}
+
 /// One JSON-RPC call to the chain's endpoint; the result, or the error's message.
 async fn rpc(url: &url::Url, method: &str, params: Value) -> Result<Value> {
     let body = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params }).to_string();
@@ -229,8 +329,8 @@ async fn rpc(url: &url::Url, method: &str, params: Value) -> Result<Value> {
     Ok(v["result"].clone())
 }
 
-/// The relay's payer and caps.
-pub async fn info(relay: &Relay) -> Result<(AccountId, u64, u128)> {
+/// The relay's payer, next signing key, and caps.
+pub async fn info(relay: &Relay) -> Result<RelayInfo> {
     let v = match relay {
         Relay::Rpc(u) => rpc(u, "bridge_relayInfo", json!([])).await?,
         Relay::Direct(u) => {
@@ -239,9 +339,21 @@ pub async fn info(relay: &Relay) -> Result<(AccountId, u64, u128)> {
         }
     };
     let payer: AccountId = v["payer"].as_str().ok_or_else(|| anyhow!("the relay names no payer"))?.parse().map_err(|e| anyhow!("relay payer: {e:?}"))?;
+    let nk_text = v["payer_next_key"]
+        .as_str()
+        .ok_or_else(|| anyhow!("the relay names no payer_next_key (required for LEZ v0.4 co-signing)"))?;
+    let payer_next_key: SigningKeyState = nk_text
+        .trim()
+        .trim_start_matches("0x")
+        .parse()
+        .map_err(|e| anyhow!("relay payer_next_key: {e}"))?;
     let max_gas = v["max_gas"].as_u64().ok_or_else(|| anyhow!("the relay names no max_gas"))?;
     let max_fee: u128 = v["max_fee"].as_str().unwrap_or_default().parse().context("the relay's max_fee")?;
-    Ok((payer, max_gas, max_fee))
+    let zone_id = match v.get("zone_id").and_then(Value::as_str) {
+        None | Some("") => None,
+        Some(z) => Some(crate::hex32(z).context("the relay's zone_id")?),
+    };
+    Ok(RelayInfo { payer, payer_next_key, max_gas, max_fee, zone_id })
 }
 
 /// Longest wait on a "busy" answer before the caller rebuilds and sends again.
@@ -338,10 +450,13 @@ fn refusal_json(r: &Refusal) -> Value {
 }
 
 /// The checks every half-signed transaction the relay pays for must pass, whatever it calls: a
-/// strict decode, exactly one signature (the sender's, valid), the signers and nonces exactly the
-/// sender and the payer, no promotions or admission evidence, the payer's fee within the caps and
-/// no tip, no declared actor of the payer's account. Returns the transaction and the sender.
-fn half_signed(bytes: &[u8], payer: AccountId, max_gas: u64, max_fee: u128, who: &str) -> std::result::Result<(PublicTransaction, AccountId), Refusal> {
+/// strict decode, two witness entries in `nonces` order (the sender's signed and well-formed, the
+/// payer's `auth_data` empty), the signers and nonces exactly the sender and the payer, no
+/// promotions, private signers, or admission evidence, the payer's fee within the caps and no tip,
+/// no declared actor of the payer's account, and no `Authority::Signer` on any non-sender actor.
+/// For a nonce-0 sender, verifies the signature right here against the embedded initial key; for a
+/// nonzero nonce, `verify_sender_on_chain` checks it against the on-chain signing key.
+fn half_signed(bytes: &[u8], zone: &[u8; 32], payer: AccountId, max_gas: u64, max_fee: u128, who: &str) -> std::result::Result<(PublicTransaction, AccountId), Refusal> {
     if bytes.len() > MAX_TX_BYTES {
         return refuse(format!("transaction is {} bytes, more than {MAX_TX_BYTES}", bytes.len()));
     }
@@ -349,28 +464,51 @@ fn half_signed(bytes: &[u8], payer: AccountId, max_gas: u64, max_fee: u128, who:
         return refuse("not a public transaction (strict decode failed)");
     };
     let m = tx.message();
-    let w = tx.witness_set().signatures_and_public_keys();
-    if w.len() != 1 {
-        return refuse(format!("expected exactly the {who}'s signature, found {}", w.len()));
+    if m.nonces.len() != 2 || !m.nonces.contains_key(&payer) {
+        return refuse(format!("the signers must be exactly the {who} and the relay's payer"));
     }
-    if !tx.witness_set().is_valid_for(m) {
-        return refuse(format!("the {who}'s signature does not verify"));
-    }
-    let sender = AccountId::from(&w[0].1);
+    let keys: Vec<AccountId> = m.nonces.keys().copied().collect();
+    let (sender, sender_idx, payer_idx) = if keys[0] == payer { (keys[1], 1, 0) } else { (keys[0], 0, 1) };
     if sender == payer {
         return refuse(format!("the {who} is the relay's payer"));
+    }
+    let entries = tx.witness_set().entries();
+    if entries.len() != 2 {
+        return refuse(format!("expected exactly 2 witness entries (the {who} and payer placeholder), found {}", entries.len()));
+    }
+    if !entries[payer_idx].auth_data.is_empty() {
+        return refuse(format!("expected only the {who}'s signature; the payer's slot must be empty"));
+    }
+    if entries[sender_idx].auth_data.is_empty() {
+        return refuse(format!("the {who}'s signature is missing"));
+    }
+    if !is_well_formed(sender, &entries[sender_idx].auth_data) {
+        return refuse(format!("the {who}'s signature is malformed"));
+    }
+    if m.nonces[&sender] == Nonce(0) {
+        let next_keys: Vec<SigningKeyState> = entries.iter().map(|e| e.next).collect();
+        let mwk = crate::network::mwk(m, zone, &next_keys);
+        let Ok((current, rest)) = current_key(None, sender, &entries[sender_idx].auth_data) else {
+            return refuse(format!("the {who}'s initial key does not match its account id"));
+        };
+        if authenticate(&current, &mwk, rest, &entries[sender_idx].next).is_err() {
+            return refuse(format!("the {who}'s signature does not verify"));
+        }
     }
     let both: BTreeSet<AccountId> = [sender, payer].into_iter().collect();
     if !m.public_context.promotions.is_empty() {
         return refuse("promotions are not allowed");
     }
-    if m.public_context.authorized_accounts != both || m.nonces.keys().copied().collect::<BTreeSet<_>>() != both {
+    if !m.public_context.private_signers.is_empty() {
+        return refuse("private signers are not allowed");
+    }
+    if m.public_context.authorized_accounts != both {
         return refuse(format!("the signers must be exactly the {who} and the relay's payer"));
     }
     if !m.admission_evidence.is_empty() {
         return refuse("admission evidence is not allowed");
     }
-    let Some(fee) = m.execution.fee else { return refuse("no fee declaration") };
+    let Some(fee) = m.fee else { return refuse("no fee declaration") };
     if fee.payer != payer {
         return refuse("the fee payer is not the relay's payer");
     }
@@ -383,15 +521,51 @@ fn half_signed(bytes: &[u8], payer: AccountId, max_gas: u64, max_fee: u128, who:
     if fee.max_fee > max_fee {
         return refuse(format!("max_fee {} is more than {max_fee}", fee.max_fee));
     }
-    if m.public_context.actors.iter().any(|a| a.account_id == payer) {
+    if m.public_context.actors.keys().any(|a| a.account_id == payer) {
         return refuse("the transaction declares an actor of the relay's payer");
+    }
+    if m.public_context.actors.iter().any(|(a, auth)| *auth == Authority::Signer && a.account_id != sender) {
+        return refuse(format!("only the {who}'s actors may carry signer authority"));
     }
     Ok((tx, sender))
 }
 
+/// Verifies the sender's signature against the chain's current signing key state (for nonce 0,
+/// against the initial key embedded in `auth_data`; for nonzero nonce, against the `signature`
+/// system program's stored `SigningKeyState`).
+async fn verify_sender_on_chain(
+    wallet: &WalletCore<SequencerClient>,
+    tx: &PublicTransaction,
+    sender: AccountId,
+    sender_nonce: Nonce,
+    who: &str,
+) -> std::result::Result<(), Refusal> {
+    let m = tx.message();
+    let entries = tx.witness_set().entries();
+    let sender_idx = m.nonces.keys().position(|id| *id == sender).expect("checked");
+    let stored = if sender_nonce == Nonce(0) {
+        None
+    } else {
+        let raw = crate::public_state(wallet, sender, signature_program_id()).await.map_err(internal)?;
+        let key = SigningKeyState::decode(&ActorState::from(raw))
+            .map_err(|_| Refusal { reason: format!("the {who}'s on-chain signing key does not decode"), ..Refusal::default() })?;
+        Some(key)
+    };
+    let next_keys: Vec<SigningKeyState> = entries.iter().map(|e| e.next).collect();
+    let zone = crate::signing_zone(wallet).await.map_err(internal)?;
+    let mwk = crate::network::mwk(&m, &zone, &next_keys);
+    let Ok((current, rest)) = current_key(stored, sender, &entries[sender_idx].auth_data) else {
+        return refuse(format!("the {who}'s signature does not match its current signing key"));
+    };
+    if authenticate(&current, &mwk, rest, &entries[sender_idx].next).is_err() {
+        return refuse(format!("the {who}'s signature does not verify"));
+    }
+    Ok(())
+}
+
 /// Strict decode of a half-signed claim; checks that need no chain state.
-pub fn decode(bytes: &[u8], bridge: AccountId, payer: AccountId, max_gas: u64, max_fee: u128) -> std::result::Result<(PublicTransaction, AccountId, Instruction), Refusal> {
-    let (tx, claimer) = half_signed(bytes, payer, max_gas, max_fee, "claimer")?;
+pub fn decode(bytes: &[u8], zone: &[u8; 32], bridge: AccountId, payer: AccountId, max_gas: u64, max_fee: u128) -> std::result::Result<(PublicTransaction, AccountId, Instruction), Refusal> {
+    let (tx, claimer) = half_signed(bytes, zone, payer, max_gas, max_fee, "claimer")?;
     let m = tx.message();
     if m.execution.root.to != Actor::new(claimer, bridge) {
         return refuse("the transaction does not call the claimer's actor of this bridge");
@@ -420,8 +594,8 @@ pub struct Burn {
 /// state. The root call is the burner's actor of the token program with exactly
 /// `BurnWithNotice { definition, amount, notify: Actor(config PDA of this bridge, this bridge), memo }`,
 /// and the declared actors are exactly the burner's token actor, the definition's and the config's.
-pub fn decode_burn(bytes: &[u8], bridge: AccountId, token_program: AccountId, payer: AccountId, max_gas: u64, max_fee: u128) -> std::result::Result<Burn, Refusal> {
-    let (tx, burner) = half_signed(bytes, payer, max_gas, max_fee, "burner")?;
+pub fn decode_burn(bytes: &[u8], zone: &[u8; 32], bridge: AccountId, token_program: AccountId, payer: AccountId, max_gas: u64, max_fee: u128) -> std::result::Result<Burn, Refusal> {
+    let (tx, burner) = half_signed(bytes, zone, payer, max_gas, max_fee, "burner")?;
     let m = tx.message();
     if m.execution.root.to != Actor::new(burner, token_program) {
         return refuse("the transaction does not call the burner's actor of this bridge's token program");
@@ -432,7 +606,13 @@ pub fn decode_burn(bytes: &[u8], bridge: AccountId, token_program: AccountId, pa
     if notify != Actor::new(config_address(&bridge), bridge) {
         return refuse("the burn does not notify this bridge's config");
     }
-    let expected: BTreeSet<Actor> = [Actor::new(burner, token_program), Actor::new(definition, token_program), Actor::new(config_address(&bridge), bridge)].into_iter().collect();
+    let expected: BTreeMap<Actor, Authority> = [
+        (Actor::new(burner, token_program), Authority::Signer),
+        (Actor::new(definition, token_program), Authority::None),
+        (Actor::new(config_address(&bridge), bridge), Authority::None),
+    ]
+    .into_iter()
+    .collect();
     if m.public_context.actors != expected {
         return refuse("the declared accounts are not exactly a public burn's");
     }
@@ -452,9 +632,10 @@ pub async fn cosign_burn(
     max_fee: u128,
     submit: bool,
 ) -> std::result::Result<Value, Refusal> {
-    let b = decode_burn(bytes, bridge, token_program, payer, max_gas, max_fee)?;
+    let zone = crate::signing_zone(wallet).await.map_err(internal)?;
+    let b = decode_burn(bytes, &zone, bridge, token_program, payer, max_gas, max_fee)?;
     let m = b.tx.message().clone();
-    let fee = m.execution.fee.expect("checked");
+    let fee = m.fee.expect("checked");
     let config: Config = borsh::from_slice(&crate::public_state(wallet, config_address(&bridge), bridge).await.map_err(internal)?)
         .map_err(|_| Refusal { reason: "the bridge has no config".into(), ..Refusal::default() })?;
     if config.token_program != token_program {
@@ -477,9 +658,10 @@ pub async fn cosign_burn(
     if m.nonces.get(&b.burner) != Some(&chain[0]) || m.nonces.get(&payer) != Some(&chain[1]) {
         return Err(Refusal { reason: "stale nonce: rebuild the burn and send it again".into(), retry: true, ..Refusal::default() });
     }
+    verify_sender_on_chain(wallet, &b.tx, b.burner, chain[0], "burner").await?;
     let mut states = HashMap::new();
     let mut admitted: BTreeSet<AccountId> = [b.burner, payer].into_iter().collect();
-    for actor in &m.public_context.actors {
+    for actor in m.public_context.actors.keys() {
         let view = wallet.get_account_view(*actor).await.map_err(internal)?;
         if view.is_some() {
             admitted.insert(actor.account_id);
@@ -516,20 +698,38 @@ pub async fn cosign_burn(
     if !submit {
         return Ok(summary);
     }
-    summary["tx_hash"] = json!(sign_and_send(wallet, sequencer, &b.tx, payer).await?);
+    summary["tx_hash"] = json!(sign_and_send(wallet, sequencer, &b.tx, payer, chain[1]).await?);
     Ok(summary)
 }
 
 /// The payer's signature added to a checked half-signed transaction, then the submission.
-async fn sign_and_send(wallet: &WalletCore<SequencerClient>, sequencer: &str, tx: &PublicTransaction, payer: AccountId) -> std::result::Result<String, Refusal> {
-    let Some(key) = wallet.get_account_public_signing_key(payer) else {
+async fn sign_and_send(
+    wallet: &WalletCore<SequencerClient>,
+    sequencer: &str,
+    tx: &PublicTransaction,
+    payer: AccountId,
+    payer_nonce: Nonce,
+) -> std::result::Result<String, Refusal> {
+    let Some(secret) = wallet.storage().key_chain().pub_account_secret(payer) else {
         return Err(Refusal { reason: "relay misconfigured: the payer's key is not in its wallet".into(), ..Refusal::default() });
     };
+    let key_type = wallet.current_key_type(payer).await.map_err(internal)?;
+    let payer_signer = Signer::new(secret, payer_nonce, key_type, INITIAL_KEY_TYPE);
     let m = tx.message().clone();
-    let hash = m.hash();
-    let mut sigs = tx.witness_set().signatures_and_public_keys().to_vec();
-    sigs.push((Signature::new(key, &hash), PublicKey::new_from_private_key(key)));
-    let full = PublicTransaction::new(m, WitnessSet::from_raw_parts(sigs));
+    let payer_idx = m.nonces.keys().position(|id| *id == payer).expect("checked");
+    let mut entries = tx.witness_set().entries().to_vec();
+    if entries[payer_idx].next != payer_signer.next() {
+        return Err(Refusal {
+            reason: "stale nonce: payer next key changed; rebuild and send again".into(),
+            retry: true,
+            ..Refusal::default()
+        });
+    }
+    let next_keys: Vec<SigningKeyState> = entries.iter().map(|e| e.next).collect();
+    let zone = crate::signing_zone(wallet).await.map_err(internal)?;
+    let mwk = crate::network::mwk(&m, &zone, &next_keys);
+    entries[payer_idx].auth_data = payer_signer.auth_data(&mwk);
+    let full = PublicTransaction::new(m, WitnessSet::from_raw_parts(entries));
     if full.check_stateless().is_err() {
         return Err(Refusal { reason: "relay error: the co-signed transaction fails the stateless check".into(), ..Refusal::default() });
     }
@@ -555,10 +755,11 @@ pub async fn cosign(
     max_fee: u128,
     submit: bool,
 ) -> std::result::Result<Value, Refusal> {
-    let (tx, claimer, ins) = decode(bytes, bridge, payer, max_gas, max_fee)?;
+    let zone = crate::signing_zone(wallet).await.map_err(internal)?;
+    let (tx, claimer, ins) = decode(bytes, &zone, bridge, payer, max_gas, max_fee)?;
     let Instruction::Claim { eth_token, denom_index, denom, root, leaf_index, path, secret, cfg_id, .. } = ins else { unreachable!() };
     let m = tx.message().clone();
-    let fee = m.execution.fee.expect("checked");
+    let fee = m.fee.expect("checked");
 
     let config: Config = borsh::from_slice(&crate::public_state(wallet, config_address(&bridge), bridge).await.map_err(internal)?)
         .map_err(|_| Refusal { reason: "the bridge has no config".into(), ..Refusal::default() })?;
@@ -583,7 +784,9 @@ pub async fn cosign(
     ]
     .into_iter()
     .collect();
-    if m.public_context.actors != expected {
+    if m.public_context.actors.keys().copied().collect::<BTreeSet<_>>() != expected
+        || m.public_context.actors.get(&Actor::new(claimer, bridge)) != Some(&Authority::Signer)
+    {
         return refuse("the declared accounts are not exactly a public claim's");
     }
 
@@ -592,6 +795,7 @@ pub async fn cosign(
     if m.nonces.get(&claimer) != Some(&chain[0]) || m.nonces.get(&payer) != Some(&chain[1]) {
         return Err(Refusal { reason: "stale nonce: rebuild the claim and send it again".into(), retry: true, ..Refusal::default() });
     }
+    verify_sender_on_chain(wallet, &tx, claimer, chain[0], "claimer").await?;
 
     // The CLI's own pre-checks (the same words a claimer sees).
     let plan = crate::ClaimPlan {
@@ -618,7 +822,7 @@ pub async fn cosign(
     // accounts settlement admits (signers and accounts already on chain), the programs deployed.
     let mut states = HashMap::new();
     let mut admitted: BTreeSet<AccountId> = [claimer, payer].into_iter().collect();
-    for actor in &m.public_context.actors {
+    for actor in m.public_context.actors.keys() {
         let view = wallet.get_account_view(*actor).await.map_err(internal)?;
         if view.is_some() {
             admitted.insert(actor.account_id);
@@ -659,24 +863,7 @@ pub async fn cosign(
     if !submit {
         return Ok(summary);
     }
-    let Some(key) = wallet.get_account_public_signing_key(payer) else {
-        return Err(Refusal { reason: "relay misconfigured: the payer's key is not in its wallet".into(), ..Refusal::default() });
-    };
-    let hash = m.hash();
-    let mut sigs = tx.witness_set().signatures_and_public_keys().to_vec();
-    sigs.push((Signature::new(key, &hash), PublicKey::new_from_private_key(key)));
-    let full = PublicTransaction::new(m, WitnessSet::from_raw_parts(sigs));
-    if full.check_stateless().is_err() {
-        return Err(Refusal { reason: "relay error: the co-signed transaction fails the stateless check".into(), ..Refusal::default() });
-    }
-    let client = sequencer_service_rpc::SequencerClientBuilder::default().build(sequencer).map_err(|e| internal(anyhow!("{e}")))?;
-    let full = LeeTransaction::Public(full);
-    let local_hash = full.hash();
-    let tx_hash = match sequencer_service_rpc::RpcClient::send_transaction(&client, full).await {
-        Ok(hash) => hash,
-        Err(e) => return Err(send_refusal(e, &local_hash)),
-    };
-    summary["tx_hash"] = json!(tx_hash.to_string());
+    summary["tx_hash"] = json!(sign_and_send(wallet, sequencer, &tx, payer, chain[1]).await?);
     Ok(summary)
 }
 
@@ -743,6 +930,8 @@ mod tests {
     use super::*;
 
     const DEMO: &str = "https://lez.nameswallet.app/";
+    /// The signing zone these unit tests sign and check under (LEZ v0.4.1 binds every signature to it).
+    const Z: [u8; 32] = [0x5a; 32];
 
     #[test]
     fn relay_is_the_chain_endpoint_or_a_loopback_relay() {
@@ -766,15 +955,15 @@ mod tests {
     fn garbage_and_oversized_input_is_refused_before_any_read() {
         let b = AccountId::new([1; 32]);
         let p = AccountId::new([2; 32]);
-        assert!(decode(&[0u8; 10], b, p, 1, 1).is_err());
-        assert!(decode(&vec![0u8; MAX_TX_BYTES + 1], b, p, 1, 1).unwrap_err().reason.contains("bytes"));
+        assert!(decode(&[0u8; 10], &Z, b, p, 1, 1).is_err());
+        assert!(decode(&vec![0u8; MAX_TX_BYTES + 1], &Z, b, p, 1, 1).unwrap_err().reason.contains("bytes"));
         assert_eq!(unhex("0x0aff").unwrap(), vec![10, 255]);
         assert!(unhex("0xzz").is_err());
     }
 
-    fn keyed(seed: u8) -> (lee::PrivateKey, AccountId) {
-        let k = lee::PrivateKey::try_new([seed; 32]).unwrap();
-        let id = AccountId::from(&PublicKey::new_from_private_key(&k));
+    fn keyed(seed: u8) -> (lee::signature::PublicAccountSecret, AccountId) {
+        let k = lee::signature::PublicAccountSecret::new([seed; 32]);
+        let id = lee::signature::public_account_id(&k);
         (k, id)
     }
 
@@ -790,14 +979,22 @@ mod tests {
             cfg_id: [0; 32],
             recipient_opening: opening,
         });
-        let mut actors = vec![Actor::new(claimer, bridge)];
-        actors.extend(extra_actor);
-        let nonces = [(claimer, Default::default()), (payer, Default::default())].into_iter().collect();
+        let mut actors = vec![(Actor::new(claimer, bridge), Authority::Signer)];
+        actors.extend(extra_actor.map(|a| (a, Authority::None)));
+        let nonces = [(claimer, Nonce(0)), (payer, Nonce(0))].into_iter().collect();
         Message::new(Actor::new(claimer, bridge), borsh::to_vec(&ins).unwrap(), actors, nonces, Some(FeeDeclaration::new(payer, gas, 0, 1000)), Vec::new())
     }
 
-    fn signed(m: Message, keys: &[&lee::PrivateKey]) -> Vec<u8> {
-        borsh::to_vec(&PublicTransaction::new(m.clone(), WitnessSet::for_message(&m, keys))).unwrap()
+    fn half_signed_tx(m: Message, sender_secret: &lee::signature::PublicAccountSecret, payer: AccountId, payer_next: SigningKeyState) -> Vec<u8> {
+        let sender = Signer::new(sender_secret, Nonce(0), INITIAL_KEY_TYPE, INITIAL_KEY_TYPE);
+        let witness = half_sign_witness(&m, &Z, &sender, payer, payer_next);
+        borsh::to_vec(&PublicTransaction::new(m, witness)).unwrap()
+    }
+
+    fn full_signed_tx(m: Message, secrets: &[&lee::signature::PublicAccountSecret]) -> Vec<u8> {
+        let signers: Vec<Signer> = secrets.iter().map(|s| Signer::new(s, Nonce(0), INITIAL_KEY_TYPE, INITIAL_KEY_TYPE)).collect();
+        let witness = crate::network::sign_witness(&m, &Z, &signers);
+        borsh::to_vec(&PublicTransaction::new(m, witness)).unwrap()
     }
 
     const VECTOR: &str = include_str!("../../../modules/lez_bridge/rust-lib/testdata/relayed-claim-v1.json");
@@ -810,8 +1007,7 @@ mod tests {
     /// into a message the way the names CLI does (`public_call.rs`, `CallInput::build` and
     /// `Built::message`: the signer's actor of the program as root, then each declared entry's
     /// actor in order without repeats, admission evidence only for entries marked `new`). Same
-    /// nonces and fee: the hashes, which both signatures cover, must be equal. The relay's own
-    /// decoder must take it too.
+    /// nonces and fee: the `message_with_keys` hashes, which both signatures cover, must be equal.
     #[test]
     fn the_wallet_s_build_of_the_module_s_call_is_claim_relay_s_transaction() {
         use lee_core::program::PdaSeed;
@@ -855,7 +1051,7 @@ mod tests {
             token_program,
             crate::pda(bridge, bc::root_seed(&root)),
         );
-        let nonces: BTreeMap<_, _> = [(claimer, Default::default()), (payer, Default::default())].into_iter().collect();
+        let nonces: BTreeMap<_, _> = [(claimer, Nonce(0)), (payer, Nonce(0))].into_iter().collect();
         let gas = i["gas_limit"].as_u64().unwrap();
         let max_fee: u128 = i["max_fee"].as_str().unwrap().parse().unwrap();
         let cli = relayed_message(&accounts, message.clone(), nonces.clone(), FeeDeclaration::new(payer, gas, 0, max_fee)).unwrap();
@@ -865,7 +1061,7 @@ mod tests {
         assert_eq!(unhex(call["message"].as_str().unwrap()).unwrap(), message, "the module's message bytes are claim's");
         let program = id(&call["program"]);
         let root_actor = Actor::new(claimer, program);
-        let mut actors = vec![root_actor];
+        let mut actors = vec![(root_actor, Authority::Signer)];
         for entry in call["accounts"].as_array().unwrap() {
             assert_ne!(entry["new"], true, "no admission evidence: the relay refuses it");
             let actor_program = entry.get("program").map_or(program, id);
@@ -877,8 +1073,9 @@ mod tests {
                 None => id(&entry["account"]),
             };
             let actor = Actor::new(account, actor_program);
-            if !actors.contains(&actor) {
-                actors.push(actor);
+            let auth = if account == claimer { Authority::Signer } else { Authority::None };
+            if !actors.iter().any(|(a, _)| *a == actor) {
+                actors.push((actor, auth));
             }
         }
         let fee = &call["fee"];
@@ -889,7 +1086,11 @@ mod tests {
             fee["max_fee"].as_str().unwrap().parse().unwrap(),
         );
         let built = Message::new(root_actor, unhex(call["message"].as_str().unwrap()).unwrap(), actors, nonces, Some(wallet_fee), Vec::new());
-        assert_eq!(built.hash(), cli.hash(), "the wallet signs claim --relay's transaction");
+        let next_keys = [
+            SigningKeyState { key_type: KeyType::Schnorr, key_commitment: [1; 32] },
+            SigningKeyState { key_type: KeyType::Schnorr, key_commitment: [2; 32] },
+        ];
+        assert_eq!(crate::network::mwk(&built, &Z, &next_keys), crate::network::mwk(&cli, &Z, &next_keys), "the wallet signs claim --relay's transaction");
         assert_eq!(borsh::to_vec(&built).unwrap(), borsh::to_vec(&cli).unwrap());
     }
 
@@ -897,24 +1098,29 @@ mod tests {
     fn the_decoder_takes_only_a_half_signed_public_claim_paid_by_the_relay() {
         let (ck, c) = keyed(3);
         let (pk, p) = keyed(4);
+        let p_next = key_state(&pk, INITIAL_KEY_TYPE, Nonce(1));
         let b = AccountId::new([9; 32]);
-        let ok = signed(claim_message(c, p, b, None, None, 100), &[&ck]);
-        assert!(decode(&ok, b, p, 100, 1000).is_ok());
-        let why = |bytes: &[u8]| decode(bytes, b, p, 100, 1000).unwrap_err().reason;
-        assert!(why(&signed(claim_message(c, p, b, None, None, 101), &[&ck])).contains("declared gas"));
-        assert!(decode(&ok, b, p, 100, 999).unwrap_err().reason.contains("max_fee"));
-        assert!(why(&signed(claim_message(c, p, b, Some([1; 32]), None, 100), &[&ck])).contains("private claim"));
-        assert!(why(&signed(claim_message(c, p, b, None, Some(Actor::new(p, AccountId::new([0; 32]))), 100), &[&ck])).contains("payer"));
-        assert!(why(&signed(claim_message(c, p, b, None, None, 100), &[&ck, &pk])).contains("exactly the claimer"));
-        // Signed by someone other than the claimer named in the message: the signer set differs.
+        let ok = half_signed_tx(claim_message(c, p, b, None, None, 100), &ck, p, p_next);
+        assert!(decode(&ok, &Z, b, p, 100, 1000).is_ok());
+        let why = |bytes: &[u8]| decode(bytes, &Z, b, p, 100, 1000).unwrap_err().reason;
+        assert!(why(&half_signed_tx(claim_message(c, p, b, None, None, 101), &ck, p, p_next)).contains("declared gas"));
+        assert!(decode(&ok, &Z, b, p, 100, 999).unwrap_err().reason.contains("max_fee"));
+        // LEZ v0.4.1 binds the signature to the zone: the same bytes checked under another zone fail.
+        if crate::network::SIGNS_ZONE {
+            assert!(decode(&ok, &[0u8; 32], b, p, 100, 1000).unwrap_err().reason.contains("does not verify"));
+        }
+        assert!(why(&half_signed_tx(claim_message(c, p, b, Some([1; 32]), None, 100), &ck, p, p_next)).contains("private claim"));
+        assert!(why(&half_signed_tx(claim_message(c, p, b, None, Some(Actor::new(p, AccountId::new([0; 32]))), 100), &ck, p, p_next)).contains("payer"));
+        assert!(why(&full_signed_tx(claim_message(c, p, b, None, None, 100), &[&ck, &pk])).contains("payer's slot must be empty"));
+        // Signed by someone other than the claimer named in the message: initial key does not match account id.
         let (sk, _) = keyed(5);
-        assert!(why(&signed(claim_message(c, p, b, None, None, 100), &[&sk])).contains("signers"));
+        assert!(why(&half_signed_tx(claim_message(c, p, b, None, None, 100), &sk, p, p_next)).contains("malformed"));
         // Trailing bytes after a valid transaction.
         let mut long = ok.clone();
         long.push(0);
         assert!(why(&long).contains("strict decode"));
         // Another bridge.
-        assert!(decode(&ok, AccountId::new([8; 32]), p, 100, 1000).is_err());
+        assert!(decode(&ok, &Z, AccountId::new([8; 32]), p, 100, 1000).is_err());
     }
 
     #[test]
@@ -994,9 +1200,11 @@ mod tests {
         );
         assert_eq!(config_address(&bridge).to_string(), e["config_pda"].as_str().unwrap());
         let (bk, burner) = keyed(6);
-        let build = |msg: Vec<u8>, entries: &[Value], root_program: AccountId| -> Message {
+        let (pk, payer_keyed) = keyed(7);
+        let payer_next = key_state(&pk, INITIAL_KEY_TYPE, Nonce(1));
+        let build = |msg: Vec<u8>, entries: &[Value], root_program: AccountId, use_payer: AccountId| -> Message {
             let root = Actor::new(burner, root_program);
-            let mut actors = vec![root];
+            let mut actors = vec![(root, Authority::Signer)];
             for entry in entries {
                 let p = entry.get("program").map_or(root_program, id);
                 let account = match entry.get("seed") {
@@ -1004,47 +1212,52 @@ mod tests {
                     None => id(&entry["account"]),
                 };
                 let a = Actor::new(account, p);
-                if !actors.contains(&a) {
-                    actors.push(a);
+                if !actors.iter().any(|(x, _)| *x == a) {
+                    actors.push((a, Authority::None));
                 }
             }
             let fee = &call["fee"];
-            let nonces = [(burner, Default::default()), (payer, Default::default())].into_iter().collect();
-            Message::new(root, msg, actors, nonces, Some(FeeDeclaration::new(payer, fee["gas_limit"].as_u64().unwrap(), 0, fee["max_fee"].as_str().unwrap().parse().unwrap())), Vec::new())
+            let nonces = [(burner, Nonce(0)), (use_payer, Nonce(0))].into_iter().collect();
+            Message::new(root, msg, actors, nonces, Some(FeeDeclaration::new(use_payer, fee["gas_limit"].as_u64().unwrap(), 0, fee["max_fee"].as_str().unwrap().parse().unwrap())), Vec::new())
         };
         let entries = call["accounts"].as_array().unwrap().clone();
-        let ok = signed(build(message.clone(), &entries, id(&call["program"])), &[&bk]);
-        let b = decode_burn(&ok, bridge, tp, payer, 250_000, 2_500_000).unwrap_or_else(|r| panic!("{}", r.reason));
+        let ok = half_signed_tx(build(message.clone(), &entries, id(&call["program"]), payer), &bk, payer, payer_next);
+        let b = decode_burn(&ok, &Z, bridge, tp, payer, 250_000, 2_500_000).unwrap_or_else(|r| panic!("{}", r.reason));
         assert_eq!((b.burner, b.definition, b.amount, b.exit), (burner, definition, denom, exit));
-        let why = |bytes: &[u8]| decode_burn(bytes, bridge, tp, payer, 250_000, 2_500_000).err().map(|r| r.reason).unwrap_or_default();
+        let why = |bytes: &[u8]| decode_burn(bytes, &Z, bridge, tp, payer, 250_000, 2_500_000).err().map(|r| r.reason).unwrap_or_default();
         // To another bridge's config.
         let other = AccountId::new([5; 32]);
         let m2 = borsh::to_vec(&TokenMessage::BurnWithNotice { definition, amount: denom, notify: Actor::new(config_address(&other), other), memo: exit }).unwrap();
-        assert!(why(&signed(build(m2, &entries, tp), &[&bk])).contains("notify"));
+        assert!(why(&half_signed_tx(build(m2, &entries, tp, payer), &bk, payer, payer_next)).contains("notify"));
         // A plain transfer, an extra actor, the bridge as root, a second signature, the payer's caps.
         let m3 = borsh::to_vec(&TokenMessage::Transfer { definition, to: other, amount: denom }).unwrap();
-        assert!(why(&signed(build(m3, &entries, tp), &[&bk])).contains("burn with notice"));
+        assert!(why(&half_signed_tx(build(m3, &entries, tp, payer), &bk, payer, payer_next)).contains("burn with notice"));
         let mut more = entries.clone();
         more.push(json!({ "account": other.to_string(), "program": tp.to_string() }));
-        assert!(why(&signed(build(message.clone(), &more, tp), &[&bk])).contains("exactly a public burn"));
-        assert!(why(&signed(build(message.clone(), &entries, bridge), &[&bk])).contains("token program"));
-        let (pk, _) = keyed(7);
-        assert!(why(&signed(build(message.clone(), &entries, tp), &[&bk, &pk])).contains("exactly"));
-        assert!(decode_burn(&ok, bridge, tp, payer, 1000, 2_500_000).is_err());
-        assert!(decode_burn(&ok, bridge, tp, payer, 250_000, 10).is_err());
+        assert!(why(&half_signed_tx(build(message.clone(), &more, tp, payer), &bk, payer, payer_next)).contains("exactly a public burn"));
+        assert!(why(&half_signed_tx(build(message.clone(), &entries, bridge, payer), &bk, payer, payer_next)).contains("token program"));
+        assert!(
+            decode_burn(&full_signed_tx(build(message.clone(), &entries, tp, payer_keyed), &[&bk, &pk]), &Z, bridge, tp, payer_keyed, 250_000, 2_500_000)
+                .err()
+                .expect("a full-signed burn is refused")
+                .reason
+                .contains("payer's slot must be empty")
+        );
+        assert!(decode_burn(&ok, &Z, bridge, tp, payer, 1000, 2_500_000).is_err());
+        assert!(decode_burn(&ok, &Z, bridge, tp, payer, 250_000, 10).is_err());
         // A claim is not a burn, and a burn is not a claim.
-        assert!(decode(&ok, bridge, payer, 250_000, 2_500_000).is_err());
+        assert!(decode(&ok, &Z, bridge, payer, 250_000, 2_500_000).is_err());
         // Trailing bytes, a tip, an actor of the payer, a missing actor.
         let mut long = ok.clone();
         long.push(0);
         assert!(why(&long).contains("strict decode"));
-        let mut tipped = build(message.clone(), &entries, tp);
-        tipped.execution.fee = Some(FeeDeclaration::new(payer, 120_000, 1, 2_500_000));
-        assert!(why(&signed(tipped, &[&bk])).contains("tip"));
+        let mut tipped = build(message.clone(), &entries, tp, payer);
+        tipped.fee = Some(FeeDeclaration::new(payer, 120_000, 1, 2_500_000));
+        assert!(why(&half_signed_tx(tipped, &bk, payer, payer_next)).contains("tip"));
         let mut with_payer = entries.clone();
         with_payer.push(json!({ "account": payer.to_string(), "program": "11111111111111111111111111111111" }));
-        assert!(why(&signed(build(message.clone(), &with_payer, tp), &[&bk])).contains("payer"));
-        assert!(why(&signed(build(message.clone(), &entries[..1], tp), &[&bk])).contains("exactly a public burn"));
+        assert!(why(&half_signed_tx(build(message.clone(), &with_payer, tp, payer), &bk, payer, payer_next)).contains("payer"));
+        assert!(why(&half_signed_tx(build(message.clone(), &entries[..1], tp, payer), &bk, payer, payer_next)).contains("exactly a public burn"));
     }
 
 }

@@ -1,0 +1,18 @@
+{
+  "_provenance": "Shape from eth::probe_eth_module_status against captured Sepolia eth_rpc_module 0.2.1 replies (head 0xbd332d, verified proxy off).",
+  "error": null,
+  "success": true,
+  "value": {
+    "chain_id": 11155111,
+    "loaded": true,
+    "chain_configured": true,
+    "verified_proxy": false,
+    "verified_proxy_mode": "off",
+    "verified_proxy_usable": false,
+    "head_block": 12399405,
+    "status": "ready",
+    "summary": "Loaded · chain 11155111 configured · verified proxy off · head block 12,399,405",
+    "detail": null,
+    "error": null
+  }
+}

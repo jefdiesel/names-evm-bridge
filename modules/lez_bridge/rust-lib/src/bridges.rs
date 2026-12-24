@@ -56,24 +56,25 @@ impl Bridge {
     }
 
     /// The whole file: `{added: [{id, code, added, label}], recipients: [{account, chain_id, address,
-    /// last_used}]}` (public data only).
-    fn bridges_store(&self) -> Value {
-        util::read_json(&self.bridges_file()).filter(Value::is_object).unwrap_or_else(|| json!({}))
+    /// last_used}]}` (public data only). Refuses to reset an existing unreadable/non-object file.
+    fn bridges_store(&self) -> Result<Value, String> {
+        Ok(util::read_json_object_strict(&self.bridges_file())?.unwrap_or_else(|| json!({})))
     }
 
     fn save_bridges_store(&self, v: &Value) -> Result<(), String> {
+        util::ensure_writable_json_object(&self.bridges_file())?;
         util::private_dir(&self.data).map_err(|e| e.to_string())?;
         util::write_private(&self.bridges_file(), serde_json::to_vec_pretty(v).unwrap_or_default().as_slice()).map_err(|e| format!("cannot save the bridge list: {e}"))
     }
 
     /// The stored entries `{id, code, added, label}`; unreadable ones are left out.
-    fn added_entries(&self) -> Vec<Value> {
-        self.bridges_store()["added"].as_array().cloned().unwrap_or_default()
+    fn added_entries(&self) -> Result<Vec<Value>, String> {
+        Ok(self.bridges_store()?["added"].as_array().cloned().unwrap_or_default())
     }
 
     /// Every added bridge, decoded again from its stored code.
     pub(crate) fn added_codes(&self) -> Vec<BridgeCode> {
-        self.added_entries().iter().filter_map(|e| BridgeCode::decode(e["code"].as_str()?).ok()).collect()
+        self.added_entries().unwrap_or_default().iter().filter_map(|e| BridgeCode::decode(e["code"].as_str()?).ok()).collect()
     }
 
     pub(crate) fn added_deployment(&self, name: &str) -> Option<Deployment> {
@@ -88,7 +89,7 @@ impl Bridge {
     }
 
     fn save_added(&self, list: &[Value]) -> Result<(), String> {
-        let mut v = self.bridges_store();
+        let mut v = self.bridges_store()?;
         v["added"] = json!(list);
         self.save_bridges_store(&v)
     }
@@ -100,7 +101,7 @@ impl Bridge {
     pub(crate) fn remember_recipient(&self, account: &str, chain_id: u64, recipient: &[u8; 20]) -> Result<(), String> {
         let account = written_account(account);
         let address = util::checksum_address(recipient);
-        let mut v = self.bridges_store();
+        let mut v = self.bridges_store()?;
         let mut list: Vec<Value> = v["recipients"].as_array().cloned().unwrap_or_default();
         list.retain(|x| !(x["account"] == account.as_str() && x["chain_id"].as_u64() == Some(chain_id) && x["address"] == address.as_str()));
         list.insert(0, json!({ "account": account, "chain_id": chain_id, "address": address, "last_used": now_ms() }));
@@ -111,10 +112,10 @@ impl Bridge {
 
     /// `send_back_recipients(account)`: the Ethereum addresses `account` sent back to before on this
     /// bridge's chain, newest first (`""`: every account's, for Settings). No chain read.
-    pub(crate) fn send_back_recipients_now(&self, account: &str) -> Value {
+    pub(crate) fn send_back_recipients_now(&self, account: &str) -> Result<Value, String> {
         let chain = self.deployment().chain_id;
         let want = if account.trim().is_empty() { None } else { Some(written_account(account)) };
-        let list: Vec<Value> = self.bridges_store()["recipients"]
+        let list: Vec<Value> = self.bridges_store()?["recipients"]
             .as_array()
             .cloned()
             .unwrap_or_default()
@@ -126,7 +127,7 @@ impl Bridge {
                 Some(json!({ "account": x["account"], "chain_id": chain, "address": text, "short": format!("{}…{}", &text[..6], &text[text.len() - 4..]), "last_used": x["last_used"] }))
             })
             .collect();
-        json!({ "recipients": list, "chain_id": chain })
+        Ok(json!({ "recipients": list, "chain_id": chain }))
     }
 
     /// `send_back_forget(account, address)`: removes a remembered address (every account's when
@@ -134,55 +135,60 @@ impl Bridge {
     pub(crate) fn send_back_forget_now(&mut self, account: &str, address: &str) -> Result<Value, String> {
         let a = util::checksum_address(&util::eth_address(address.trim())?);
         let who = if account.trim().is_empty() { None } else { Some(written_account(account)) };
-        let mut v = self.bridges_store();
+        let mut v = self.bridges_store()?;
         let mut list: Vec<Value> = v["recipients"].as_array().cloned().unwrap_or_default();
         list.retain(|x| !(x["address"] == a.as_str() && who.as_ref().is_none_or(|w| x["account"] == w.as_str())));
         v["recipients"] = json!(list);
         self.save_bridges_store(&v)?;
-        Ok(self.send_back_recipients_now(""))
+        self.send_back_recipients_now("")
     }
 
     /// How many things on this computer name deployment `d`: deposits, send-backs and claim jobs.
-    fn items_on(&self, d: &Deployment) -> usize {
-        let all = self.store().load();
+    fn items_on(&self, d: &Deployment) -> Result<usize, String> {
+        let all = self.store().load()?;
         let deposits = all["deposits"].as_array().map_or(0, |l| l.iter().filter(|x| x["deployment"] == d.name.as_str()).count());
         let sends = all["send_backs"].as_array().map_or(0, |l| l.iter().filter(|x| x["deployment"] == d.name.as_str()).count());
-        let jobs = self.wstate()["relayed_jobs"].as_array().map_or(0, |l| l.iter().filter(|j| j["meta"]["deployment"] == d.name.as_str() || j["meta"]["bridge"] == d.bridge_program.as_str()).count());
-        deposits + sends + jobs
+        let jobs = self.wstate()?["relayed_jobs"].as_array().map_or(0, |l| l.iter().filter(|j| j["meta"]["deployment"] == d.name.as_str() || j["meta"]["bridge"] == d.bridge_program.as_str()).count());
+        Ok(deposits + sends + jobs)
     }
 
     /// One row of the list: who it is, its vault, its four words (when it has a code).
-    fn bridge_row(&self, d: &Deployment) -> Value {
+    fn bridge_row(&self, d: &Deployment) -> Result<Value, String> {
         let code = BridgeCode::from_deployment(d).ok();
         let added = d.bridge["added"] == true;
-        let items = self.items_on(d);
+        let items = self.items_on(d)?;
         let current = d.name == self.deployment().name;
-        json!({
+        Ok(json!({
             "id": d.name, "label": if added { d.label.clone() } else { config::plain_label(&d.name) }, "kind": if added { "added" } else { "built in" },
             "current": current, "vault": util::checksum_address(&d.vault), "vault_short": short_addr(&d.vault), "chain_id": d.chain_id,
             "bridge_program": d.bridge_program,
             "words": code.as_ref().map(|c| crate::compare::words(&c.digest())), "words_text": code.as_ref().map(BridgeCode::words_text),
             "has_code": code.is_some(), "release": d.release, "release_note": d.release_note, "network": d.network,
             "endpoint_host": code.as_ref().map(BridgeCode::endpoint_host), "items": items, "removable": added && !current && items == 0,
-        })
+        }))
     }
 
     /// `bridges()`: the bridge new receives and send-backs use, and the list to choose from (the
     /// built-in ones with a code, the added ones). No chain read.
-    pub(crate) fn bridges_now(&self) -> Value {
-        let mut list: Vec<Value> = config::builtin_names()
+    pub(crate) fn bridges_now(&self) -> Result<Value, String> {
+        let added: Vec<BridgeCode> = self.added_entries()?.iter().filter_map(|e| BridgeCode::decode(e["code"].as_str()?).ok()).collect();
+        let mut list: Vec<Value> = Vec::new();
+        for d in config::builtin_names()
             .iter()
             .filter_map(|n| config::builtin(n))
             .filter(|d| d.bridge.is_object() || d.name == self.deployment().name)
-            .map(|d| self.bridge_row(&d))
-            .collect();
-        list.extend(self.added_codes().iter().map(|c| self.bridge_row(&c.to_deployment())));
+        {
+            list.push(self.bridge_row(&d)?);
+        }
+        for c in &added {
+            list.push(self.bridge_row(&c.to_deployment())?);
+        }
         if !list.iter().any(|r| r["current"] == true) {
-            list.push(self.bridge_row(self.deployment()));
+            list.push(self.bridge_row(self.deployment())?);
         }
         let active_row = list.iter().find(|r| r["current"] == true).cloned();
-        json!({ "active": self.deployment().name, "active_row": active_row, "list": list, "warning": ADD_WARNING,
-                "older": "Bridges v3 and v2 stay readable for their deposits; they can't pay out on Ethereum." })
+        Ok(json!({ "active": self.deployment().name, "active_row": active_row, "list": list, "warning": ADD_WARNING,
+                "older": "Bridges v3 and v2 stay readable for their deposits; they can't pay out on Ethereum." }))
     }
 
     /// `bridge_code(id)`: the code of a listed bridge, to give to someone (built-in v5/v4, or added).
@@ -238,14 +244,34 @@ impl Bridge {
             bad.push(differ("minimum release delay", delay, c.min_release_delay));
         }
         out.push(check("proofs", bad.is_empty(), if bad.is_empty() { "The vault's update and release proof images and its release delay are the code's.".to_owned() } else { format!("The vault doesn't match the code: {}.", bad.join("; ")) }));
-        // The gate in front of the verifier (updates only from its submitter).
+        // The gate in front of the verifier (v4/v5 submitter gate, or v8 L1SigGate committee gate).
         let verifier = Words(&call(&c.vault, "verifier()", &[])?).address(0)?;
         if c.gate == [0; 20] {
             out.push(check("gate", true, format!("The code names no update gate; the vault's verifier is {}.", short_addr(&verifier))));
         } else {
             let gate_image = if verifier == c.gate { w32(&c.gate, "UPDATE_IMAGE_ID()").ok() } else { None };
             let ok = verifier == c.gate && gate_image == Some(c.update_image);
-            out.push(check("gate", ok, if ok { format!("The vault's verifier is the code's update gate {}, for the same update image.", short_addr(&c.gate)) } else if verifier != c.gate { format!("The vault's verifier is {}, not the code's gate {}.", short_addr(&verifier), short_addr(&c.gate)) } else { "The gate checks another update image than the vault.".to_owned() }));
+            let committee_gate = if ok { crate::vault::probe_committee_gate_at(eth.as_ref(), &c.gate).ok().flatten() } else { None };
+            if ok {
+                self.cache_committee_gate(c.chain_id, c.vault, committee_gate.clone());
+            }
+            out.push(check(
+                "gate",
+                ok,
+                if let Some(cg) = committee_gate {
+                    format!(
+                        "The vault's verifier is the code's committee gate {} (contest window {}), for the same update image.",
+                        short_addr(&c.gate),
+                        crate::vault::hours_text(cg.contest_window_s)
+                    )
+                } else if ok {
+                    format!("The vault's verifier is the code's update gate {}, for the same update image.", short_addr(&c.gate))
+                } else if verifier != c.gate {
+                    format!("The vault's verifier is {}, not the code's gate {}.", short_addr(&verifier), short_addr(&c.gate))
+                } else {
+                    "The gate checks another update image than the vault.".to_owned()
+                },
+            ));
         }
         // The deposit desk, if any, must send into this vault.
         if c.desk == [0; 20] {
@@ -396,7 +422,7 @@ impl Bridge {
         }
         let id = v["id"].as_str().unwrap_or_default().to_owned();
         if v["builtin"] != true && v["added"] != true {
-            let mut list = self.added_entries();
+            let mut list = self.added_entries()?;
             if list.len() >= MAX_ADDED {
                 return Err(format!("This app keeps at most {MAX_ADDED} added bridges; remove one first."));
             }
@@ -408,7 +434,7 @@ impl Bridge {
             self.bridge_use_now(&id)?;
             v["current"] = json!(true);
         }
-        v["bridges"] = self.bridges_now();
+        v["bridges"] = self.bridges_now()?;
         Ok(v)
     }
 
@@ -419,7 +445,7 @@ impl Bridge {
         self.cfg.deployment = d;
         self.registry_cache = None;
         self.save()?;
-        Ok(self.bridges_now())
+        self.bridges_now()
     }
 
     /// `bridge_remove(id)`: forgets an added bridge, only when it isn't chosen and nothing on this
@@ -433,12 +459,12 @@ impl Bridge {
         if d.name == self.deployment().name {
             return Err("This is the bridge new receives use. Choose another one first, then remove it.".into());
         }
-        let n = self.items_on(&d);
+        let n = self.items_on(&d)?;
         if n > 0 {
             return Err(format!("{} on this computer {} made on this bridge, so it stays: removing it would leave {} unreadable.", util::count(n as u64, "thing", "things"), if n == 1 { "was" } else { "were" }, if n == 1 { "it" } else { "them" }));
         }
-        let list: Vec<Value> = self.added_entries().into_iter().filter(|e| e["id"] != id).collect();
+        let list: Vec<Value> = self.added_entries()?.into_iter().filter(|e| e["id"] != id).collect();
         self.save_added(&list)?;
-        Ok(self.bridges_now())
+        self.bridges_now()
     }
 }

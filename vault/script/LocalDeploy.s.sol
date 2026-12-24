@@ -24,6 +24,7 @@ contract LocalDeploy is Script {
             IRiscZeroVerifier(address(mv)),
             keccak256("g2"),
             keccak256("g3"),
+            keccak256("g4"),
             lezChainId,
             zoneId,
             programId,

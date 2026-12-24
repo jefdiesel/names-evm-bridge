@@ -22,6 +22,9 @@
     },
     "ethereum": {
       "admin": "0x37a46E7334Dd061E0C7E2298247EE9278d0d321F",
+      "admin_delay_s": 3600,
+      "admin_delay_text": "1 h",
+      "chain_id": 11155111,
       "deposits_frozen": false,
       "exits_possible": false,
       "fee_recipient": "0x37a46E7334Dd061E0C7E2298247EE9278d0d321F",
@@ -35,7 +38,9 @@
       },
       "min_release_delay_s": 86400,
       "pending_admin": "0x0000000000000000000000000000000000000000",
-      "releases_frozen": false
+      "reclaims_frozen": false,
+      "releases_frozen": false,
+      "vault": "0x8C8b2664De28e5287158db4DB65D448638871b74"
     },
     "lez": {
       "admin": "6iArKUXxhUJqS7kCaPNhwMWt3ro71PDyBj7jwAyE2VQV",
@@ -91,60 +96,84 @@
         "title": "Register a token on LEZ"
       },
       {
-        "available": false,
+        "available": true,
+        "from": "admin",
+        "from_address": "0x37a46E7334Dd061E0C7E2298247EE9278d0d321F",
+        "from_alt_address": null,
         "op": "eth_register_token",
-        "reason": "not available in this build: Ethereum admin transactions go through the Logos Ethereum module, which is not wired yet",
+        "reason": "Builds transaction steps to send from the vault admin (0x37a46E7334Dd061E0C7E2298247EE9278d0d321F).",
         "side": "ethereum",
-        "title": "Register or delist a token in the vault"
+        "title": "Register token"
       },
       {
-        "available": false,
+        "available": true,
+        "from": "admin",
+        "from_address": "0x37a46E7334Dd061E0C7E2298247EE9278d0d321F",
+        "from_alt_address": null,
         "op": "eth_set_fees",
-        "reason": "not available in this build: Ethereum admin transactions go through the Logos Ethereum module, which is not wired yet",
+        "reason": "Builds transaction steps to send from the vault admin (0x37a46E7334Dd061E0C7E2298247EE9278d0d321F).",
         "side": "ethereum",
-        "title": "Deposit and withdraw fees"
+        "title": "Fees"
       },
       {
-        "available": false,
+        "available": true,
+        "from": "admin",
+        "from_address": "0x37a46E7334Dd061E0C7E2298247EE9278d0d321F",
+        "from_alt_address": null,
         "op": "eth_set_caps",
-        "reason": "not available in this build: Ethereum admin transactions go through the Logos Ethereum module, which is not wired yet",
+        "reason": "Builds transaction steps to send from the vault admin (0x37a46E7334Dd061E0C7E2298247EE9278d0d321F).",
         "side": "ethereum",
-        "title": "Caps and cap window"
+        "title": "Token caps"
       },
       {
-        "available": false,
+        "available": true,
+        "from": "admin",
+        "from_address": "0x37a46E7334Dd061E0C7E2298247EE9278d0d321F",
+        "from_alt_address": null,
         "op": "eth_set_cap_weight",
-        "reason": "not available in this build: Ethereum admin transactions go through the Logos Ethereum module, which is not wired yet",
+        "reason": "Builds transaction steps to send from the vault admin (0x37a46E7334Dd061E0C7E2298247EE9278d0d321F).",
         "side": "ethereum",
-        "title": "Global cap weights"
+        "title": "Cap weight"
       },
       {
-        "available": false,
+        "available": true,
+        "from": "admin",
+        "from_address": "0x37a46E7334Dd061E0C7E2298247EE9278d0d321F",
+        "from_alt_address": null,
         "op": "eth_set_relay_menu",
-        "reason": "not available in this build: Ethereum admin transactions go through the Logos Ethereum module, which is not wired yet",
+        "reason": "Builds transaction steps to send from the vault admin (0x37a46E7334Dd061E0C7E2298247EE9278d0d321F).",
         "side": "ethereum",
-        "title": "Relay-fee menu"
+        "title": "Relay menu"
       },
       {
-        "available": false,
-        "op": "eth_set_delay",
-        "reason": "not available in this build: Ethereum admin transactions go through the Logos Ethereum module, which is not wired yet",
+        "available": true,
+        "from": "admin",
+        "from_address": "0x37a46E7334Dd061E0C7E2298247EE9278d0d321F",
+        "from_alt_address": null,
+        "op": "eth_set_release_delay",
+        "reason": "Builds transaction steps to send from the vault admin (0x37a46E7334Dd061E0C7E2298247EE9278d0d321F).",
         "side": "ethereum",
         "title": "Release delay"
       },
       {
-        "available": false,
+        "available": true,
+        "from": "freezer or admin",
+        "from_address": "0x37a46E7334Dd061E0C7E2298247EE9278d0d321F",
+        "from_alt_address": null,
         "op": "eth_freeze",
-        "reason": "not available in this build: Ethereum admin transactions go through the Logos Ethereum module, which is not wired yet",
+        "reason": "Builds transaction steps to send from the freezer / admin (0x37a46E7334Dd061E0C7E2298247EE9278d0d321F).",
         "side": "ethereum",
-        "title": "Freeze deposits or releases on Ethereum"
+        "title": "Freeze token"
       },
       {
-        "available": false,
-        "op": "eth_roles",
-        "reason": "not available in this build: Ethereum admin transactions go through the Logos Ethereum module, which is not wired yet",
+        "available": true,
+        "from": "anyone",
+        "from_address": null,
+        "from_alt_address": null,
+        "op": "eth_withdraw_fees",
+        "reason": "Builds transaction steps anyone can send; accrued fees go to the fee recipient (0x37a46E7334Dd061E0C7E2298247EE9278d0d321F).",
         "side": "ethereum",
-        "title": "Admin, freezer and fee recipient"
+        "title": "Withdraw fees"
       }
     ],
     "tokens": [
@@ -375,7 +404,7 @@
     ],
     "updater": {
       "available": false,
-      "reason": "The attestation update daemon is not built; a finality update took 7,074.7 s to prove on a 16 GB Apple M4 desktop."
+      "reason": "The operator's light-client loop keeps this instance current with public LEZ transactions (no proof): a finality update once Sepolia has finalized past it, a period update once per sync-committee period. This app reads the instance; it never sends updates."
     }
   }
 }

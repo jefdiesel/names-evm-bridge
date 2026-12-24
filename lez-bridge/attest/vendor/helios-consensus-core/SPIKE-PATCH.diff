@@ -1,0 +1,105 @@
+254a255,287
+>     verify_generic_update_with::<S, _>(
+>         update,
+>         expected_current_slot,
+>         store,
+>         genesis_root,
+>         forks,
+>         |committee, bits, signing_root, signature| {
+>             let agg_pk = get_participating_aggregate_pubkey(committee, bits)?;
+>             Ok(signature.verify(signing_root.as_slice(), &agg_pk))
+>         },
+>     )
+> }
+> 
+> /// RFP-021 spike patch (branch lc-cycles): `verify_generic_update` with the sync-committee
+> /// signature check supplied by the caller. Every other check is Helios's, unchanged. The hook
+> /// gets the committee Helios selected for the signature period, the participation bits, the
+> /// signing root and the signature, and returns whether the signature is valid.
+> pub fn verify_generic_update_with<S: ConsensusSpec, F>(
+>     update: &GenericUpdate<S>,
+>     expected_current_slot: u64,
+>     store: &LightClientStore<S>,
+>     genesis_root: B256,
+>     forks: &Forks,
+>     verify_signature: F,
+> ) -> Result<()>
+> where
+>     F: FnOnce(
+>         &crate::types::SyncCommittee<S>,
+>         &BitVector<S::SyncCommitteeSize>,
+>         B256,
+>         &Signature,
+>     ) -> Result<bool>,
+> {
+359,363d391
+<     let agg_pk = get_participating_aggregate_pubkey(
+<         sync_committee,
+<         &update.sync_aggregate.sync_committee_bits,
+<     )?;
+< 
+366,368c394,399
+<     let is_valid_sig = verify_sync_committee_signature(
+<         &agg_pk,
+<         update.attested_header.beacon(),
+---
+>     let header_root = update.attested_header.beacon().tree_hash_root();
+>     let signing_root = compute_committee_sign_root(header_root, fork_data_root);
+>     let is_valid_sig = verify_signature(
+>         sync_committee,
+>         &update.sync_aggregate.sync_committee_bits,
+>         signing_root,
+370,371c401
+<         fork_data_root,
+<     );
+---
+>     )?;
+
+# RFP-021 patch 2 (branch public-update, 2026-11-17): the next committee's root by direct SHA-256.
+# --- src/proof.rs
+49c49,52
+<     is_proof_valid(
+---
+>     // RFP-021 patch 2 (branch public-update): the next committee's root by direct SHA-256 calls
+>     // (`sync_committee_root`, equal to `tree_hash_root`) instead of `tree_hash`, which costs about
+>     // 8M zkVM cycles for 512 keys against about 1.3M. Same data, same root, same branch check.
+>     is_root_proof_valid(
+51c54
+<         next_committee,
+---
+>         sync_committee_root(next_committee),
+57a61,90
+> /// RFP-021 patch 2: `hash_tree_root(SyncCommittee)` by direct SHA-256 calls. A key is a 48-byte
+> /// vector, so its root is SHA-256(key ‖ 16 zero bytes); the 512 key roots are merkleized (depth 9)
+> /// and the result hashed with the aggregate key's root. Mainnet preset (512 keys) only.
+> pub fn sync_committee_root<S: ConsensusSpec>(committee: &SyncCommittee<S>) -> B256 {
+>     let ssz = ssz::Encode::as_ssz_bytes(committee);
+>     let leaf = |k: &[u8]| {
+>         let mut h = Sha256::new();
+>         h.update(k);
+>         h.update([0u8; 16]);
+>         B256::from_slice(h.finalize().as_slice())
+>     };
+>     let n = ssz.len() / 48 - 1;
+>     let mut layer: Vec<B256> = (0..n).map(|i| leaf(&ssz[i * 48..i * 48 + 48])).collect();
+>     while layer.len() > 1 {
+>         layer = layer
+>             .chunks(2)
+>             .map(|p| {
+>                 let mut h = Sha256::new();
+>                 h.update(p[0]);
+>                 h.update(p[1]);
+>                 B256::from_slice(h.finalize().as_slice())
+>             })
+>             .collect();
+>     }
+>     let mut h = Sha256::new();
+>     h.update(layer[0]);
+>     h.update(leaf(&ssz[n * 48..n * 48 + 48]));
+>     B256::from_slice(h.finalize().as_slice())
+> }
+> 
+# --- src/lib.rs
+9a10,11
+> /// RFP-021 patch 2 (see proof.rs).
+> pub use crate::proof::sync_committee_root;

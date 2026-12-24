@@ -1,0 +1,33 @@
+{
+ "journey": "01-overview",
+ "ok": true,
+ "ms": 20716,
+ "steps": [
+  {
+   "step": "open the LEZ Bridge mini-app",
+   "ok": true,
+   "ms": 2584
+  },
+  {
+   "step": "wait for live bridge read on Overview",
+   "ok": true,
+   "ms": 9898
+  },
+  {
+   "step": "verify sidebar network labels and deployment details",
+   "ok": true,
+   "ms": 506
+  },
+  {
+   "step": "verify stale module-error banner clears once the module answers (R9)",
+   "ok": true,
+   "ms": 7550
+  },
+  {
+   "step": "capture Overview",
+   "ok": true,
+   "ms": 178
+  }
+ ],
+ "skipped": []
+}

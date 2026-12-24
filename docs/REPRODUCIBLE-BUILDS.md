@@ -2,24 +2,38 @@
 
 <!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
 
-**M6 (2026-11-28, later):** the M6 mint freeze changed the source of `bridge_guest`, `outbound_guest`, `outbound_guest_trusted_tip` and `outbound_guest_seqsig`; their Docker ids below are the pre-M6 ones and are marked stale in `VERSIONS.toml` until `repro-guest-builds` runs again. `token_guest`, `release_guest`, `reclaim_guest` and `seqsig_evidence_guest` built natively to the same id before and after (Colab, same path); the attestation guests link neither changed crate. The new `outbound_guest_failsafe` is not in the deployable list yet.
+**Status (2026-12-21):** every deployable guest (12) builds to the ids below in the digest-pinned builder, run through
+the chroot stand-in (`scripts/repro-chroot/`, step 5) on Colab CPU runtimes, from the source of `5e2e734` (the guest
+inputs are unchanged at the current tree). One runtime (`rfp-repro-b`) built all twelve; each id and ELF sha256 was
+built again on a second runtime (last column), and the raw guest ELFs the runs recorded agree byte for byte. The ids
+are pinned in `VERSIONS.toml` `[[repro_guest]]`; the deployment `v8` (planned) pins four of them (update
+`outbound_guest_l1sig`, `l1sig_aux_guest`, `release_guest`, `reclaim_guest`). **No deployed image id reproduces:**
+every deployed guest (v2–v7) was built natively before this, and its id differs from the reproducible one (table at
+the end).
 
-**Status (2026-11-28):** every deployable guest (10) builds in RISC Zero's Docker builder with the same image id and the same ELF sha256 on two clean machines: two fresh GitHub-hosted `ubuntu-latest` runners, no cache of any kind (CI job `repro-guest-builds`, pre-merge run 46095730461 on a test branch of the public repository, the same guest inputs as this commit; about 39 minutes per build). The ids are pinned in `VERSIONS.toml` `[[repro_guest]]` and listed below. **No deployed image id reproduces:** every deployed guest (v2–v7) was built natively before this, and its id differs from the Docker one even where the guest's source and lock have not changed since the deploy (table at the end). Not yet checked: a third machine outside GitHub (an arm64 Mac running the amd64 builder under emulation).
+History: on 2026-11-28 the CI job `repro-guest-builds` built the ten guests of that day on two fresh GitHub runners
+with RISC Zero's real Docker (pre-merge run 46095730461). The M6 mint freeze then changed four of them
+(`bridge_guest`, `outbound_guest`, `outbound_guest_trusted_tip`, `outbound_guest_seqsig`), and the port to LEZ
+v0.4.1 (their locks' LEZ tag) and later work changed `token_guest` and the two attestation guests; `release_guest` and `seqsig_evidence_guest` are still byte for
+byte the 2026-11-28 builds, and `reclaim_guest` has the same id (its ELF differs outside the loaded image, step 5).
 
-## Docker image ids (main, 2026-11-28)
+## Reproducible image ids (2026-12-21)
 
-| Guest | Image id | ELF sha256 (`<guest>.bin`, user ELF + kernel) |
-|---|---|---|
-| `token_guest` | `0x243bc09d66c1e742725b5fb6192b0a2d06772d95d7d00759d12dce8aa46b91de` | `e81a57701fc68dbbe53511078e544a8337dea29a889c24767b2a3ba3d4856af0` |
-| `bridge_guest` | `0x4003fd0d9112728364dec5c784983fe72f2e9fe5fbe270974cbd8af9bd129adb` | `b7ba2c04ae9f053724a173404952d09a50398b5e4bfbbc32e29eccb11ebde684` |
-| `attest_guest` | `0x4b7209e82ed3c3647863e9d6700948b833126fc0e6cbe428411248827717d1ff` | `7433279fa849097e9eaa324f0b1837571f4364204c7c2687a07aa9a698e0c068` |
-| `attest_probe_guest` | `0xad23410addf9b681fcce9e474d03714bd04cbc2b21d0fc9ae2376bd405460f29` | `7afe3be0ad4ff54b400f87cb2cfa4a3b58f99094b08420711887d9ece53172c2` |
-| `outbound_guest` | `0xc12da7fa92b942ad3b2d52222c62ddebe970625d95dfd9f9d98d54f59d410589` | `1046ad4bbae30ae470c5eeaf576e88e9c3daa84db69146e56888096b221c3847` |
-| `outbound_guest_trusted_tip` | `0xee5056bafa30aa172bc69cf074552a01292e20edb1582e8fd7803a719626d7ba` | `13d1abc022e03fd061ec16f09373dcfe27fb4898ded68e436673d6690b34bc5f` |
-| `release_guest` | `0x98728e5b83c7b3b2e808b9d44aae8eed58d240c139a523a65e1a26ca4f1e32f9` | `3c4e85a274bc64163e11a2f7fef9b7ca77a6b874a2128362703ed690d4c0e8d9` |
-| `outbound_guest_seqsig` | `0x807ea870608801031f19cf3595d7bd86364b88ee50f746e5ec16c0a26d99dd01` | `7d7236780f756ccb72971f11c54c1421be78cc6e591893dfa09509f99aa61ce2` |
-| `seqsig_evidence_guest` | `0x17c58454aa6db2c2eb27e288c11b663fe1df3ec4b23a63b56bd17a7cdf2efac9` | `b9929c47840463cc63caa1e9b75ce3c419f1dde68ef3d3754015bd498df769bc` |
-| `reclaim_guest` | `0x5ef74cc78ad5d5560962b928f14511beb14d7adc4f2d5596220938842276937c` | `63f6ad46d9aad0ea1016b2077f2127cfbd41caa4db83b6ab00cfb38834ccaa61` |
+| Guest | Image id | ELF sha256 (`<guest>.bin`, user ELF + kernel) | Second build |
+|---|---|---|---|
+| `token_guest` | `0xe8ee4515247216be109970833b2664e76c3dada0a7430dbcc62e72ff8873e25c` | `f031f7093b07c709838bbd9e08a9fc167d7186387841659d0f23a79e07991ad6` | repro-c |
+| `bridge_guest` | `0x60428e69ded02b5d1e72c65b9193879ff5e04534fa293c7ded5e9cb31a6cccee` | `f8d29c2ebe6996d1cf21d628b102c019c289a3b8eee07cb109364036d47db594` | repro-c |
+| `attest_guest` | `0x973e9894bc5785279e81e46702573e51de474a70415661907c95aafb65db9538` | `5afe8b0e729acdf43499586439818c602a249636ca1db04b17c3aa2c2ae0cb52` | repro-c |
+| `attest_guest_public` | `0x7d82678b3bb43c80263d202fea13e77fff7ae52e107e7322f1abb105465db38b` | `d8dd27cf02392f356f5653e42ec4bbc2ea28da90fba3b142f657288a4826cb78` | second Colab runtime |
+| `attest_probe_guest` | `0x1273a51bfeff0dbbb526b59d2e03096ca317ba455839f66527f9113a3f61bf92` | `7ff28d48888a5b1fc998b26efa27325c95b6227f6b0d514cde1b36c8d7c19355` | repro-c |
+| `outbound_guest` | `0x742d2115f59c46b9b4e1b87017c4afca15f2f58218ed84647b3ee654c669bb4b` | `348016b59f0bd76006577877892ce01fd74c274a8ed9cff1ce69cbc77d6e0185` | raw ELF: runs 1-2, repro-c |
+| `outbound_guest_trusted_tip` | `0x7846890dc808ea7d55960285ea465c94429b374931eed1bbca07982390db8e06` | `937664ff75609464f31cc080e51d048e91ef1eee77e83fb6c844a855e9a436e8` | raw ELF: runs 1-2, repro-c |
+| `release_guest` | `0x98728e5b83c7b3b2e808b9d44aae8eed58d240c139a523a65e1a26ca4f1e32f9` | `3c4e85a274bc64163e11a2f7fef9b7ca77a6b874a2128362703ed690d4c0e8d9` | run 1 (= 2026-11-28 CI) |
+| `outbound_guest_seqsig` | `0xc7dff54bad28c15be70a324535b27a8f3df967754e5290349ae1373143bed348` | `7fc339fc290e96ddd9ed5be0f3d115e05a6a7372847dcf69f85e53f4ee59d7ce` | repro-c |
+| `seqsig_evidence_guest` | `0x17c58454aa6db2c2eb27e288c11b663fe1df3ec4b23a63b56bd17a7cdf2efac9` | `b9929c47840463cc63caa1e9b75ce3c419f1dde68ef3d3754015bd498df769bc` | repro-c (= 2026-11-28 CI) |
+| `reclaim_guest` | `0x5ef74cc78ad5d5560962b928f14511beb14d7adc4f2d5596220938842276937c` | `bc7dcf3ec3a41a861c349adedc4b75b498b9f96c9c085187aa35ef9899e256a7` | run 2 (id = 2026-11-28 CI) |
+| `outbound_guest_l1sig` | `0x41fbb5bdcff74473d4825e829c654b5dccd1a1b7d98251ed87c35fd2e83ef9ab` | `2872e5f3dac9d4296385db438ed8fe861412009709857c09e51ad51ffc707990` | run 2 |
+| `l1sig_aux_guest` | `0xd60fd5f936b6eacfa44823d12869e2dbdb186627e900785e4c9c8dadf55a2911` | `2fa62e076ef8e6ae4e43902eecb8b145a5808fdf08ba8ba45795deab79ae5184` | run 2 |
 
 `release_guest` is built twice per run (through `outbound_host` and `release_host`); the script fails if the two differ. A change to a guest's source, its `Cargo.lock`, or its host's `risc0-build`/kernel version changes its id: re-run the CI job and re-pin in the same commit.
 
@@ -76,6 +90,7 @@ Every guest that is or will be deployed on LEZ or verified by an Ethereum vault 
 | `token_guest` | `lez-bridge` | `lez-bridge/methods/build.rs` | `lez_guests` | `3.0.5` | `3.0.5` | LEZ wrapped-token program |
 | `bridge_guest` | `lez-bridge` | `lez-bridge/methods/build.rs` | `lez_guests` | `3.0.5` | `3.0.5` | LEZ bridge program |
 | `attest_guest` | `lez-bridge/methods/attest_guest` | `lez-bridge/attest/methods/build.rs` | `lez_guests` | `3.0.5` | `3.0.5` | LEZ RFP-021 light-client program |
+| `attest_guest_public` | `lez-bridge/methods/attest_guest_public` | `scripts/repro-attest-public/build.rs` (Docker root `lez-bridge/`) | `lez_guests` | `3.1.0` | `3.0.7` | LEZ RFP-021 light-client program WITH the public update path: the one v8 deploys (D13) |
 | `attest_probe_guest` | `lez-bridge/methods/attest_probe_guest` | `lez-bridge/attest/methods/build.rs` | `lez_guests` | `3.0.5` | `3.0.5` | LEZ RFP-021 reference consumer |
 | `outbound_guest` | `lez-bridge/methods/outbound_guest` | `lez-bridge/outbound/host/build.rs` | `eth_guests` | `3.1.0` | `3.0.7` | G2 release update (M6 if go) |
 | `outbound_guest_trusted_tip` | `lez-bridge/methods/outbound_guest_trusted_tip` | `lez-bridge/outbound/host/build.rs` | `eth_guests` | `3.1.0` | `3.0.7` | G2-lite TrustedTip update (`BridgeVault.update`) |
@@ -83,8 +98,12 @@ Every guest that is or will be deployed on LEZ or verified by an Ethereum vault 
 | `outbound_guest_seqsig` | `lez-bridge/methods/outbound_guest_seqsig` | `lez-bridge/outbound-seqsig/host/build.rs` | `eth_guests` | `3.1.0` | `3.0.7` | G2-lite + threshold signer update (`SeqSigGate`) |
 | `seqsig_evidence_guest` | `lez-bridge/methods/seqsig_evidence_guest` | `lez-bridge/outbound-seqsig/host/build.rs` | `eth_guests` | `3.1.0` | `3.0.7` | Equivocation contest evidence (`SeqSigGate`) |
 | `reclaim_guest` | `lez-bridge/methods/reclaim_guest` | `lez-bridge/reclaim/host/build.rs` | `eth_guests` | `3.1.0` | `3.0.7` | G4 failsafe reclaim (`BridgeVaultFailsafe`, M6) |
+| `outbound_guest_l1sig` | `lez-bridge/methods/outbound_guest_l1sig` | `lez-bridge/outbound-l1sig/host/build.rs` | `eth_guests` | `3.1.0` | `3.0.7` | Accredited-committee route: the update image `L1SigGate` and the vault pin (`UPDATE_IMAGE_ID`) |
+| `l1sig_aux_guest` | `lez-bridge/methods/l1sig_aux_guest` | `lez-bridge/outbound-l1sig/host/build.rs` | `eth_guests` | `3.1.0` | `3.0.7` | Accredited-committee route: the gate's auxiliary image (`AUX_IMAGE_ID`: rotation, contest, reanchor) |
 
 `scripts/repro-build.sh` builds `release_guest` through both `outbound_host` and `release_host` and fails if the two image IDs ever disagree.
+
+`attest_guest_public` (2026-12-21) is built through `scripts/repro-attest-public`, a crate OUTSIDE `lez-bridge/` whose `build.rs` sets the Docker root to `lez-bridge/`: the guest builds from the same context as the others, so adding it changed no file of that context and voided none of the twelve earlier recordings (all fourteen exports, `release_guest` twice and `outbound_guest_failsafe` included, carry context hash `2cb86a10…ce89`). `methods/attest_guest` has no public update path (`eth_attest` without `public-update`): an instance of it refuses every public update with `RFP021-E12`, so it is kept for the cycle and audit tests, not deployed.
 
 ### Research / measurement guests (not deployed)
 
@@ -97,7 +116,7 @@ Every guest that is or will be deployed on LEZ or verified by an Ethereum vault 
 
 ### Prerequisites
 
-- Docker Engine / Docker Desktop running and reachable by `docker info` (the builder image is linux/amd64; a container runtime that cannot start nested containers, such as a Colab runtime, does not work)
+- Docker Engine / Docker Desktop running and reachable by `docker info` (the builder image is linux/amd64; a container runtime that cannot start nested containers, such as a Colab runtime, does not work; section 5 covers that case without Docker)
 - Rust `1.98.1` via `rustup` (automatically selected by `lez-bridge/rust-toolchain.toml`)
 - `rzup` with RISC Zero Rust `1.97.0` installed (`rzup install rust 1.97.0`): risc0-build asks rzup for the installed version even for a Docker build, only to choose an LLVM pass name (any version above 1.81 gives the same flags), and panics without it. The guests themselves compile inside the builder image
 - Node.js 18+ (zero npm packages needed) and Python 3 (stdlib only)
@@ -147,13 +166,62 @@ Without `RISC0_USE_DOCKER=1`, `build.rs` keeps its original native behavior (and
 
 ### 4. Two-machine check
 
-Done on 2026-11-28 by the CI job (two fresh runners, then a compare job: `diff` of the two id lists and the two `SHA256SUMS`, then `check-image-ids.mjs`). To repeat it on your own machine, run step 1 and compare your `repro-ids.txt` with the table above (or `node scripts/check-image-ids.mjs --input repro-ids.txt`).
+Done on 2026-11-28 by the CI job (two fresh runners, then a compare job: `diff` of the two id lists and the two `SHA256SUMS`, then `check-image-ids.mjs`). Done again on 2026-12-21 for the current twelve guests with the chroot stand-in on Colab runtimes (status above; the outputs are kept with the build host's run records). To repeat it on your own machine, run step 1 and compare your `repro-ids.txt` with the table above (or `node scripts/check-image-ids.mjs --input repro-ids.txt`).
+
+### 5. Without Docker: the chroot stand-in (`scripts/repro-chroot/`)
+
+A host where no container can start (a Colab runtime: dockerd starts, containers do not) can still run
+`scripts/repro-build.sh` unchanged with `scripts/repro-chroot/docker` first on `PATH`. The shim stands in for
+the five docker commands the script and risc0-build 3.0.7 use:
+
+- `docker pull REPO@sha256:D`: by digest only. `skopeo inspect --raw` must hash to `D` (the pinned index),
+  `skopeo copy` fetches the linux/amd64 image (it checks every blob), the shim checks that this manifest is the
+  index's linux/amd64 entry and re-hashes every blob, and `umoci unpack` builds the root filesystem (whiteouts
+  handled).
+- `docker build --output=DIR -f Dockerfile CONTEXT`: the Dockerfile risc0-build writes (`FROM <builder>@<digest>`,
+  `WORKDIR /src`, `COPY . .`, six `ENV` lines, `cargo +risc0 fetch` and `cargo +risc0 build --release --locked`,
+  an export stage) replayed in a chroot of a FRESH copy of the unpacked image: the same files, the same `/src`
+  path, the image's own environment plus the `ENV` lines, `/bin/sh -c` for each `RUN`, root, umask 022.
+  It refuses a `FROM` without a digest or an image it did not pull, and any instruction or `.dockerignore`
+  pattern it does not know.
+- `docker image inspect`, `docker tag`, `docker info`, `docker --version`: what `repro-build.sh` reads back.
+
+**The test that it is faithful** is the ids, not the code: on 2026-12-21, with the source of `5e2e734`, the stand-in on a
+Colab CPU runtime (8 vCPU, Ubuntu 24.04) gave `release_guest` = `0x98728e5b83c7b3b2e808b9d44aae8eed58d240c139a523a65e1a26ca4f1e32f9`
+with ELF sha256 `3c4e85a274bc64163e11a2f7fef9b7ca77a6b874a2128362703ed690d4c0e8d9`: byte for byte what RISC Zero's real
+Docker build gave on the two GitHub runners on 2026-11-28 (the pins above; `release_guest`'s source, lock and its
+hosts' risc0-build are unchanged since). Both hosts that embed it (`outbound_host`, `release_host`) agreed, as
+`repro-build.sh` requires. A second guest whose code has not changed, `reclaim_guest`, gave its pinned image id
+`0x5ef74cc7…937c` too; its ELF sha256 differs from the pin because its lock has since moved `lee_core`'s source from
+the v0.4.0-rc3 tag to v0.4.1 (the same code, so the same loaded image; crate metadata lands in the symbol data). One build took about 4 minutes; the host checks around it (RISC Zero's C++) 50 to 70
+minutes each on 8 vCPU.
+
+Each build is also **recorded** (`$DSHIM_HOME/exports/<key>/`: the export's guest ELFs and the Dockerfile), keyed
+by the Dockerfile's bytes and a hash of the build context (every file `COPY . .` takes: path, exec bit, content).
+With `DSHIM_REPLAY=<exports dir>` the shim builds nothing: it hands risc0-build the recorded ELFs for the SAME
+Dockerfile and the SAME source and refuses anything else. That is how a macOS host (no Docker) builds
+`outbound_host`, `l1sig` and `reclaim_host` with the reproducible guests embedded
+(`RISC0_USE_DOCKER=1`, `RISC0_DOCKER_CONTAINER_TAG=r0.1.97.0@sha256:7ae0a27f…4468`): risc0-build computes each
+image id itself from the replayed ELF, and `deploy.sh` compares the hosts' ids with `EXPECTED_IDS`. Build in a
+fresh `CARGO_TARGET_DIR`: cargo reruns risc0-build only when a guest's own files change, so an older target dir
+keeps the guests it embedded before (`deploy.sh`'s id check still catches any id that differs). The shim's
+`docker-shim: REPLAYED` lines land in the build scripts' logs (`<target>/release/build/*/stderr`).
+
+```sh
+# Linux, root (Colab): setup, then the build
+scripts/repro-chroot/colab.sh setup
+scripts/repro-chroot/colab.sh run --jobs 8                 # repro-build.sh's options; ids, ELFs, recorded exports
+# macOS: hosts with the reproducible guests, from the SAME source tree
+DSHIM_REPLAY=<exports> PATH=<dir with the shim>:$PATH RISC0_USE_DOCKER=1 \
+  RISC0_DOCKER_CONTAINER_TAG=r0.1.97.0@sha256:7ae0a27fa72b10fb5c1066005bd949ae43dc4ead8a284f2d6572b99c82ab4468 \
+  cargo build --release --locked -p outbound_host           # in lez-bridge/outbound; likewise the others
+```
 
 ## Expected matches vs legacy non-Docker deployed IDs
 
 ### Expected to match
 
-- Every `[[repro_guest]]` entry in `VERSIONS.toml` (pinned 2026-11-28 from the two-runner build above).
+- Every `[[repro_guest]]` entry in `VERSIONS.toml` (re-pinned 2026-12-21 from the builds above; first pinned 2026-11-28 from the two-runner CI build).
 - Every **new** deployment from M1 onward (testnet 0.4, any new Sepolia vault v8+), which must be built with `RISC0_USE_DOCKER=1` / `scripts/repro-build.sh` and left at the default `repro_build = true` in `VERSIONS.toml`.
 
 ### Legacy deployed IDs built without Docker (they do NOT match — do NOT change)

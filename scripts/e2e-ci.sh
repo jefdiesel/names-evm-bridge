@@ -6,8 +6,8 @@
 #   bash scripts/e2e-ci.sh [--keep] [--purge] [--work DIR] [--build-only kit|bridge|outbound] [--help]
 #
 # What it runs, with no secrets and no network beyond GitHub/crates/apt (for initial builds):
-#   1. Local LEZ v0.4.0-rc3 standalone sequencer (from the pinned testnet kit in VERSIONS.toml,
-#      running with RISC0_DEV_MODE=1 so no real zkVM proving happens) + local Ethereum (anvil).
+#   1. Local LEZ standalone sequencer (stock LEZ of the tree's release, at the commit pinned in VERSIONS.toml
+#      [judge_demo], built with --features standalone,prove, running with RISC0_DEV_MODE=1 so no real zkVM proving happens) + local Ethereum (anvil).
 #   2. Deploy the RFP-021 attestation program (eth_attest) and its reference consumer
 #      (eth_attest_probe), immutable, then exercise the light-client path from recorded Sepolia
 #      fixtures (lez-bridge/attest/fixtures/sepolia/, served over a local loopback HTTP mock beacon):
@@ -18,6 +18,14 @@
 #      Note: on main, eth_attest uses unmodified Helios (37-46M cycles, over LEZ's 10M public cap),
 #      so `attest init` and `attest prove-slot` run as ordinary public transactions while `attest
 #      update` runs from a private account under RISC0_DEV_MODE=1 (dev receipts, real execution).
+#   2b. Deploy `attest_guest_public` (blst + key witnesses) as a second immutable attestation program
+#      and exercise the public update path end to end on the same recorded Sepolia fixtures:
+#        - public `attest init`, public `attest update-public` (same-period finality, 1 tx),
+#          period-1410 -> 1411 handoff via `PeriodBegin` / `PeriodFinish`, rotating finality update,
+#          asserting store advancement and metered execution gas < 10,000,000 on every public tx;
+#        - private `attest update --fee-payer <public>` on the main attestation program, asserting
+#          the public payer's balance drops while the private account's balance is unchanged;
+#        - refusal of a stale (past weak-subjectivity) update on `update-public` with RFP021-E04.
 #   3. Deploy the wrapped-token and bridge programs on LEZ and the BridgeVault (RoundTripDeploy.s.sol)
 #      + DepositDesk (DepositDesk.sol) on anvil.
 #   4. Complete round trip reusing lez-bridge/scripts/e2e-roundtrip.sh and
@@ -33,28 +41,33 @@
 #          not spent, LEZ per-token burn freeze, Ethereum vault deposit freeze);
 #        - fixed security regressions from e2e-security.sh (C1 header-key mint, H1 re-init, M2
 #          sponsor cap).
+#   6. A private burn (LEZ privacy-preserving transactions, dev receipts): a private claim into a
+#      new private account V (fees from `shield`; leaves rebuilt by the CLI from the vault's logs up
+#      to anvil's finalized block), then a private BurnWithNotice from V; the raw getBlockRange
+#      bytes of the blocks it landed in must carry the config account and E (what the Bridge
+#      app's exit scan searches for) and must never carry V's account id.
 #
 # Options:
 #   --keep      leave anvil, the LEZ chain, the relay and the run directory after finishing
 #   --purge     delete the build cache directory (WORK/build) at the end
 #   --work DIR  where builds and run state go (default: run/e2e-ci in this checkout)
 #   --build-only kit|bridge|outbound
-#               only build that part (the kit's sequencer and wallet, the bridge CLI, or the
+#               only build that part (LEZ's sequencer and wallet, the bridge CLI, or the
 #               outbound host) and stop: e2e.yml builds the three in parallel jobs, then runs the
 #               test with the binaries given as SEQ_BIN/WALLET_BIN/LEZ_BRIDGE_BIN/OUTBOUND_HOST_BIN
 #
 # Environment (all optional):
-#   LEZ_PORT (6460; the kit also takes +1, +5, +6), ANVIL_PORT (6470), RELAY_PORT (6472),
+#   LEZ_PORT (6460; metrics on +1), ANVIL_PORT (6470), RELAY_PORT (6472),
 #   BEACON_PORT (6474), BLOCK_TIME (5 s), RELEASE_DELAY (20 s), CARGO_BUILD_JOBS (4),
 #   BUILD_WRAP (default "nice -n 10"), RUN_WRAP (default "env"),
 #   KIT_URL, KIT_COMMIT (pinned to match VERSIONS.toml [judge_demo]),
-#   SEQ_BIN, WALLET_BIN, LEZ_BRIDGE_BIN, OUTBOUND_HOST_BIN (prebuilt binary overrides).
+#   SEQ_BIN, WALLET_BIN, LEZ_BRIDGE_BIN, ATTEST_PUBLIC_ELF, OUTBOUND_HOST_BIN (prebuilt overrides).
 set -uo pipefail
 export LC_ALL=C
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 KEEP=0; PURGE=0; WORK=${WORK:-}; BUILD_ONLY=""
-usage() { sed -n '3,51p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '3,64p' "$0" | sed 's/^# \{0,1\}//'; }
 while [ $# -gt 0 ]; do
   case $1 in
     --keep) KEEP=1; shift ;;
@@ -69,9 +82,12 @@ done
 WORK=${WORK:-$REPO/run/e2e-ci}
 mkdir -p "$WORK"; WORK=$(cd "$WORK" && pwd)
 
-# Pinned LEZ v0.4.0-rc3 testnet kit commit (matches VERSIONS.toml [judge_demo]).
-KIT_URL=${KIT_URL:-https://github.com/jefdiesel/logos-execution-zone.git}
-KIT_COMMIT=${KIT_COMMIT:-96a0a50232203ceae0cb8e69ef564d2d4a5d34a1}
+# The LEZ release the tree builds (the tag of its LEZ dependencies; scripts/set-lez-version.sh moves it and
+# the KIT_COMMIT default below together, VERSIONS.toml [judge_demo]); "kit" names the LEZ checkout. The local
+# chain is that same release: a client and a sequencer of different LEZ releases do not interoperate.
+LEZ_TAG=$(sed -n 's/^lee = .*logos-execution-zone.git", tag = "\([^"]*\)".*/\1/p' "$REPO/lez-bridge/cli/Cargo.toml")
+KIT_URL=${KIT_URL:-https://github.com/logos-blockchain/logos-execution-zone.git}
+KIT_COMMIT=${KIT_COMMIT:-347821138182b9daf09b5a8472ef003d959f51b2}
 LEZ_PORT=${LEZ_PORT:-6460}; ANVIL_PORT=${ANVIL_PORT:-6470}
 RELAY_PORT=${RELAY_PORT:-6472}; BEACON_PORT=${BEACON_PORT:-6474}
 BLOCK_TIME=${BLOCK_TIME:-5}
@@ -128,11 +144,13 @@ for line in iter(sys.stdin.buffer.readline, b""):
 ' "$TRANSCRIPT") 2>&1
 
 # ------------------------------------------------------------------------------------- labels
-L_CHAIN="local LEZ v0.4.0-rc3 standalone sequencer (RISC0_DEV_MODE=1: dev receipts, no real proving)"
+L_CHAIN="local LEZ $LEZ_TAG standalone sequencer (RISC0_DEV_MODE=1: dev receipts, no real proving)"
 L_ETH="local Ethereum node (anvil) with BridgeVault (MockVerifier) + DepositDesk"
 L_LC="recorded Sepolia fixtures via local loopback mock beacon; Init & prove-slot are public txs, Update runs via private account under RISC0_DEV_MODE=1 (main eth_attest is 37-46M cycles)"
+L_LC_PUB="recorded Sepolia fixtures via local loopback mock beacon; attest_guest_public deployed immutable; Init, UpdatePublic, PeriodBegin/PeriodFinish and rotation all run as public txs (< 10M gas), plus private Update with public --fee-payer and E04 refusal"
 L_RT="e2e-roundtrip.sh + DepositDesk + relayer.py: proofs executed, not proved; LEZ finality trusted; MockVerifier"
 L_SEC="local security checks: double-claim, wrong-chain, frozen token (LEZ + vault), C1/H1/M2 regressions"
+L_PRIV="a private claim and burn under RISC0_DEV_MODE=1 (dev receipts, real execution); the raw block bytes searched as the Bridge app does"
 
 # ------------------------------------------------------------------------------------- steps
 N=0; CUR=""; CURLABEL=""; T0=0; FAILED=0; LAST_OUT=""
@@ -163,17 +181,21 @@ summary() {
   echo "Transcript: $TRANSCRIPT"
 }
 
-ANVIL_PID=""; RELAY_PID=""; BEACON_PID=""
+SEQ_PID=""; ANVIL_PID=""; RELAY_PID=""; BEACON_PID=""
 cleanup() {
   if [ "$KEEP" = 1 ]; then
-    echo; echo "--keep: still running: chain (kit home $RUN/kit), anvil ${ANVIL_PID:+pid $ANVIL_PID}, relay ${RELAY_PID:+pid $RELAY_PID}, mock beacon ${BEACON_PID:+pid $BEACON_PID}"
+    echo; echo "--keep: still running: sequencer ${SEQ_PID:+pid $SEQ_PID }(home $RUN/lez-home), anvil ${ANVIL_PID:+pid $ANVIL_PID}, relay ${RELAY_PID:+pid $RELAY_PID}, mock beacon ${BEACON_PID:+pid $BEACON_PID}"
     return
   fi
   echo; echo "cleanup: stopping mock beacon, relay, anvil and the chain, deleting $RUN"
   [ -n "$BEACON_PID" ] && kill "$BEACON_PID" 2>/dev/null || true
   [ -n "$RELAY_PID" ] && kill "$RELAY_PID" 2>/dev/null || true
   [ -n "$ANVIL_PID" ] && kill "$ANVIL_PID" 2>/dev/null || true
-  [ -d "$RUN/kit" ] && "$B/kit/testnet/down.sh" --home "$RUN/kit" >/dev/null 2>&1 || true
+  if [ -n "${SEQ_PID:-}" ]; then
+    kill -INT "$SEQ_PID" 2>/dev/null
+    for _ in $(seq 1 30); do kill -0 "$SEQ_PID" 2>/dev/null || break; sleep 1; done
+    kill "$SEQ_PID" 2>/dev/null || true
+  fi
   sleep 1
   rm -rf "$RUN"
   [ "$PURGE" = 1 ] && { echo "cleanup: --purge, deleting $B"; rm -rf "$B"; }
@@ -212,6 +234,7 @@ for a, b in ((work, "<work>"), (repo, "<repo>"), (home, "~")):
 for w, b in ((host, "<host>"), (user, "<user>")):
     if w and len(w) > 2:
         t = re.sub(r"\b%s\b" % re.escape(w), b, t)
+t = re.sub(r"\b(initial key|With initial key) [0-9a-fA-F]{66}\b", r"\1 <initial key>", t)
 t = re.sub(r"\b(pk|With pk) [0-9a-fA-F]{64}\b", r"\1 <public key>", t)
 keyword = re.compile(r"priv(?:ate)?.?key|secret|seed|mnemonic|signing.?key|\bsk\b|\bpk\b", re.I)
 t = "\n".join(re.sub(r"(?:0x)?[0-9a-fA-F]{64}(?![0-9a-fA-F])", "<hex>", l) if keyword.search(l) else l for l in t.split("\n"))
@@ -224,8 +247,18 @@ PY
 
 port_free() { python3 -I -c 'import socket,sys; s=socket.socket(); s.settimeout(0.5); sys.exit(0 if s.connect_ex(("127.0.0.1", int(sys.argv[1]))) else 1)' "$1"; }
 idof() { grep -oE "$1/[1-9A-HJ-NP-Za-km-z]{32,44}" | sed -n 1p | cut -d/ -f2; }
-pkof() { sed -n 's/^With pk \([0-9a-fA-F]\{64\}\).*/\1/p' | sed -n 1p; }
+pkof() { sed -n -e 's/^With initial key \([0-9a-fA-F]\{66\}\).*/\1/p' -e 's/^With pk \([0-9a-fA-F]\{64\}\).*/\1/p' | sed -n 1p; }
 lower() { tr 'A-F' 'a-f'; }
+# `timeout` (GNU coreutils) where present (CI's Linux), else gtimeout, else a Perl fallback (macOS has
+# neither by default): same contract, exit 124 when the limit hits.
+tmo() {
+  if command -v timeout >/dev/null 2>&1; then timeout "$@"
+  elif command -v gtimeout >/dev/null 2>&1; then gtimeout "$@"
+  else perl -e '$t = shift; $p = fork; die "fork: $!" unless defined $p; if (!$p) { exec @ARGV or exit 127 }
+    $SIG{ALRM} = sub { kill "TERM", $p; sleep 2; kill "KILL", $p; exit 124 }; alarm $t; waitpid($p, 0);
+    exit($? & 127 ? 128 + ($? & 127) : $? >> 8)' "$@"
+  fi
+}
 rpc() { curl -s -m 10 -X POST "$SEQ_URL/" -H 'Content-Type: application/json' -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$1\",\"params\":$2}"; }
 acct() { rpc getAccount "[\"$1\"]" | python3 -I -c '
 import json,sys
@@ -240,6 +273,25 @@ ebal() { cast balance "$1" --rpc-url "$ETH_RPC"; }
 tbal() { cast call "$1" "balanceOf(address)(uint256)" "$2" --rpc-url "$ETH_RPC" | cut -d' ' -f1; }
 supply_of() { "$@" 2>&1 | sed -n 's/^supply //p' | sed -n 1p; }
 enc() { python3 -I "$REPO/lez-bridge/scripts/e2e-security-enc.py" "$@"; }
+
+# Assert a public attest tx log reported metered execution gas in (0, 10_000_000) via FeeProbe, and print it.
+assert_pub_gas() {
+  local label=$1 logf=$2
+  python3 -I - "$label" "$logf" <<'PY' || fail "$label: metered gas assertion failed"
+import re, sys
+label, path = sys.argv[1], sys.argv[2]
+text = open(path).read()
+m = re.search(
+    r"charged: fee (\d+) \(payer balance \d+ -> \d+\); wire bytes (\d+); base fees exec (\d+) / stor (\d+) at height (\d+) "
+    r"\(after: (\d+) / (\d+) at (\d+)\); so execution gas = .*? = (\d+) in block (\d+)",
+    text,
+)
+assert m, f"no FeeProbe 'charged:' line found in {path}"
+fee, wire, e0, s0, h0, e1, s1, h1, gas, blk = map(int, m.groups())
+assert 0 < gas < 10_000_000, f"{label}: metered gas {gas} is not strictly under 10,000,000"
+print(f"  metered gas ({label}): {gas:,} ({gas / 10_000_000 * 100:.2f}% of 10M cap; margin {10_000_000 - gas:,}; fee {fee:,}, wire {wire} B, base {e0}/{s0} -> {e1}/{s1}, block {blk})")
+PY
+}
 
 # Assert a CLI call fails with expected substring $2 (output written to $1).
 assert_cli_refuses() {
@@ -297,7 +349,7 @@ for t in git curl python3 shasum; do need "$t"; done
 BUILDING=0
 if [ -n "$BUILD_ONLY" ]; then BUILDING=1
 else
-  [ -n "${SEQ_BIN:-}" ] && [ -n "${WALLET_BIN:-}" ] && [ -n "${LEZ_BRIDGE_BIN:-}" ] && [ -n "${OUTBOUND_HOST_BIN:-}" ] || BUILDING=1
+  [ -n "${SEQ_BIN:-}" ] && [ -n "${WALLET_BIN:-}" ] && [ -n "${LEZ_BRIDGE_BIN:-}" ] && [ -n "${ATTEST_PUBLIC_ELF:-}" ] && [ -n "${OUTBOUND_HOST_BIN:-}" ] || BUILDING=1
 fi
 if [ "$BUILDING" = 1 ]; then
   for t in cargo rustup clang pkg-config rzup; do need "$t"; done
@@ -306,20 +358,30 @@ if [ "$BUILDING" = 1 ]; then
     pkg-config --exists openssl 2>/dev/null || { echo "  missing libssl-dev"; missing=1; }
   fi
   ls -d "$HOME"/.risc0/toolchains/*rust* >/dev/null 2>&1 || { echo "  missing RISC Zero Rust toolchain"; missing=1; }
-  ls -d "$HOME"/.risc0/extensions/v3.0.5-cargo-risczero* >/dev/null 2>&1 || { echo "  missing cargo-risczero 3.0.5"; missing=1; }
+  ls -d "$HOME"/.risc0/extensions/v3.1.0-cargo-risczero* >/dev/null 2>&1 || { echo "  missing cargo-risczero 3.1.0"; missing=1; }
 fi
 if [ -z "$BUILD_ONLY" ]; then
-  for p in $LEZ_PORT $((LEZ_PORT + 1)) $((LEZ_PORT + 5)) $((LEZ_PORT + 6)) $ANVIL_PORT $RELAY_PORT $BEACON_PORT; do
+  for p in $LEZ_PORT $((LEZ_PORT + 1)) $ANVIL_PORT $RELAY_PORT $BEACON_PORT; do
     port_free "$p" || { echo "  port $p is in use"; missing=1; }
   done
 fi
 for t in git cargo forge anvil python3 rzup; do command -v "$t" >/dev/null 2>&1 && note "$t: $($t --version 2>&1 | sed -n 1p)"; done
 [ "$missing" = 0 ] || fail "missing prerequisites above"
+# One LEZ release throughout: every LEZ tag and lock of the tree, the kit commit default (a half-switched tree
+# built a v0.4.0 chain under a v0.4.1 label and failed --locked builds, 2026-11-30), and KIT_COMMIT = the
+# table's commit for that tag (an override for another commit needs KIT_COMMIT_ANY=1).
+LAST_OUT=$WORK/lez-version-check.txt
+bash "$REPO/scripts/set-lez-version.sh" --verify > "$LAST_OUT" 2>&1 || fail "the tree is not on one LEZ release (scripts/set-lez-version.sh --verify)"
+note "$(cat "$LAST_OUT")"
+TABLE_COMMIT=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["protocols"][sys.argv[2]]["commit"])' "$REPO/networks/lez-protocols.json" "$LEZ_TAG") \
+  || fail "LEZ $LEZ_TAG is not in networks/lez-protocols.json"
+[ "$KIT_COMMIT" = "$TABLE_COMMIT" ] || [ "${KIT_COMMIT_ANY:-}" = 1 ] \
+  || fail "KIT_COMMIT $KIT_COMMIT is not LEZ $LEZ_TAG's commit $TABLE_COMMIT (networks/lez-protocols.json)"
 pass
 
 # ===================================================================================== 2
 if want kit || [ -z "$BUILD_ONLY" ]; then
-step "Fetch the pinned LEZ v0.4.0-rc3 testnet kit (${KIT_COMMIT:0:8})"
+step "Fetch the pinned LEZ $LEZ_TAG source (${KIT_COMMIT:0:8})"
 mkdir -p "$B"
 if [ ! -d "$B/kit/.git" ]; then
   run git init -q "$B/kit" && run git -C "$B/kit" remote add origin "$KIT_URL" || fail "git init"
@@ -329,7 +391,7 @@ if [ "$(git -C "$B/kit" rev-parse HEAD 2>/dev/null)" != "$KIT_COMMIT" ]; then
   run git -C "$B/kit" -c advice.detachedHead=false checkout -q FETCH_HEAD || fail "checkout"
 fi
 got=$(git -C "$B/kit" rev-parse HEAD)
-[ "$got" = "$KIT_COMMIT" ] || fail "kit is at $got, want $KIT_COMMIT"
+[ "$got" = "$KIT_COMMIT" ] || fail "the LEZ checkout is at $got, want $KIT_COMMIT"
 if [ -f "$B/kit/lez/testnet_initial_state/src/lib.rs" ]; then
   export LEZ_INITIAL_STATE_RS="$B/kit/lez/testnet_initial_state/src/lib.rs"
   note "LEZ_INITIAL_STATE_RS=$LEZ_INITIAL_STATE_RS (offline genesis test key read)"
@@ -337,34 +399,35 @@ fi
 pass
 fi
 
-# risc0-circuit-recursion 4.0.4 (LEZ rc3's prover, in the kit and the bridge CLI) downloads its
-# recursion_zkr.zip at build time from RISC Zero's S3 bucket, which answers 403 since 2026-11
-# (seen 2026-11-28). The same file is in RISC Zero's own repository (Git LFS); its build script
-# takes it from RECURSION_SRC_PATH and checks the SHA-256 it pins, as this does first.
-ZKR_SHA256=744b999f0a35b3c86753311c7efb2a0054be21727095cf105af6ee7d3f4d8849
-ZKR_URL=${ZKR_URL:-https://media.githubusercontent.com/media/risc0/risc0/v3.0.5/risc0/circuit/recursion/src/recursion_zkr.zip}
-fetch_zkr() {
-  [ -n "${RECURSION_SRC_PATH:-}" ] && return 0
-  local z=$B/recursion_zkr.zip
-  if [ ! -f "$z" ] || [ "$(shasum -a 256 "$z" | cut -d' ' -f1)" != "$ZKR_SHA256" ]; then
-    run curl -fsSL --retry 3 -o "$z.part" "$ZKR_URL" || fail "download recursion_zkr.zip"
-    [ "$(shasum -a 256 "$z.part" | cut -d' ' -f1)" = "$ZKR_SHA256" ] || fail "recursion_zkr.zip: wrong SHA-256"
-    mv "$z.part" "$z"
-  fi
-  export RECURSION_SRC_PATH=$z
-  note "RECURSION_SRC_PATH=$z (sha256 ${ZKR_SHA256:0:16}..., risc0-circuit-recursion 4.0.4)"
-}
+# On rc3, risc0-circuit-recursion 4.0.4 downloaded recursion_zkr.zip at build time from an S3 bucket that
+# answers 403 since 2026-11, and this script fetched it from RISC Zero's repository instead. LEZ v0.4.0 and
+# the bridge resolve 4.1.0, which has no build script (the file ships in the crate): nothing to fetch.
+fetch_zkr() { :; }
 
 # ===================================================================================== 3
 if want kit; then
-step "Build (or reuse cached) LEZ v0.4.0-rc3 sequencer and wallet"
+step "Build (or reuse cached) LEZ $LEZ_TAG sequencer (standalone + prove) and wallet"
 if [ -n "${SEQ_BIN:-}" ] && [ -n "${WALLET_BIN:-}" ] && [ -z "$BUILD_ONLY" ]; then
   CURLABEL="prebuilt: $SEQ_BIN, $WALLET_BIN"
 else
   fetch_zkr
-  show "P=$B/kit-bin CARGO_TARGET_DIR=$B/target-kit $B/kit/testnet/sequencer/build.sh"
-  P=$B/kit-bin CARGO_TARGET_DIR=$B/target-kit LEZ_BUILD_WRAP="$BUILD_WRAP" CARGO_BUILD_JOBS=$JOBS \
-    "$B/kit/testnet/sequencer/build.sh" || fail "kit build (logs in $B/kit-bin/logs)"
+  mkdir -p "$B/kit-bin/bin" "$B/kit-bin/logs"
+  if [ "$(cat "$B/kit-bin/.build-key" 2>/dev/null)" = "$KIT_COMMIT" ] && [ -x "$B/kit-bin/bin/sequencer_service" ] && [ -x "$B/kit-bin/bin/wallet" ]; then
+    note "reusing cached LEZ $LEZ_TAG binaries in $B/kit-bin/bin"
+  else
+    show "(cd $B/kit && CARGO_TARGET_DIR=$B/target-kit cargo build --release --locked --features standalone,prove -j $JOBS -p sequencer_service)"
+    LAST_OUT=$B/kit-bin/logs/build-sequencer.log
+    # shellcheck disable=SC2086  # BUILD_WRAP is a command prefix
+    (cd "$B/kit" && CARGO_TARGET_DIR=$B/target-kit $BUILD_WRAP cargo build --release --locked --features standalone,prove -j "$JOBS" -p sequencer_service) \
+      > "$LAST_OUT" 2>&1 || fail "sequencer_service build"
+    show "(cd $B/kit && CARGO_TARGET_DIR=$B/target-kit cargo build --release --locked -j $JOBS -p wallet)"
+    LAST_OUT=$B/kit-bin/logs/build-wallet.log
+    # shellcheck disable=SC2086
+    (cd "$B/kit" && CARGO_TARGET_DIR=$B/target-kit $BUILD_WRAP cargo build --release --locked -j "$JOBS" -p wallet) \
+      > "$LAST_OUT" 2>&1 || fail "wallet build"
+    cp "$B/target-kit/release/sequencer_service" "$B/target-kit/release/wallet" "$B/kit-bin/bin/" || fail "copy LEZ binaries"
+    echo "$KIT_COMMIT" > "$B/kit-bin/.build-key"
+  fi
   SEQ_BIN=$B/kit-bin/bin/sequencer_service
   WALLET_BIN=$B/kit-bin/bin/wallet
 fi
@@ -388,6 +451,18 @@ if want bridge && { [ -z "${LEZ_BRIDGE_BIN:-}" ] || [ -n "$BUILD_ONLY" ]; }; the
     || fail "CLI build"
   LEZ_BRIDGE_BIN=$B/target-bridge/release/lez-bridge
 fi
+if want bridge && { [ -z "${ATTEST_PUBLIC_ELF:-}" ] || [ -n "$BUILD_ONLY" ]; }; then
+  show "(cd lez-bridge/attest/cycles && CARGO_TARGET_DIR=$B/target-attest-public $BUILD_WRAP cargo check --release --locked -j $JOBS)"
+  LAST_OUT=$B/build-attest-public.log
+  # attest_guest_public compiles C (blst for riscv32im): honor CC_/AR_/CFLAGS_riscv32im_risc0_zkvm_elf
+  # and RISC0_FEATURE_bigint2 when already set in the environment, and leave risc0-build's own C setup
+  # alone when unset (CI on Linux).
+  # shellcheck disable=SC2086
+  (cd "$REPO/lez-bridge/attest/cycles" && CARGO_TARGET_DIR=$B/target-attest-public $BUILD_WRAP cargo check --release --locked -j "$JOBS") > "$LAST_OUT" 2>&1 \
+    || fail "attest_guest_public build"
+  ATTEST_PUBLIC_ELF=$(find "$B/target-attest-public/riscv-guest" -name 'attest_guest_public.bin' 2>/dev/null | sed -n 1p)
+  [ -f "${ATTEST_PUBLIC_ELF:-}" ] || fail "attest_guest_public.bin not found under $B/target-attest-public/riscv-guest"
+fi
 if want outbound && { [ -z "${OUTBOUND_HOST_BIN:-}" ] || [ -n "$BUILD_ONLY" ]; }; then
   show "(cd lez-bridge/outbound && CARGO_TARGET_DIR=$B/target-outbound $BUILD_WRAP cargo build --release --locked -j $JOBS -p outbound_host)"
   LAST_OUT=$B/build-outbound.log
@@ -396,39 +471,69 @@ if want outbound && { [ -z "${OUTBOUND_HOST_BIN:-}" ] || [ -n "$BUILD_ONLY" ]; }
     || fail "outbound_host build"
   OUTBOUND_HOST_BIN=$B/target-outbound/release/outbound_host
 fi
+VAULT_DIR=$REPO/vault
 if [ -z "$BUILD_ONLY" ]; then
-  if [ ! -f "$REPO/vault/lib/forge-std/src/Test.sol" ] || [ ! -d "$REPO/vault/lib/openzeppelin-contracts/contracts" ]; then
+  if [ ! -f "$VAULT_DIR/lib/forge-std/src/Test.sol" ] || [ ! -d "$VAULT_DIR/lib/openzeppelin-contracts/contracts" ]; then
     run git -C "$REPO" submodule update --init --recursive vault/lib/forge-std vault/lib/openzeppelin-contracts || fail "vault submodules"
   fi
   LAST_OUT=$B/build-vault.log
-  (cd "$REPO/vault" && forge build) > "$LAST_OUT" 2>&1 || fail "forge build"
+  (cd "$VAULT_DIR" && forge build) > "$LAST_OUT" 2>&1 || fail "forge build"
 fi
 CLI=${LEZ_BRIDGE_BIN:-}; HOST=${OUTBOUND_HOST_BIN:-}
-want bridge && { "$CLI" --help >/dev/null 2>&1 || fail "$CLI --help"; note "CLI $(shasum -a 256 "$CLI" | cut -c1-16)..."; }
+want bridge && { "$CLI" --help >/dev/null 2>&1 || fail "$CLI --help"; note "CLI $(shasum -a 256 "$CLI" | cut -c1-16)..."; [ -f "${ATTEST_PUBLIC_ELF:-}" ] || fail "missing ATTEST_PUBLIC_ELF"; note "attest_guest_public.bin $(shasum -a 256 "$ATTEST_PUBLIC_ELF" | cut -c1-16)..."; }
 want outbound && { note "outbound_host $(shasum -a 256 "$HOST" | cut -c1-16)..."; run "$HOST" ids || fail "outbound_host ids"; }
 pass
 fi
 [ -z "$BUILD_ONLY" ] || finish
 
 # ===================================================================================== 5
-step "Start local LEZ v0.4.0-rc3 standalone sequencer (RISC0_DEV_MODE=1) and anvil" "$L_CHAIN; $L_ETH"
-show "RISC0_DEV_MODE=1 SEQ_BIN=... WALLET_BIN=... $B/kit/testnet/up.sh --genesis-key default --port $LEZ_PORT --block-time $BLOCK_TIME --home $RUN/kit"
-LAST_OUT=$RUN/kit-up.log
-RISC0_DEV_MODE=1 SEQ_BIN=$SEQ_BIN WALLET_BIN=$WALLET_BIN "$B/kit/testnet/up.sh" \
-  --genesis-key default --port "$LEZ_PORT" --block-time "$BLOCK_TIME" --home "$RUN/kit" > "$LAST_OUT" 2>&1 \
-  || fail "kit up.sh"
-tail -n 5 "$LAST_OUT" | sed 's/^/  /'
-# Best-effort check that the running sequencer inherited RISC0_DEV_MODE=1.
-seq_pid=$(pgrep -f "sequencer_service.*$RUN/kit" | sed -n 1p || true)
-if [ -n "$seq_pid" ] && [ -r "/proc/$seq_pid/environ" ]; then
-  env_lines=$(tr '\0' '\n' < "/proc/$seq_pid/environ")
-  if grep -qx "RISC0_DEV_MODE=1" <<<"$env_lines"; then
-    note "confirmed sequencer pid $seq_pid runs with RISC0_DEV_MODE=1"
+step "Start local LEZ $LEZ_TAG standalone sequencer (RISC0_DEV_MODE=1) and anvil" "$L_CHAIN; $L_ETH"
+LEZ_HOME=$RUN/lez-home
+LEZ_NETCFG=${LEZ_NETCFG:-$B/kit/lez/sequencer/service/networks/local.json}
+[ -f "$LEZ_NETCFG" ] || fail "missing LEZ $LEZ_TAG network config $LEZ_NETCFG (set LEZ_NETCFG with prebuilt binaries)"
+show "$SEQ_BIN setup $LEZ_HOME --config $LEZ_NETCFG --funding-public-key 0101…0100 --create-channel"
+LAST_OUT=$RUN/sequencer-setup.log
+"$SEQ_BIN" setup "$LEZ_HOME" --config "$LEZ_NETCFG" \
+  --funding-public-key "${BEDROCK_KEY:-0101010101010101010101010101010101010101010101010101010101010100}" \
+  --create-channel > "$LAST_OUT" 2>&1 || fail "sequencer_service setup"
+# LEZ's local.json genesis (its published test keys; lez-test-key.sh), a random channel id, no Bedrock node, no gossip.
+python3 -I - "$LEZ_HOME/sequencer_config.json" "$LEZ_HOME" "$BLOCK_TIME" "127.0.0.1:$((LEZ_PORT + 1))" <<'PY' || fail "patch sequencer_config.json"
+import json, os, sys
+path, home, block_time, metrics = sys.argv[1:5]
+c = json.load(open(path))
+c["home"] = home
+c["block_create_timeout"] = f"{block_time}s"
+c["mempool_max_size"] = 200
+c["bedrock_config"]["channel_id"] = os.urandom(32).hex()
+if "salt" in (c.get("genesis") or {}):  # LEZ v0.4.1: a genesis salt of its own
+    c["genesis"]["salt"] = os.urandom(32).hex()
+c["bedrock_config"]["node_url"] = "http://127.0.0.1:9/"
+c["metrics_listen_address"] = metrics
+c["gossip"] = None
+json.dump(c, open(path, "w"), indent=2)
+PY
+show "RISC0_DEV_MODE=1 $SEQ_BIN start $LEZ_HOME --rpc-listen-address 127.0.0.1:$LEZ_PORT --metrics-listen-address 127.0.0.1:$((LEZ_PORT + 1)) &"
+( ulimit -n 4096 2>/dev/null; RISC0_DEV_MODE=1 RUST_LOG=${RUST_LOG:-warn} exec "$SEQ_BIN" start "$LEZ_HOME" \
+    --rpc-listen-address "127.0.0.1:$LEZ_PORT" --metrics-listen-address "127.0.0.1:$((LEZ_PORT + 1))" ) \
+  > "$RUN/sequencer.log" 2>&1 < /dev/null &
+SEQ_PID=$!
+res=""
+for _ in $(seq 1 90); do
+  res=$(curl -s -m 5 -X POST "$SEQ_URL/" -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"getLastBlockId","params":[]}')
+  grep -q '"result"' <<<"$res" && break
+  kill -0 "$SEQ_PID" 2>/dev/null || break
+  sleep 1
+done
+grep -q '"result"' <<<"$res" || { LAST_OUT=$RUN/sequencer.log; fail "LEZ $LEZ_TAG sequencer did not answer"; }
+note "sequencer pid $SEQ_PID, height $res"
+if [ -r "/proc/$SEQ_PID/environ" ]; then
+  if tr '\0' '\n' < "/proc/$SEQ_PID/environ" | grep -qx "RISC0_DEV_MODE=1"; then
+    note "confirmed sequencer pid $SEQ_PID runs with RISC0_DEV_MODE=1"
   else
-    fail "sequencer pid $seq_pid did NOT inherit RISC0_DEV_MODE=1 (kit up.sh may clear env)"
+    fail "sequencer pid $SEQ_PID did NOT get RISC0_DEV_MODE=1"
   fi
 else
-  note "sequencer pid env check skipped (not readable on this host); RISC0_DEV_MODE=1 was exported to up.sh"
+  note "sequencer pid env check skipped (not readable on this host); it was started with RISC0_DEV_MODE=1"
 fi
 
 show "anvil --host 127.0.0.1 --port $ANVIL_PORT --silent &"
@@ -451,7 +556,7 @@ LAST_OUT=$LCW/first-run.txt
 lccli wallet check-health > "$LAST_OUT" 2>&1 || fail "lc wallet check-health"
 chmod 600 "$LAST_OUT"
 LAST_OUT=$RUN/lc/import-f.txt
-lccli wallet account import public --private-key "$LOCAL_TEST_KEY" > "$LAST_OUT" 2>&1 || fail "import genesis key"
+lccli wallet account import public --secret "$LOCAL_TEST_KEY" > "$LAST_OUT" 2>&1 || fail "import genesis key"
 LC_F=$(idof Public < "$LAST_OUT")
 LAST_OUT=$RUN/lc/new-lp.txt
 lccli wallet account new public > "$LAST_OUT" 2>&1 || fail "new public account LP"
@@ -691,14 +796,14 @@ INST_STALE=$(sed -n 's/^INSTANCE=//p' "$LAST_OUT" | sed -n 1p)
 [ -n "$INST_STALE" ] || fail "no INSTANCE from attest init (unshifted stale check)"
 LAST_OUT=$RUN/lc/refuse-stale.txt
 stale_rc=0
-timeout 300 env LEE_WALLET_HOME_DIR="$LCW" LEZ_BRIDGE_SEQUENCER="$SEQ_URL" "$CLI" \
+tmo 300 env LEE_WALLET_HOME_DIR="$LCW" LEZ_BRIDGE_SEQUENCER="$SEQ_URL" "$CLI" \
   attest update --program "$AP" --instance "$INST_STALE" --from "$LC_V" \
   --beacon "$BEACON_URL" --kind finality --update-file "$FX/finality_update.ssz" > "$LAST_OUT" 2>&1 || stale_rc=$?
 echo "  stale update, exit $stale_rc; its last lines:"; grep -vE '^Transaction data|WARNING: [Pp]roving in dev mode' "$LAST_OUT" | tail -n 4 | cut -c1-300 | sed 's/^/    /'
 [ "$stale_rc" != 0 ] || fail "stale 2026-11-12 fixture update unexpectedly applied past its weak-subjectivity deadline"
 [ "$stale_rc" != 124 ] || fail "stale fixture update: the CLI did not return within 300 s"
 grep -q "verified natively" "$LAST_OUT" || fail "stale update: expected it to verify natively and be refused by LEZ, not before"
-# LEZ rc3 drops a private transaction whose window excludes the block time: the CLI reports it never
+# LEZ (rc3, v0.4.0) drops a private transaction whose window excludes the block time: the CLI reports it never
 # included (seen 2026-11-28); a reverted inclusion or the window error text are accepted too.
 grep -qiE "not included|outside of the validity window|but reverted" "$LAST_OUT" \
   || fail "stale update refused, but not by LEZ at inclusion (no 'not included' / validity window / revert)"
@@ -707,6 +812,194 @@ lccli --json attest show --program "$AP" --instance "$INST_STALE" > "$LAST_OUT" 
 python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["updates"] == 0, d["updates"]' "$LAST_OUT" \
   || fail "the stale instance's store advanced"
 note "stale instance: the update 7a applied was dropped by LEZ (exit $stale_rc, past the weak-subjectivity deadline); its store has 0 updates"
+pass
+
+# ===================================================================================== 7b
+step "RFP-021 public path (step 7b): attest_guest_public (init, finality, PeriodBegin/PeriodFinish, rotation, <10M gas), private --fee-payer, E04 refusal" "$L_LC_PUB"
+PUB_CM=$RUN/lc/pub-committees
+mkdir -p "$PUB_CM"
+SALT4=0x0000000000000000000000000000000000000000000000000000000000000004
+
+# 7b-a. Deploy attest_guest_public as a second immutable attestation program.
+LAST_OUT=$RUN/lc/deploy-attest-pub.txt
+show "lez-bridge deploy --which attest --elf $ATTEST_PUBLIC_ELF --payer $LP"
+lccli deploy --which attest --elf "$ATTEST_PUBLIC_ELF" --payer "$LP" > "$LAST_OUT" 2>&1 || fail "deploy attest_guest_public"
+AP_PUB=$(sed -n 's/^program //p' "$LAST_OUT" | sed -n 1p)
+[ -n "$AP_PUB" ] || fail "no program id from deploy attest_guest_public"
+grep -qx "immutable" "$LAST_OUT" || fail "attest_guest_public was not deployed immutable"
+note "deployed attest_guest_public=$AP_PUB (immutable)"
+
+# 7b-b1. Same-period instance on attest_guest_public: public Init + public finality UpdatePublic (1 tx).
+LAST_OUT=$RUN/lc/pub-init-same.txt
+show "lez-bridge attest init (attest_guest_public, same-period Sepolia bootstrap, public tx)"
+lccli attest init --program "$AP_PUB" --from "$LP" --network sepolia --checkpoint "$CP_SAME" \
+  --beacon "$BEACON_URL" --bootstrap-file "$FX/bootstrap_same_period.ssz" \
+  --salt "$SALT1" --test-genesis-time "$TEST_GENESIS_TIME" --save-dir "$RUN/lc/pub-init-same-dir" > "$LAST_OUT" 2>&1 \
+  || fail "public attest init (same period)"
+INST_PUB_SAME=$(sed -n 's/^INSTANCE=//p' "$LAST_OUT" | sed -n 1p)
+[ -n "$INST_PUB_SAME" ] || fail "no INSTANCE from public attest init (same period)"
+assert_pub_gas "init (same-period)" "$LAST_OUT"
+cp "$RUN"/lc/pub-init-same-dir/*.ssz "$PUB_CM/" && rm -f "$PUB_CM/bootstrap.ssz"
+
+LAST_OUT=$RUN/lc/pub-show-same-0.json
+lccli --json attest show --program "$AP_PUB" --instance "$INST_PUB_SAME" > "$LAST_OUT" 2> "$RUN/lc/pub-show-same-0.err" \
+  || fail "public attest show (same period, before update)"
+python3 -I - "$LAST_OUT" "$SAME_SLOT" <<'PY' || fail "public init same-period assertions"
+import json, sys
+doc = json.load(open(sys.argv[1]))
+assert doc["finalized_slot"] == int(sys.argv[2]), f"slot {doc['finalized_slot']} != {sys.argv[2]}"
+assert doc["updates"] == 0, f"updates {doc['updates']} != 0"
+PY
+
+LAST_OUT=$RUN/lc/pub-update-same.txt
+show "lez-bridge attest update-public --kind finality (same period, 1 public tx)"
+lccli attest update-public --program "$AP_PUB" --instance "$INST_PUB_SAME" --from "$LP" \
+  --beacon "$BEACON_URL" --kind finality --committees "$PUB_CM" \
+  --update-file "$FX/finality_update.ssz" > "$LAST_OUT" 2>&1 || fail "attest update-public (same-period finality)"
+assert_pub_gas "update-public finality (same-period)" "$LAST_OUT"
+
+LAST_OUT=$RUN/lc/pub-show-same-1.json
+lccli --json attest show --program "$AP_PUB" --instance "$INST_PUB_SAME" --anchor-block-hash "$FIN_ANCHOR" > "$LAST_OUT" 2> "$RUN/lc/pub-show-same-1.err" \
+  || fail "public attest show (same period, after update)"
+python3 -I - "$LAST_OUT" "$FIN_SLOT" "$FIN_ANCHOR" <<'PY' || fail "public same-period finality assertions"
+import json, sys
+doc = json.load(open(sys.argv[1]))
+want_slot, want_anchor = int(sys.argv[2]), sys.argv[3].lower()
+assert doc["finalized_slot"] == want_slot, f"slot {doc['finalized_slot']} != {want_slot}"
+assert doc["updates"] == 1, f"updates {doc['updates']} != 1"
+assert doc["asked_anchor"]["recorded"] is True, "finalized anchor not recorded"
+assert doc["asked_anchor"]["value"].lower() == want_anchor, "anchor value mismatch"
+print(f"  public same-period instance: slot={doc['finalized_slot']}, updates={doc['updates']}, anchor recorded=True")
+PY
+
+# 7b-b2. Committee handoff on attest_guest_public: Init (period 1410) -> PeriodBegin -> PeriodFinish -> E04 refusal -> rotating finality update.
+LAST_OUT=$RUN/lc/pub-init-prev.txt
+show "lez-bridge attest init (attest_guest_public, prev-period Sepolia bootstrap 1410, public tx)"
+lccli attest init --program "$AP_PUB" --from "$LP" --network sepolia --checkpoint "$CP_PREV" \
+  --beacon "$BEACON_URL" --bootstrap-file "$FX/bootstrap_prev_period.ssz" \
+  --salt "$SALT2" --test-genesis-time "$TEST_GENESIS_TIME" --save-dir "$RUN/lc/pub-init-prev-dir" > "$LAST_OUT" 2>&1 \
+  || fail "public attest init (prev period)"
+INST_PUB_HO=$(sed -n 's/^INSTANCE=//p' "$LAST_OUT" | sed -n 1p)
+[ -n "$INST_PUB_HO" ] || fail "no INSTANCE from public attest init (prev period)"
+assert_pub_gas "init (prev-period 1410)" "$LAST_OUT"
+cp "$RUN"/lc/pub-init-prev-dir/*.ssz "$PUB_CM/" && rm -f "$PUB_CM/bootstrap.ssz"
+
+LAST_OUT=$RUN/lc/pub-show-ho-0.txt
+lccli attest show --program "$AP_PUB" --instance "$INST_PUB_HO" > "$LAST_OUT" 2>&1 || fail "public attest show (handoff 0)"
+C_PUB_BEFORE=$(sed -n 's/.*current committee \(0x[0-9a-f]*\).*/\1/p' "$LAST_OUT" | sed -n 1p)
+[ -n "$C_PUB_BEFORE" ] || fail "could not read initial public current committee"
+grep -q "next committee unknown" "$LAST_OUT" || fail "initial public handoff instance already has next committee"
+note "public handoff instance $INST_PUB_HO initial committee $C_PUB_BEFORE (period 1410)"
+
+LAST_OUT=$RUN/lc/pub-p1410-begin.txt
+show "lez-bridge attest update-public --kind period --step begin (period 1410, public tx)"
+lccli attest update-public --program "$AP_PUB" --instance "$INST_PUB_HO" --from "$LP" \
+  --beacon "$BEACON_URL" --kind period --step begin --committees "$PUB_CM" \
+  --update-file "$FX/update_period_1410.ssz" --save-dir "$RUN/lc/pub-p1410" > "$LAST_OUT" 2>&1 \
+  || fail "attest update-public (period 1410 Begin)"
+assert_pub_gas "period 1410 Begin" "$LAST_OUT"
+
+LAST_OUT=$RUN/lc/pub-p1410-finish.txt
+show "lez-bridge attest update-public --kind period --step finish (period 1410, public tx)"
+lccli attest update-public --program "$AP_PUB" --instance "$INST_PUB_HO" --from "$LP" \
+  --beacon "$BEACON_URL" --kind period --step finish --committees "$PUB_CM" \
+  --load-dir "$RUN/lc/pub-p1410" > "$LAST_OUT" 2>&1 || fail "attest update-public (period 1410 Finish)"
+assert_pub_gas "period 1410 Finish" "$LAST_OUT"
+
+LAST_OUT=$RUN/lc/pub-show-ho-1.txt
+lccli attest show --program "$AP_PUB" --instance "$INST_PUB_HO" > "$LAST_OUT" 2>&1 || fail "public attest show (handoff 1)"
+C_PUB_NEXT=$(sed -n 's/.*next committee \(0x[0-9a-f]*\).*/\1/p' "$LAST_OUT" | sed -n 1p)
+[ -n "$C_PUB_NEXT" ] || fail "next committee not learned after public PeriodFinish"
+grep -q "updates 1" "$LAST_OUT" || fail "public handoff store did not advance to updates 1 after PeriodFinish"
+note "public PeriodBegin/PeriodFinish applied: next committee learned ($C_PUB_NEXT)"
+
+# 7b-e. Refusal: update-public of a stale (past weak-subjectivity) fixture must be refused with RFP021-E04.
+# As public-demo/prove/cli-run.sh (ws stage): re-date signature_slot by +2,000 epochs (> 1,348 ws_epochs)
+# against a store that knows its next committee so the program's ws_check triggers RFP021-E04.
+python3 -I - "$FX/finality_update.ssz" "$RUN/lc/ws-far.ssz" <<'PY' || fail "create stale ws-far.ssz"
+import sys
+u = bytearray(open(sys.argv[1], "rb").read()); n = len(u)
+slot = int.from_bytes(u[n - 8:], "little") + 2_000 * 32
+u[n - 8:] = slot.to_bytes(8, "little")
+open(sys.argv[2], "wb").write(u)
+PY
+assert_cli_refuses "$RUN/lc/pub-refuse-ws.txt" "RFP021-E04" \
+  lccli attest update-public --program "$AP_PUB" --instance "$INST_PUB_HO" --from "$LP" \
+  --beacon "$BEACON_URL" --kind finality --committees "$PUB_CM" --update-file "$RUN/lc/ws-far.ssz"
+
+# Rotating finality update (signed by period 1411 next committee, 1 public tx).
+LAST_OUT=$RUN/lc/pub-update-ho-fin.txt
+show "lez-bridge attest update-public --kind finality (rotation into period 1411, 1 public tx)"
+lccli attest update-public --program "$AP_PUB" --instance "$INST_PUB_HO" --from "$LP" \
+  --beacon "$BEACON_URL" --kind finality --committees "$PUB_CM" \
+  --update-file "$FX/finality_update.ssz" > "$LAST_OUT" 2>&1 || fail "attest update-public (handoff rotation)"
+assert_pub_gas "rotation into 1411" "$LAST_OUT"
+
+LAST_OUT=$RUN/lc/pub-show-ho-2.txt
+lccli attest show --program "$AP_PUB" --instance "$INST_PUB_HO" --anchor-block-hash "$FIN_ANCHOR" > "$LAST_OUT" 2>&1 \
+  || fail "public attest show (handoff 2)"
+C_PUB_AFTER=$(sed -n 's/.*current committee \(0x[0-9a-f]*\).*/\1/p' "$LAST_OUT" | sed -n 1p)
+[ "$C_PUB_AFTER" = "$C_PUB_NEXT" ] && [ "$C_PUB_AFTER" != "$C_PUB_BEFORE" ] || fail "public committee did not rotate ($C_PUB_BEFORE -> $C_PUB_AFTER, want $C_PUB_NEXT)"
+grep -q "updates 2" "$LAST_OUT" || fail "public handoff store did not advance to updates 2 after rotation"
+grep -q "RECORDED by beacon slot $FIN_SLOT" "$LAST_OUT" || fail "public handoff finalized anchor not recorded"
+note "public committee handoff confirmed on chain: $C_PUB_BEFORE -> $C_PUB_AFTER, finalized slot $FIN_SLOT (updates 2)"
+
+# 7b-d. On the MAIN attestation program ($AP, private path): one private `attest update` with
+# `--fee-payer <public account of the same wallet>`, asserting the public payer's balance went down
+# and the private account's did not. Use a freshly shielded private account LC_V2 in the same wallet
+# (LC_V paid its own fees in step 7 and still holds a queued unused-reserve refund that its next
+# private tx would sweep back into its balance).
+LAST_OUT=$RUN/lc/new-v2.txt
+lccli wallet account new private > "$LAST_OUT" 2>&1 || fail "new private account LC_V2"
+LC_V2=$(idof Private < "$LAST_OUT")
+[ -n "$LC_V2" ] || fail "could not create LC_V2"
+LAST_OUT=$RUN/lc/shield-v2.txt
+show "lez-bridge shield --from $LP --to $LC_V2 --amount 100000000   (RISC0_DEV_MODE=1)"
+lccli shield --from "$LP" --to "$LC_V2" --amount 100000000 > "$LAST_OUT" 2>&1 || fail "shield LC_V2"
+
+LAST_OUT=$RUN/lc/init-priv-fp.txt
+show "lez-bridge attest init (main eth_attest, instance for private --fee-payer test)"
+lccli attest init --program "$AP" --from "$LP" --network sepolia --checkpoint "$CP_SAME" \
+  --beacon "$BEACON_URL" --bootstrap-file "$FX/bootstrap_same_period.ssz" \
+  --salt "$SALT4" --test-genesis-time "$TEST_GENESIS_TIME" > "$LAST_OUT" 2>&1 || fail "attest init (private --fee-payer instance)"
+INST_PRIV_FP=$(sed -n 's/^INSTANCE=//p' "$LAST_OUT" | sed -n 1p)
+[ -n "$INST_PRIV_FP" ] || fail "no INSTANCE from attest init (private --fee-payer instance)"
+
+lccli wallet account sync-private > "$RUN/lc/sync-v2-0.txt" 2>&1 || fail "sync private wallet before --fee-payer update"
+LAST_OUT=$RUN/lc/v2-bal-0.txt
+lccli wallet account get --account-id "Private/$LC_V2" > "$LAST_OUT" 2>&1 || fail "read private balance before --fee-payer update"
+v_priv_0=$(sed -n 's/^Balance \([0-9]*\).*/\1/p' "$LAST_OUT" | tail -n 1)
+lp_bal_0=$(native "$LP")
+[ "${v_priv_0:-0}" = 100000000 ] || fail "unexpected LC_V2 balance before --fee-payer update: ${v_priv_0:-?}, want 100000000"
+[ -n "$lp_bal_0" ] || fail "unreadable LP balance before --fee-payer update"
+
+LAST_OUT=$RUN/lc/update-priv-fp.txt
+show "lez-bridge attest update --from $LC_V2 --fee-payer $LP (private tx, public fee payer, RISC0_DEV_MODE=1)"
+lccli attest update --program "$AP" --instance "$INST_PRIV_FP" --from "$LC_V2" --fee-payer "$LP" \
+  --beacon "$BEACON_URL" --kind finality --update-file "$FX/finality_update.ssz" > "$LAST_OUT" 2>&1 \
+  || fail "private attest update with public --fee-payer"
+
+lp_bal_1=$(native "$LP")
+lccli wallet account sync-private > "$RUN/lc/sync-v2-1.txt" 2>&1 || fail "sync private wallet after --fee-payer update"
+LAST_OUT=$RUN/lc/v2-bal-1.txt
+lccli wallet account get --account-id "Private/$LC_V2" > "$LAST_OUT" 2>&1 || fail "read private balance after --fee-payer update"
+v_priv_1=$(sed -n 's/^Balance \([0-9]*\).*/\1/p' "$LAST_OUT" | tail -n 1)
+[ -n "$v_priv_1" ] && [ -n "$lp_bal_1" ] || fail "unreadable balances after --fee-payer update (LP=${lp_bal_1:-?}, V2=${v_priv_1:-?})"
+[ "$lp_bal_1" -lt "$lp_bal_0" ] || fail "public fee-payer balance did not decrease ($lp_bal_0 -> $lp_bal_1)"
+[ "$v_priv_1" = "$v_priv_0" ] || fail "private account balance changed despite public --fee-payer ($v_priv_0 -> $v_priv_1)"
+
+LAST_OUT=$RUN/lc/show-priv-fp.json
+lccli --json attest show --program "$AP" --instance "$INST_PRIV_FP" --anchor-block-hash "$FIN_ANCHOR" > "$LAST_OUT" 2> "$RUN/lc/show-priv-fp.err" \
+  || fail "attest show (private --fee-payer instance)"
+python3 -I - "$LAST_OUT" "$FIN_SLOT" "$FIN_ANCHOR" <<'PY' || fail "private --fee-payer store assertions"
+import json, sys
+doc = json.load(open(sys.argv[1]))
+assert doc["finalized_slot"] == int(sys.argv[2]), f"slot {doc['finalized_slot']} != {sys.argv[2]}"
+assert doc["updates"] == 1, f"updates {doc['updates']} != 1"
+assert doc["asked_anchor"]["recorded"] is True, "anchor not recorded"
+assert doc["asked_anchor"]["value"].lower() == sys.argv[3].lower(), "anchor mismatch"
+PY
+note "private update with public --fee-payer $LP: public balance $lp_bal_0 -> $lp_bal_1 (paid $((lp_bal_0 - lp_bal_1))), private $LC_V2 balance unchanged at $v_priv_1"
 
 kill "$BEACON_PID" 2>/dev/null || true; BEACON_PID=""
 pass
@@ -715,8 +1008,8 @@ pass
 roundtrip() {
   show "R=$R RESUME=1 STOP_AFTER=$1 RELEASE_DELAY=$RELEASE_DELAY SEQ=$SEQ_URL ETH_RPC=$ETH_RPC lez-bridge/scripts/e2e-roundtrip.sh"
   LAST_OUT=$R/roundtrip.log
-  R=$R RESUME=1 STOP_AFTER=$1 RELEASE_DELAY=$RELEASE_DELAY VAULT_DIR=$REPO/vault TGT=$B/target-outbound \
-    HOST=$HOST CLI_SRC=$CLI SEQ=$SEQ_URL ETH_RPC=$ETH_RPC LOCK=$RUN_WRAP TMPDIR_OUTBOUND=$RUN/tmp \
+  R=$R RESUME=1 STOP_AFTER=$1 RELEASE_DELAY=$RELEASE_DELAY VAULT_DIR=$VAULT_DIR TGT=$B/target-outbound \
+    HOST=$HOST CLI_SRC=$CLI LEZ_RPC=$SEQ_URL SEQ=$SEQ_URL ETH_RPC=$ETH_RPC LOCK=$RUN_WRAP TMPDIR_OUTBOUND=$RUN/tmp \
     bash "$REPO/lez-bridge/scripts/e2e-roundtrip.sh"
 }
 rt_done() { grep -qx "$1" "$R/steps.done" 2>/dev/null; }
@@ -734,7 +1027,7 @@ ids
 # Deploy DepositDesk in front of the round-trip vault (feeBps = 30 = 0.3%).
 LAST_OUT=$RUN/deploy-desk.json
 show "forge create src/desk/DepositDesk.sol:DepositDesk --constructor-args $VAULT $ANVIL0_ADDR $DESK_FEE_BPS"
-(cd "$REPO/vault" && forge create src/desk/DepositDesk.sol:DepositDesk \
+(cd "$VAULT_DIR" && forge create src/desk/DepositDesk.sol:DepositDesk \
   --rpc-url "$ETH_RPC" --private-key "$ANVIL0" --broadcast --json \
   --constructor-args "$VAULT" "$ANVIL0_ADDR" "$DESK_FEE_BPS") > "$LAST_OUT" 2> "$RUN/deploy-desk.err" || { cat "$RUN/deploy-desk.err"; fail "deploy DepositDesk"; }
 # forge prints one JSON object (pretty-printed); anything before its first "{" is skipped
@@ -763,7 +1056,7 @@ pcli() { LEE_WALLET_HOME_DIR=$R/wallet LEZ_BRIDGE_SEQUENCER=$SEQ_URL "$CLI" "$@"
 xcli wallet check-health > "$XW/first-run.txt" 2>&1; chmod 600 "$XW/first-run.txt"
 LAST_OUT=$RUN/x/new.out; xcli wallet account new public > "$LAST_OUT" 2>&1 || fail "new account X"
 X=$(idof Public < "$LAST_OUT"); XPK=$(pkof < "$LAST_OUT")
-[ -n "$X" ] && [ ${#XPK} = 64 ] || fail "could not create X"
+[ -n "$X" ] && { [ ${#XPK} = 66 ] || [ ${#XPK} = 64 ]; } || fail "could not create X"
 newsecret "$RUN/x/deposit.secret"
 XC=$("$CLI" commitment --secret-file "$RUN/x/deposit.secret" --dest "$X" --eth-token "$ETH" --denom "$D_ETH" --cfg-id "$CFG_ID" | sed -n 1p)
 grep -qE '^0x[0-9a-f]{64}$' <<<"$XC" || fail "X commitment"
@@ -803,7 +1096,7 @@ rcli() { LEE_WALLET_HOME_DIR=$RW LEZ_BRIDGE_SEQUENCER=$SEQ_URL "$CLI" "$@"; }
 rcli wallet check-health > "$RW/first-run.txt" 2>&1; chmod 600 "$RW/first-run.txt"
 LAST_OUT=$RUN/relay/new.out; rcli wallet account new public > "$LAST_OUT" 2>&1 || fail "relay payer account"
 RP=$(idof Public < "$LAST_OUT"); RPK=$(pkof < "$LAST_OUT")
-pcli wallet auth-transfer send --from "Public/$F" --to-pk "$RPK" --amount 100000000 > "$RUN/relay/fund.out" 2>&1 || fail "fund relay payer"
+pcli wallet auth-transfer send --from "Public/$F" --to-initial-key "$RPK" --amount 100000000 > "$RUN/relay/fund.out" 2>&1 || fail "fund relay payer"
 P=$RUN/relay CLI=$CLI RELAY_WALLET=$RW SEQUENCER=$SEQ_URL BRIDGE=$BP TOKEN_PROGRAM=$TP PAYER=$RP \
   RELAY_STATE=$RUN/relay/state.json RELAY_LOG=$RUN/relay/relayer.log python3 -I "$REPO/public-demo/relayer/relayer.py" --bind-payer \
   > "$RUN/relay/bind.out" 2>&1 || fail "bind relay payer"
@@ -835,7 +1128,7 @@ newsecret "$RUN/x/exit.secret"
 XE=$("$CLI" exit-commitment --secret-file "$RUN/x/exit.secret" --eth-dest "$XR" --eth-token "$ETH" --denom "$D_ETH" \
   --max-relay-fee "$XMAX_ETH" --cfg-id "$CFG_ID" | sed -n 1p)
 grep -qE '^0x[0-9a-f]{64}$' <<<"$XE" || fail "X exit commitment"
-pcli wallet auth-transfer send --from "Public/$F" --to-pk "$XPK" --amount 50000000 > "$RUN/x/topup.out" 2>&1 || fail "top up X"
+pcli wallet auth-transfer send --from "Public/$F" --to-initial-key "$XPK" --amount 50000000 > "$RUN/x/topup.out" 2>&1 || fail "top up X"
 LAST_OUT=$RUN/x/burn.out
 xcli burn --bridge "$BP" --token-program "$TP" --from "$X" --definition "$DEF_ETH" --amount "$D_ETH" --exit "$XE" > "$LAST_OUT" 2>&1 || fail "X burn"
 x_weth_after=$(xcli balances --token-program "$TP" 2>/dev/null | awk -v x="Public/$X" -v d="$DEF_ETH" '$1 == x && $2 == d {print $3}')
@@ -893,7 +1186,7 @@ CONFIG_PDA=$("$CLI" program-id --bridge "$BP" | sed -n 's/^CONFIG=//p')
 
 # 10a. Double-claim refused (CLI pre-check AND on-chain revert, supply unchanged). X signs and pays
 # the repeat itself, and an included revert costs its whole gas limit: top X up first.
-pcli wallet auth-transfer send --from "Public/$F" --to-pk "$XPK" --amount 50000000 > "$RUN/sec/topup-x.txt" 2>&1 || fail "top up X for the repeat claim"
+pcli wallet auth-transfer send --from "Public/$F" --to-initial-key "$XPK" --amount 50000000 > "$RUN/sec/topup-x.txt" 2>&1 || fail "top up X for the repeat claim"
 s_eth_0=$(supply_of pcli definition --token-program "$TP" --definition "$DEF_ETH")
 assert_cli_refuses "$RUN/sec/double-claim-cli.txt" "already claimed" xcli "${XCLAIM[@]}"
 assert_reverts_onchain "$RUN/sec/double-claim-chain.txt" xcli --no-precheck --allow-revert "${XCLAIM[@]}"
@@ -1013,6 +1306,76 @@ assert_reverts_onchain "$RUN/sec/h1-reinit.txt" \
 assert_reverts_onchain "$RUN/sec/m2-sponsor-cap.txt" \
   pcli --allow-revert set-sponsor --bridge "$BP" --admin "$P" --amount 50000001
 note "C1 header mint, H1 re-init, and M2 over-cap sponsor all reverted on chain"
+pass
+
+# ===================================================================================== 11
+step "Private burn: a private claim into V, a private BurnWithNotice from V; the raw getBlockRange bytes carry E and the config account (what the Bridge app's exit scan reads), never V" "$L_PRIV"
+mkdir -p "$RUN/priv"; chmod 700 "$RUN/priv"
+LAST_OUT=$RUN/priv/new.out; pcli wallet account new private > "$LAST_OUT" 2>&1 || fail "new private account V"
+V=$(idof Private < "$LAST_OUT"); [ -n "$V" ] || fail "no private account V"
+LAST_OUT=$RUN/priv/shield.out; pcli shield --from "$F" --to "$V" --amount 200000000 > "$LAST_OUT" 2>&1 || fail "shield native to V"
+newsecret "$RUN/priv/deposit.secret"
+VC=$("$CLI" commitment --secret-file "$RUN/priv/deposit.secret" --dest "$V" --eth-token "$ETH" --denom "$D_ETH" --cfg-id "$CFG_ID" | sed -n 1p)
+grep -qE '^0x[0-9a-f]{64}$' <<<"$VC" || fail "V commitment"
+LAST_OUT=$RUN/priv/deposit.json
+cast send "$VAULT" "depositETH(uint32,bytes32)" 0 "$VC" --value "$((D_ETH + DF_ETH))" --private-key "$ANVIL0" --rpc-url "$ETH_RPC" --json > "$LAST_OUT" 2>&1 \
+  || fail "V deposit"
+# The claim rebuilds the vault's leaves itself from Deposit logs up to Ethereum's finalized block (no --leaves):
+# mine anvil past the deposit so it is finalized.
+DEP_BLOCK=$(cast receipt "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["transactionHash"])' "$LAST_OUT")" blockNumber --rpc-url "$ETH_RPC")
+for _ in $(seq 1 10); do
+  FIN=$(cast block finalized -f number --rpc-url "$ETH_RPC" 2>/dev/null || echo 0)
+  [ "${FIN:-0}" -ge "$DEP_BLOCK" ] && break
+  cast rpc anvil_mine 0x20 --rpc-url "$ETH_RPC" > /dev/null || fail "anvil_mine"
+done
+[ "${FIN:-0}" -ge "$DEP_BLOCK" ] || fail "anvil finalized block $FIN never reached the deposit block $DEP_BLOCK"
+VROOT=$(cast call "$VAULT" "depositRoot()(bytes32)" --rpc-url "$ETH_RPC")
+pcli attest --bridge "$BP" --attestor "$P" --root "$VROOT" > "$RUN/priv/attest.txt" 2>&1 || fail "attest V root"
+LAST_OUT=$RUN/priv/claim.out
+pcli claim --bridge "$BP" --token-program "$TP" --from "$V" --eth-token "$ETH" --denom-index 0 --denom "$D_ETH" \
+  --secret-file "$RUN/priv/deposit.secret" --cfg-id "$CFG_ID" --eth-rpc "$ETH_RPC" > "$LAST_OUT" 2>&1 || fail "V private claim"
+v_weth=$(pcli balances --token-program "$TP" 2>/dev/null | awk -v v="Private/$V" -v d="$DEF_ETH" '$1 == v && $2 == d {print $3}')
+[ "${v_weth:-0}" = "$D_ETH" ] || fail "V private wrapped ETH after claim: ${v_weth:-0}, want $D_ETH"
+VR=$(cast keccak "e2e-ci-v-recipient-$STAMP" | cut -c1-42)
+newsecret "$RUN/priv/exit.secret"
+VE=$("$CLI" exit-commitment --secret-file "$RUN/priv/exit.secret" --eth-dest "$VR" --eth-token "$ETH" --denom "$D_ETH" \
+  --max-relay-fee "$XMAX_ETH" --cfg-id "$CFG_ID" | sed -n 1p)
+grep -qE '^0x[0-9a-f]{64}$' <<<"$VE" || fail "V exit commitment"
+TIP0=$(rpc getLastBlockId '[]' | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["result"])')
+LAST_OUT=$RUN/priv/burn.out
+pcli burn --bridge "$BP" --token-program "$TP" --from "$V" --definition "$DEF_ETH" --amount "$D_ETH" --exit "$VE" > "$LAST_OUT" 2>&1 \
+  || fail "V private burn"
+v_weth_after=$(pcli balances --token-program "$TP" 2>/dev/null | awk -v v="Private/$V" -v d="$DEF_ETH" '$1 == v && $2 == d {print $3}')
+[ "${v_weth_after:-0}" = 0 ] || fail "V private wrapped ETH after burn: ${v_weth_after:-0}, want 0"
+sleep 3
+TIP1=$(rpc getLastBlockId '[]' | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["result"])')
+LAST_OUT=$RUN/priv/blocks.txt
+for a in $(seq "$TIP0" 100 "$TIP1"); do
+  b=$(( a + 99 )); [ "$b" -gt "$TIP1" ] && b=$TIP1
+  rpc getBlockRange "[$a,$b]" > "$RUN/priv/range-$a.json" || fail "getBlockRange $a..$b"
+done
+python3 -I - "$CONFIG_PDA" "$VE" "$V" "$RUN"/priv/range-*.json > "$LAST_OUT" 2>&1 <<'EOF' || fail "private burn not found in the raw block bytes"
+# The Bridge app's exit scan (modules/lez_bridge/rust-lib/src/lez_blocks.rs) decodes each block (base64 borsh)
+# and searches its bytes for the config account and E. Same here, for the blocks the private burn landed in.
+import base64, json, sys
+A = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+def b58(s):
+    n = 0
+    for c in s: n = n * 58 + A.index(c)
+    return n.to_bytes(32, "big")
+cfg, e, v = b58(sys.argv[1]), bytes.fromhex(sys.argv[2][2:]), b58(sys.argv[3])
+hits, seen_v, blocks = [], [], 0
+for f in sys.argv[4:]:
+    r = json.load(open(f)).get("result")
+    for blk in (r if isinstance(r, list) else []):
+        raw = base64.b64decode(blk) if isinstance(blk, str) else bytes(blk)
+        blocks += 1
+        if cfg in raw and e in raw: hits.append(len(raw))
+        if v in raw: seen_v.append(len(raw))
+print(f"blocks read {blocks}; blocks with config account AND E: {len(hits)}; blocks with V's id: {len(seen_v)}")
+sys.exit(0 if len(hits) == 1 and not seen_v else 1)
+EOF
+note "$(cat "$LAST_OUT")"
 pass
 
 finish

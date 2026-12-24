@@ -26,7 +26,7 @@ test('after a deposit from a Names Wallet code the page names the wallet and nev
   assert.equal(claimPath({ createdHere: false, madeHere: false }), 'names');
   assert.equal(claimPath({ createdHere: false, madeHere: true }), 'file');
   assert.equal(claimPath({ createdHere: true, madeHere: false }), 'here');
-  const words = namesAfter('the bridge test network (LEZ 0.4)');
+  const words = namesAfter('our test network');
   assert.match(words, /Your Names Wallet will show this deposit and offer the claim/);
   assert.doesNotMatch(words, /claim file|save|official/i);
 });

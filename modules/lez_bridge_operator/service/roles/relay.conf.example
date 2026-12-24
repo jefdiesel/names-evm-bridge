@@ -1,0 +1,8 @@
+# install-service.sh role file: the relay role (claim_relay alone, with the payer's wallet). The password comes
+# from the top-level password_file of the operator's stored config (set with configure), never from this file.
+ROLE=relay
+LABEL=local.lez-bridge.relay
+LOGOSCTL=/Users/op/logos/bin/logosctl
+# this role's own session: install eth_rpc_module, lez_core and lez_bridge_operator into it, configure claim_relay
+# with "autostart": true and the password_file, then `daemon stop` before install-service.sh install
+CONFIG_DIR=/Users/op/lez-bridge/relay

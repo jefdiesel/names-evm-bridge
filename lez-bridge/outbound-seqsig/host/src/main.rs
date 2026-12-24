@@ -178,11 +178,12 @@ fn main() -> Result<()> {
             v["replay"] = serde_json::json!({
                 "blocks": [state.g2.tip.id + 1, to], "newState": h0x(&j.new_state), "claims": j.claims.len(), "exits": j.exits.len(),
                 "depositRootsUsed": j.deposit_roots_used.len(),
-                "notChecked": "privacy receipts (taken on the sequencer's word) and public execution",
+                "receiptsVerified": p.receipts.len(),
+                "notChecked": "public execution",
             });
             std::fs::write(a.get("out")?, serde_json::to_string_pretty(&v)?)?;
-            println!("replayed blocks {}..{to} ({} claim deltas, {} exits; receipts NOT checked); signed checkpoint: block {id} hash {} (prev {} {}), key {}{}",
-                state.g2.tip.id + 1, j.claims.len(), j.exits.len(), h0x(&block_hash), cp.prev_id, h0x(&cp.prev_hash), h0x(&pk),
+            println!("replayed blocks {}..{to} ({} claim deltas, {} exits, {} privacy receipt(s) verified); signed checkpoint: block {id} hash {} (prev {} {}), key {}{}",
+                state.g2.tip.id + 1, j.claims.len(), j.exits.len(), p.receipts.len(), h0x(&block_hash), cp.prev_id, h0x(&cp.prev_hash), h0x(&pk),
                 if block_hash == hash { "" } else { "  [TEST: NOT the chain's hash: an equivocating signature]" });
         }
         "update" => update_cmd(&a)?,

@@ -5,12 +5,17 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 
 # G2-lite with sequencer signatures (branch seq-sig): everything the TrustedTip guest does
-# (outbound_core with `trusted-tip`, private transactions on the sequencer's word as in that build),
+# (outbound_core with `trusted-tip`, verifying LEZ v0.4.0 privacy receipts via env::verify by
+# default; optional `unchecked-private` feature takes private transactions on the sequencer's word),
 # then at least `threshold` valid Ed25519 signatures from DISTINCT, not ejected keys of a signer set
 # over the checkpoint (cfgId, previous tip, the block the batch ends at); the journal is the vault's
 # `abi.encode(UpdateJournal)` followed by the set hash, threshold, ejected mask, signer bitmap and
 # the checkpoint. A new image: the TrustedTip guest and its lock are unchanged. Its own workspace.
 [workspace]
+
+[features]
+default = []
+unchecked-private = []
 
 [dependencies]
 outbound_core = { path = "../../outbound/core", features = ["trusted-tip"] }

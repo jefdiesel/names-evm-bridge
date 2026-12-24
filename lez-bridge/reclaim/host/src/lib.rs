@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! G4 host, EXECUTOR ONLY: builds a reclaim's guest input from what a depositor has (the deposit
-//! master secret, re-derived from the wallet seed) and what is public (the vault's deposit leaves,
-//! the final G2 state the outbound host saved, with the accumulator's leaves), runs the guest in
-//! RISC Zero's in-process executor and checks it against the native statement, and writes the
-//! cross-language fixture `vault/test/fixtures/ReclaimVector.sol`. Nothing here proves.
+//! G4 host: builds a reclaim's guest input from what a depositor has (the deposit master secret,
+//! re-derived from the wallet seed) and what is public (the vault's deposit leaves, the final G2
+//! state the outbound host saved, with the accumulator's leaves), runs the guest in RISC Zero's
+//! in-process executor and checks it against the native statement, and writes the cross-language
+//! fixture `vault/test/fixtures/ReclaimVector.sol`. It executes by default; [`prove_elf`] proves
+//! (OWNER-STARTED, `--prove-out`), under the same gate as `outbound_host` ([`prove_gate`]).
 
 include!(concat!(env!("OUT_DIR"), "/methods.rs"));
 
@@ -14,10 +15,11 @@ use claim_acc::{AccState, Leaf, Tree};
 use outbound_core::{finality::BlockRef, state::G2State, view::BridgeView};
 use reclaim_core::{CfgPreimage, ReclaimInput, ReclaimJournal, sha256, u256};
 use risc0_zkvm::{
-    ExecutorEnv, ExecutorImpl, ExitCode, MaybePruned, ReceiptClaim,
+    ExecutorEnv, ExecutorImpl, ExitCode, InnerReceipt, LocalProver, MaybePruned, Prover as _, ProverOpts, Receipt, ReceiptClaim,
     sha::{Digest, Digestible},
 };
 use serde_json::json;
+use std::path::{Path, PathBuf};
 
 /// The G4 guest's image id as the vault's `bytes32 reclaimImageId`.
 #[must_use]
@@ -132,6 +134,80 @@ pub fn execute_elf(elf: &[u8], image: [u8; 32], input: &ReclaimInput) -> Result<
     let decoded = ReclaimJournal::abi_decode(&journal).ok_or_else(|| anyhow!("reclaim journal does not decode"))?;
     ensure!(decoded == reclaim_core::reclaim(input).map_err(|e| anyhow!("{e}"))?, "reclaim guest differs from native");
     Ok(Run { journal, decoded, user_cycles: s.user_cycles, total_cycles: s.total_cycles, segments: s.segments.len() })
+}
+
+// ------------------------------------------------------------------------- proving (owner-started)
+
+/// Places an external prover could be picked up from: `r0vm` on `PATH`, `~/.risc0/bin`, and every
+/// `~/.risc0/extensions/*/`. Same as `outbound_host::r0vm_candidates`.
+#[must_use]
+pub fn r0vm_candidates(path: Option<&str>, home: Option<&str>) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = path.map(|p| std::env::split_paths(p).map(|d| d.join("r0vm")).collect()).unwrap_or_default();
+    if let Some(h) = home {
+        let r = Path::new(h).join(".risc0");
+        v.push(r.join("bin/r0vm"));
+        if let Ok(rd) = std::fs::read_dir(r.join("extensions")) {
+            v.extend(rd.flatten().map(|e| e.path().join("r0vm")));
+        }
+    }
+    v
+}
+
+/// The proving rules, checked before any proof: the in-process CPU prover and nothing else. Kept
+/// identical to `outbound_host::prove_gate` (this workspace does not link that host).
+pub fn prove_gate(var: impl Fn(&str) -> Option<String>, r0vm: &[PathBuf]) -> Result<()> {
+    let set = |k: &str| var(k).filter(|v| !v.is_empty());
+    for k in ["RISC0_DEV_MODE", "RISC0_SERVER_PATH", "BONSAI_API_URL", "BONSAI_API_KEY"] {
+        ensure!(set(k).is_none(), "{k} is set: refused (dev mode gives fake receipts; the others select another prover)");
+    }
+    ensure!(set("RISC0_PROVER").as_deref() == Some("local"), "RISC0_PROVER must be `local` (the in-process CPU prover)");
+    let t: usize = set("RAYON_NUM_THREADS").and_then(|v| v.parse().ok()).unwrap_or(0);
+    ensure!((1..=4).contains(&t), "RAYON_NUM_THREADS must be 1..=4");
+    if let Some(p) = r0vm.iter().find(|p| p.exists()) {
+        anyhow::bail!("an r0vm exists at {}: refused (it must stay disabled)", p.display());
+    }
+    Ok(())
+}
+
+/// [`prove_gate`] on this process's environment.
+pub fn prove_gate_env() -> Result<()> {
+    let path = std::env::var("PATH").ok();
+    let home = std::env::var("HOME").ok();
+    prove_gate(|k| std::env::var(k).ok(), &r0vm_candidates(path.as_deref(), home.as_deref()))
+}
+
+pub struct Proved {
+    pub receipt: Receipt,
+    pub user_cycles: u64,
+    pub total_cycles: u64,
+    pub segments: usize,
+    pub secs: f64,
+}
+
+/// OWNER-STARTED: proves one reclaim with `elf` to a succinct receipt (in-process CPU prover, after
+/// [`prove_gate_env`]). The receipt must verify against `image` with the claim the vault's verifier
+/// rebuilds, `ok(image, sha256(journal))` with no assumptions, and carry `journal` (the executed one).
+pub fn prove_elf(elf: &[u8], image: [u8; 32], input: &ReclaimInput, journal: &[u8]) -> Result<Proved> {
+    prove_gate_env()?;
+    let env = ExecutorEnv::builder().write_slice(&reclaim_core::encode_input(input)).build()?;
+    let t = std::time::Instant::now();
+    let info = LocalProver::new("local").prove_with_opts(env, elf, &ProverOpts::succinct().with_dev_mode(false))?;
+    let secs = t.elapsed().as_secs_f64();
+    let r = info.receipt;
+    ensure!(matches!(r.inner, InnerReceipt::Succinct(_)), "not a succinct receipt");
+    r.verify(Digest::from_bytes(image)).map_err(|e| anyhow!("the receipt does not verify against the image: {e}"))?;
+    let want = ReceiptClaim::ok(Digest::from_bytes(image), MaybePruned::Pruned(Digest::from(sha256(&[&r.journal.bytes]))));
+    ensure!(r.claim()?.digest() == want.digest(), "the receipt's claim is not ok(image, sha256(journal)) with no assumptions");
+    ensure!(r.journal.bytes == journal, "the proved journal differs from the executed one");
+    Ok(Proved { user_cycles: info.stats.user_cycles, total_cycles: info.stats.total_cycles, segments: info.stats.segments, secs, receipt: r })
+}
+
+/// `receipt.bin`: borsh of the receipt, as `outbound_host` writes it (`outbound_wrap wrap --receipt` reads it).
+pub fn save_receipt(r: &Receipt, p: &Path) -> Result<()> {
+    let tmp = p.with_extension("tmp");
+    std::fs::write(&tmp, borsh::to_vec(r)?)?;
+    std::fs::rename(&tmp, p)?;
+    Ok(())
 }
 
 /// Executes the guest on an input it must refuse; returns the panic text if it did (an error).
@@ -261,12 +337,21 @@ pub struct Fixture {
 /// unclaimed deposits (deposit 0 to recipient 0 with no fee, deposit 2 to recipient 2 through
 /// the relayer for `fee`).
 pub fn fixture(fee: u128) -> Result<Fixture> {
+    fixture_with(fee, None)
+}
+
+/// [`fixture`], run with `guest` (an ELF and the image id it must have) instead of the embedded one.
+/// The journals do not depend on the image.
+pub fn fixture_with(fee: u128, guest: Option<(&[u8], [u8; 32])>) -> Result<Fixture> {
     let s = scenario();
     let mut runs = Vec::new();
     for (i, f) in [(0usize, 0u128), (2, fee)] {
-        let rel = if f == 0 { [0u8; 20] } else { relayer() };
-        let input = input_for(&s, i, recipient(i as u32), rel, f).map_err(|e| anyhow!("deposit {i}: {e:?}"))?;
-        runs.push((format!("deposit{i}"), execute(&input)?));
+        let input = fixture_input(&s, i, f)?;
+        let run = match guest {
+            Some((elf, image)) => execute_elf(elf, image, &input)?,
+            None => execute(&input)?,
+        };
+        runs.push((format!("deposit{i}"), run));
     }
     let cfg_id = cfg().cfg_id();
     let final_state = s.state.commitment();
@@ -326,6 +411,13 @@ pub fn fixture(fee: u128) -> Result<Fixture> {
     }
     sol.push_str("    }\n}\n");
     Ok(Fixture { json, sol, cycles: runs })
+}
+
+/// The fixture's reclaim of deposit `i` (0 or 2, the unclaimed ones) to recipient `i`; with a
+/// nonzero `fee`, through the fixture's relayer.
+pub fn fixture_input(s: &Scenario, i: usize, fee: u128) -> Result<ReclaimInput> {
+    let rel = if fee == 0 { [0u8; 20] } else { relayer() };
+    input_for(s, i, recipient(i as u32), rel, fee).map_err(|e| anyhow!("deposit {i}: {e:?}"))
 }
 
 /// `AccState` of an empty accumulator (for tests).

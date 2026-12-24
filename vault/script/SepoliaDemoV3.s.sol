@@ -177,6 +177,7 @@ contract SepoliaDemoV3 is Script {
             IRiscZeroVerifier(address(dv)),
             p.updateImageId,
             p.releaseImageId,
+            bytes32(0), // reclaimImageId (historical v3 script, kept compilable)
             p.lezChainId, // the LEZ chain's channel id (`lez-bridge chain-id`)
             p.zoneId, // the bridge's root-source id (`lez-bridge source-id`)
             p.programId,

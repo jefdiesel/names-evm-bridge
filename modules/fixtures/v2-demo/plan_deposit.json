@@ -5,7 +5,7 @@
     "amount": "1250000000",
     "bridged": "1200000000",
     "bridged_text": "1,200",
-    "claim_advice": "Claim each piece no sooner than 24 h after its deposit, and later still while few deposits of the same amount exist.",
+    "claim_advice": "Each piece waits a random time between 1 h and 24 h once claimable. Waiting a random time hides which deposit is yours among others of the same amount.",
     "decimals": 6,
     "deposit_fees": "0",
     "deposit_fees_text": "0",
@@ -13,7 +13,7 @@
     "pieces": [
       {
         "anonymity_set": 1,
-        "claim_after_s": 86400,
+        "claim_delay_text": "60 min–24 h",
         "denom": "1000000000",
         "denom_index": 1,
         "denom_text": "1,000",
@@ -23,7 +23,7 @@
       },
       {
         "anonymity_set": 3,
-        "claim_after_s": 109161,
+        "claim_delay_text": "60 min–24 h",
         "denom": "100000000",
         "denom_index": 0,
         "denom_text": "100",
@@ -33,7 +33,7 @@
       },
       {
         "anonymity_set": 3,
-        "claim_after_s": 141324,
+        "claim_delay_text": "60 min–24 h",
         "denom": "100000000",
         "denom_index": 0,
         "denom_text": "100",
@@ -52,7 +52,7 @@
         {
           "item": "Timing",
           "where": "both chains",
-          "why": "When you deposit, claim, burn and release is visible. Spreading the steps out is the protection."
+          "why": "When you deposit, claim, burn and release is visible. Spreading deposits out and waiting each deposit's random claim delay (1–24 h) is the protection."
         },
         {
           "item": "Your Ethereum address and the deposit",
@@ -67,7 +67,7 @@
       ],
       "confirmed": false,
       "flow": "deposit",
-      "headline": "Private. Only the amount, the token and the timing are public.",
+      "headline": "Private. Nothing published links the two sides; amount, token and timing are visible.",
       "level": "private",
       "notes": [],
       "on_chain_error_text": "If a claim is refused on chain, the only message anyone sees is \"claim refused\": it never says which deposit. The detailed reason shown here is worked out on this computer and is not sent.",
@@ -97,6 +97,11 @@
           "who": "anyone reading amounts"
         }
       ],
+      "privacy_delay": {
+        "active": true,
+        "status": "on",
+        "text": "Each deposit gets a random claim delay (1–24 h) once claimable. Waiting a random time hides which deposit is yours among others of the same amount."
+      },
       "requires_confirmation": false,
       "stays_private": [
         "Which LEZ account the deposit is for",

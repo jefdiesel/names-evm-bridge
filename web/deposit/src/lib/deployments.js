@@ -41,6 +41,9 @@ const SEPOLIA_DEMO_V2 = {
     vault: '0x8c8b2664de28e5287158db4db65d448638871b74',
     deployBlock: 12122976,
     cfgId: '0x7f1ab05e910781ef1c6bd7747b8221372377dc785bc09e303e687d2d4f284b11',
+    // The LEZ chain's protocol (networks/lez-protocols.json) and, from LEZ v0.4.1, its signing zone
+    // (getZoneId; not the root-source zoneId of `bridge`). rc3 signs no zone.
+    lez: { network: 'bridge-demo-rc3', protocol: 'v0.4.0-rc3', signingZone: '' },
     // THE ONE SWITCH for the bridge fee: the DepositDesk address (vault/script/SepoliaDesk.s.sol).
     // Empty = off: deposits go straight to the vault, as before. Set = on: EVERY deposit on this
     // page goes through the desk and pays its bridge fee (read from the desk, never from here).
@@ -51,7 +54,7 @@ const SEPOLIA_DEMO_V2 = {
     demoAccount: '2if1EJVcZwFT3oXxF4uewB2mk2XDXpmCWwTtBwUQ6HUC',
     // Shown before every deposit into this vault and on the Deposited screen: v2's exit image
     // is a placeholder, so no exit can ever be recorded or released (vault/DEPLOYMENTS.md).
-    demoNote: 'A deposit into this demo vault is locked on Ethereum for good: it can be claimed on the bridge test network (LEZ 0.4), but never withdrawn back to Ethereum.',
+    demoNote: 'A deposit into this demo vault is locked on Ethereum for good: it can be claimed on our test network, but never withdrawn back to Ethereum.',
     // One visible line (the page's plain layout, 2026-11-14); demoNote stays, behind "More".
     demoShort: 'Demo vault, test coins only: a deposit here can never be withdrawn back to Ethereum.',
     tokens: {
@@ -93,12 +96,15 @@ const SEPOLIA_DEMO_V3 = {
     vault: '0x26af59855b99a8af199361289a5ed6088729e60e',
     deployBlock: 12134824,
     cfgId: '0x9a37708a79334bbce6946e4dab4d9f6530538e867fcec10083b05b7d19f20d15',
+    // The LEZ chain's protocol (networks/lez-protocols.json) and, from LEZ v0.4.1, its signing zone
+    // (getZoneId; not the root-source zoneId of `bridge`). rc3 signs no zone.
+    lez: { network: 'bridge-demo-rc3', protocol: 'v0.4.0-rc3', signingZone: '' },
     desk: '0x6b7F38D05751b1ed432a0A0d377A63cFB8c4DBc5',
     demo: true,
     demoAccount: null,
     demoNote: 'Why: the vault on Sepolia was deployed with its outbound starting state at zero, and no update the bridge produces starts from zero. The bridge’s way back (burn, update, release) is built and runs in the local demo; it needs a new vault. Test coins only.',
     // One visible line (the page's plain layout, 2026-11-14); demoNote stays, behind "More".
-    demoShort: 'This test vault was set up with a wrong starting value, so it can’t pay ETH back out. Deposits can be claimed on the bridge test network; withdrawals come with the next vault.',
+    demoShort: 'This test vault was set up with a wrong starting value, so it can’t pay ETH back out. Deposits can be claimed on our test network; withdrawals come with the next vault.',
     tokens: SEPOLIA_DEMO_V2.tokens,
 };
 
@@ -114,10 +120,13 @@ const SEPOLIA_V4 = {
     vault: '0xc2c6a059eab928966b24fa5549d441a3b17b54ed',
     deployBlock: 12142003,
     cfgId: '0x0c0f00c30fbe03c00e566a332fe73aa2f11d9e0fd6b8684e509a8be33cbd8be5',
+    // The LEZ chain's protocol (networks/lez-protocols.json) and, from LEZ v0.4.1, its signing zone
+    // (getZoneId; not the root-source zoneId of `bridge`). rc3 signs no zone.
+    lez: { network: 'bridge-demo-rc3', protocol: 'v0.4.0-rc3', signingZone: '' },
     desk: '0x25C1653888e7a4E2c35393A5656b7d1645487fd5',
     demo: true,
     demoAccount: null,
-    demoNote: 'How: RISC Zero’s verifier on Sepolia checks every update and release proof. Which bridge test network blocks count is the bridge operator’s word until a finality proof for that chain exists; the vault’s caps and a one-hour delay bound a wrong update. Test coins only.',
+    demoNote: 'How: RISC Zero’s verifier on Sepolia checks every update and release proof. Which blocks of our test network count is the bridge operator’s word until a finality proof for that chain exists; the vault’s caps and a one-hour delay bound a wrong update. Test coins only.',
     demoShort: 'An earlier test vault: withdrawals work, with a one-hour wait.',
     tokens: SEPOLIA_DEMO_V2.tokens,    // The bridge code's other fields (src/lib/bridge-code.js; VERSIONS.toml [deployments.v4], read back 2026-11-16).
     bridge: {
@@ -156,10 +165,13 @@ const SEPOLIA_V5 = {
     vault: '0xafbdf192434e9888bb23dae6f2d15eea6246ed10',
     deployBlock: 12143640,
     cfgId: '0xc513c0f6a949cd81f7e834d0bcf771fd1e89f7430fa1b713c5aad71e1eb4f7d1',
+    // The LEZ chain's protocol (networks/lez-protocols.json) and, from LEZ v0.4.1, its signing zone
+    // (getZoneId; not the root-source zoneId of `bridge`). rc3 signs no zone.
+    lez: { network: 'bridge-demo-rc3', protocol: 'v0.4.0-rc3', signingZone: '' },
     desk: '0xbAf1F99145D4F09c731273fc78709785dD959880',
     demo: true,
     demoAccount: null,
-    demoNote: 'How: RISC Zero’s verifier on Sepolia checks every update and release proof. Which bridge test network blocks count is the bridge operator’s word until a finality proof for that chain exists; the vault’s caps bound a wrong update. Test coins only.',
+    demoNote: 'How: RISC Zero’s verifier on Sepolia checks every update and release proof. Which blocks of our test network count is the bridge operator’s word until a finality proof for that chain exists; the vault’s caps bound a wrong update. Test coins only.',
     demoShort: 'Withdrawals back to Ethereum are checked by proof on Ethereum.',
     tokens: SEPOLIA_DEMO_V2.tokens,    // The bridge code's other fields (src/lib/bridge-code.js; VERSIONS.toml [deployments.v5], read back
     // from Sepolia and the bridge test network on 2026-11-16). The Names Wallet adds a bridge from its code.
@@ -200,23 +212,24 @@ export const DEPLOYMENTS = [...ALL_DEPLOYMENTS.filter((d) => d.id === LIVE_DEFAU
 /**
  * Where the bridge's Logos side runs, and whether visitors can claim there themselves. ONE
  * place: the page's copy and its own-account tick follow from these fields. Names (site rule,
- * nameswallet-site partials/README.md §4): LEZ 0.4 = "bridge test network", LEZ 0.3 = "public
- * Logos testnet"; the bridge does not run on LEZ 0.3.
+ * nameswallet-site partials/README.md §4, since 2026-12-01): "our test network" (the chain we run at
+ * lez.nameswallet.app) and "the official testnet" (Logos's); no version numbers on chains. The
+ * bridge runs on our test network only; the old public LEZ 0.3 testnet is shut down.
  * `selfClaim` means a visitor can claim on their own with a released tool. The fee is not the
  * visitor's problem: the bridge's claim relay co-signs a public claim as its fee payer, so the
  * account needs no LEZ. It is false today: the network is public (`publicRpc`) and claims to any
- * account work, and the Names Wallet has "Claim a bridge deposit" (Wallet → LEZ 0.4), but the wallet build with
+ * account work, and the Names Wallet has "Claim a bridge deposit" (Wallet → LEZ 0.4, our test network), but the wallet build with
  * it (0.17) is not released yet and the claim tool is not published. Flip it when that build is
  * released (the page's copy then says the claim can be made now).
  */
 export const LOGOS_SIDE = {
-  network: 'the bridge test network (LEZ 0.4)',
+  network: 'our test network',
   publicRpc: 'https://lez.nameswallet.app/',
   selfClaim: false,
 };
 
 /**
- * LEZ accounts the team holds on the bridge test network (vault/DEPLOYMENTS.md). A deposit to one
+ * LEZ accounts the team holds on our test network (vault/DEPLOYMENTS.md). A deposit to one
  * of them needs no tick, as long as the team can claim it on the live deployment: a public one
  * always (a public claim), the private one only where the deployment offers it as `demoAccount`
  * (a private claim there has been proved). Any other account needs the tick while `selfClaim` is

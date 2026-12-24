@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- written by install-service.sh: the lez_bridge_operator @ROLE@ role's daemon (docs/OPERATOR.md "As a service"). No secret in it. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key><string>@LABEL@</string>
+	<key>ProgramArguments</key>
+	<array><string>/bin/bash</string><string>@RUN@</string><string>@CONF@</string></array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>HOME</key><string>@HOME@</string>
+		<key>TMPDIR</key><string>@TMPDIR@</string>
+		<key>PATH</key><string>/usr/bin:/bin:/usr/sbin:/sbin</string>
+	</dict>
+	<key>WorkingDirectory</key><string>@CONFIG_DIR@</string>
+	<key>RunAtLoad</key><true/>
+	<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+	<key>ThrottleInterval</key><integer>@THROTTLE@</integer>
+	<key>ExitTimeOut</key><integer>@STOP_TIMEOUT@</integer>
+	<key>ProcessType</key><string>Standard</string>
+	<key>StandardOutPath</key><string>@CONSOLE@</string>
+	<key>StandardErrorPath</key><string>@CONSOLE@</string>
+</dict>
+</plist>

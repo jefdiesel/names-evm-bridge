@@ -1,0 +1,27 @@
+# 11-redeem-blocks: the Redeem screen reads the bridge's newest LEZ blocks live into the redeem cache (R7: a private redeem with no developer CLI), starting from a seeded cache.
+# Seeded with a public cache of v5's blocks read by hand on 2026-12-20 (blocks 11598..199677, keeping only the 36 blocks that name the bridge's config), so only blocks after 199677 are read live. Reads only: no wallet, no send.
+# seed-lez-blocks: seeds/r7-v5-lez-blocks.json bridge-test-network-v5-d2b4ca11bacc9b54.json
+# size: 1280 800
+
+step open LEZ Bridge and go to Redeem
+timeout 60000
+eval backend.loadUiModule('lez_bridge_ui')
+expectvisible bridge.home.heading
+expectgone bridge.home.loading
+click bridge.nav.redeem
+expectvisible bridge.redeem.token.ETH
+
+step the Redeem screen asks for the bridge's block cache status
+timeout 30000
+expect bridge.root :: this.blocksStatus !== null && typeof this.blocksStatus.state === "string"
+
+step live reading starts within two minutes (the first ranges after the seeded cache come back)
+timeout 120000
+expect bridge.root :: this.blocksStatus.state !== "error" && this.blocksStatus.progress.next_block > 199678
+
+step the newest blocks after the seeded cache are read live, with no error
+timeout 180000
+expect bridge.root :: this.blocksStatus.state === "done" || (this.blocksStatus.state === "reading" && this.blocksStatus.progress.next_block >= 199678 + 500)
+expect bridge.root :: this.blocksStatus.state !== "error"
+expect bridge.root :: this.blocksStatus.progress.next_block > 199678
+shot redeem-blocks

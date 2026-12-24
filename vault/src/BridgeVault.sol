@@ -8,6 +8,7 @@ import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol
 
 import {IRiscZeroVerifier} from "./IRiscZeroVerifier.sol";
 import {Sha256IncrementalTree} from "./Sha256IncrementalTree.sol";
+import {BridgeVaultLib} from "./BridgeVaultLib.sol";
 
 /// @title BridgeVault: Ethereum side of the RFP-022 private ERC-20 / ETH bridge to LEZ.
 ///
@@ -39,7 +40,6 @@ import {Sha256IncrementalTree} from "./Sha256IncrementalTree.sol";
 /// (32 + 32 + 20 + 32 + 32 + 32 = 180 bytes) is derived at deployment, never supplied.
 contract BridgeVault is ReentrancyGuard {
     using SafeERC20 for IERC20;
-    using Sha256IncrementalTree for Sha256IncrementalTree.Tree;
 
     // ------------------------------------------------------------------ constants
 
@@ -60,6 +60,11 @@ contract BridgeVault is ReentrancyGuard {
     uint64 public constant MAX_ADMIN_DELAY = 30 days;
     /// Window after `eta` during which a scheduled admin action may be executed before it expires.
     uint64 public constant ADMIN_GRACE_PERIOD = 7 days;
+    /// FAILSAFE (M6): the storage slot `windDown` sets to 1, read on LEZ by the bridge's
+    /// `WindDownAttested` (storage proof `!= 0` under a finalized anchor; `bridge_core`
+    /// `VAULT_WIND_DOWN_SLOT`). A hashed slot, not a declared variable, so no layout of this vault
+    /// ever writes it accidentally.
+    bytes32 public constant WIND_DOWN_SLOT = keccak256("RFP022/failsafe/wind-down/v1");
 
     // ------------------------------------------------------------------ immutables
 
@@ -68,6 +73,9 @@ contract BridgeVault is ReentrancyGuard {
     bytes32 public immutable updateImageId;
     /// G3: release proof (exit membership + nullifier, made on the user's device).
     bytes32 public immutable releaseImageId;
+    /// G4: reclaim proof (deposit in the tree, claim nullifier not in the final accumulator,
+    /// made on the depositor's device from the deposit master secret) (M6).
+    bytes32 public immutable reclaimImageId;
     /// LEZ chain, zone and bridge program this vault serves.
     bytes32 public immutable lezChainId;
     bytes32 public immutable zoneId;
@@ -206,15 +214,39 @@ contract BridgeVault is ReentrancyGuard {
         SetGlobalCaps,   // abi.encode(uint64 window, uint256 depositCap, uint256 releaseCap)
         SetCapWeight,    // abi.encode(address token, uint256 weight)
         SetReleaseDelay, // abi.encode(address token, uint64 delay)
-        SetFees          // abi.encode(address token, uint256[] depositFees, uint256[] withdrawFees)
+        SetFees,         // abi.encode(address token, uint256[] depositFees, uint256[] withdrawFees)
+        UnfreezeReclaims // "" (lifts `reclaimsFrozen`; subject to `ScheduledBeforeFreeze`)
     }
 
     /// Action id -> earliest execution timestamp (`eta`), or 0 if not scheduled (or executed/cancelled).
     mapping(bytes32 => uint64) public scheduledEta;
-    /// Time of the latest `freeze`/`freezeAll`. An `Unfreeze`/`UnfreezeAll` scheduled before it
-    /// can't be executed, so every unfreeze waits `adminDelay` after the latest freeze (no
-    /// unfreeze queued ahead of an incident can lift the freeze at once).
+    /// Time of the latest `freeze`/`freezeAll`/`freezeReclaims`. An `Unfreeze`/`UnfreezeAll`/
+    /// `UnfreezeReclaims` scheduled before it can't be executed, so every unfreeze waits
+    /// `adminDelay` after the latest freeze (no unfreeze queued ahead of an incident can lift
+    /// the freeze at once).
     uint64 public lastFreezeAt;
+
+    // ------------------------------------------------------------------ failsafe: wind-down and reclaim (M6)
+    // Declared after every older variable so existing slots (isDepositRoot = 83, exitRootTime = 84) don't move.
+
+    /// When `windDown` was called (0: never). Never cleared.
+    uint64 public windDownAt;
+    /// When `finalState` was fixed (0: not yet). Never cleared.
+    uint64 public finalAt;
+    /// Reclaims paused (freezer sets, admin clears via timelock; liveness only).
+    bool public reclaimsFrozen;
+    /// M6: the LEZ block of the bridge's wind-down, from the G2 update that fixed `finalState`
+    /// (0: not yet). Never cleared.
+    uint64 public mintStoppedBlock;
+    /// `g2State` when `windDown` was called.
+    bytes32 public windDownState;
+    /// The G2 state commitment of the first update after `windDown` that shows LEZ minting
+    /// stopped; reclaims prove non-membership in its claim-nullifier accumulator. Set once.
+    bytes32 public finalState;
+    /// Reclaim nullifiers `SHA256("RFP022/nfrc" | s)` already paid.
+    mapping(bytes32 => bool) public reclaimNullifierSpent;
+    /// Per token and denomination index: deposits paid back by `reclaim`.
+    mapping(address => mapping(uint256 => uint64)) public reclaims;
 
     // ------------------------------------------------------------------ journal types
 
@@ -230,7 +262,7 @@ contract BridgeVault is ReentrancyGuard {
         bytes32 commitment; // E = SHA256("RFP022/exit" | k_j | ethDest | token | denom | maxRelayFee | cfgId)
     }
 
-    /// Public output of G2, ABI-encoded and committed as the guest journal.
+    /// Public output of G2 (`JournalVersion::V1`), ABI-encoded and committed as the guest journal.
     struct UpdateJournal {
         bytes32 cfgId;
         bytes32 prevState;
@@ -238,6 +270,20 @@ contract BridgeVault is ReentrancyGuard {
         bytes32[] depositRootsUsed;
         ClaimDelta[] claims;
         Exit[] exits;
+    }
+
+    /// Public output of G2 (`JournalVersion::V2`, failsafe/M6), ABI-encoded and committed as the guest journal.
+    struct UpdateJournalV2 {
+        bytes32 cfgId;
+        bytes32 prevState;
+        bytes32 newState;
+        bytes32[] depositRootsUsed;
+        ClaimDelta[] claims;
+        Exit[] exits;
+        bytes32 claimAccRoot;
+        uint64 claimAccCount;
+        address[] woundDown; // GLOBAL once G2 has read the LEZ bridge's wind-down (kept after)
+        uint64 mintStoppedBlock; // that wind-down's LEZ block, in the update whose batch holds it; else 0
     }
 
     // ------------------------------------------------------------------ events
@@ -266,6 +312,13 @@ contract BridgeVault is ReentrancyGuard {
     event ActionScheduled(bytes32 indexed id, Action indexed action, bytes params, uint64 eta);
     event ActionExecuted(bytes32 indexed id, Action indexed action, bytes params, uint64 eta);
     event ActionCancelled(bytes32 indexed id, address indexed cancelledBy);
+    // FAILSAFE
+    event WoundDown(bytes32 g2State);
+    event FinalStateFixed(bytes32 finalState, uint64 mintStoppedBlock);
+    event ClaimsClamped(address indexed token, uint32 denomIndex, uint64 excess);
+    event ExitUnbacked(address indexed token, uint32 denomIndex, bytes32 commitment);
+    event Reclaimed(bytes32 indexed nullifier, address indexed token, uint32 denomIndex, address recipient, address relayer, uint256 relayFee);
+    event ReclaimsFrozen(bool frozen);
 
     // ------------------------------------------------------------------ errors
 
@@ -317,8 +370,23 @@ contract BridgeVault is ReentrancyGuard {
     error ActionTooEarly();
     /// execute: block.timestamp >= eta + ADMIN_GRACE_PERIOD.
     error ActionExpired();
-    /// execute: an Unfreeze/UnfreezeAll scheduled before the latest freeze.
+    /// execute: an Unfreeze/UnfreezeAll/UnfreezeReclaims scheduled before the latest freeze.
     error ScheduledBeforeFreeze();
+    // FAILSAFE
+    /// deposit after `windDown`.
+    error IsWoundDown();
+    /// `windDown` a second time.
+    error AlreadyWoundDown();
+    /// reclaim before `windDown`.
+    error NotWoundDown();
+    /// reclaim after `windDown` but before a G2 update proved LEZ minting stopped and fixed `finalState`.
+    error NotFinal();
+    /// reclaim: claims + reclaims would exceed deposits for that token and denomination.
+    error ReclaimsExceedDeposits();
+    /// update after the final whose `woundDown` lacks `GLOBAL` (G2 keeps it once set).
+    error MintNotStopped();
+    /// update after the final that reports claims (G2 refuses claims after the LEZ wind-down).
+    error ClaimsAfterMintStop();
 
     // ------------------------------------------------------------------ constructor
 
@@ -326,6 +394,7 @@ contract BridgeVault is ReentrancyGuard {
         IRiscZeroVerifier verifier_,
         bytes32 updateImageId_,
         bytes32 releaseImageId_,
+        bytes32 reclaimImageId_,
         bytes32 lezChainId_,
         bytes32 zoneId_,
         bytes32 programId_,
@@ -345,6 +414,7 @@ contract BridgeVault is ReentrancyGuard {
         verifier = verifier_;
         updateImageId = updateImageId_;
         releaseImageId = releaseImageId_;
+        reclaimImageId = reclaimImageId_;
         lezChainId = lezChainId_;
         zoneId = zoneId_;
         programId = programId_;
@@ -355,7 +425,7 @@ contract BridgeVault is ReentrancyGuard {
         admin = admin_;
         freezer = freezer_;
         feeRecipient = feeRecipient_;
-        bytes32 empty = Sha256IncrementalTree.emptyRoot();
+        bytes32 empty = BridgeVaultLib.emptyRoot();
         _depositTree.root = empty;
         _exitTree.root = empty;
         isDepositRoot[empty] = true;
@@ -373,13 +443,21 @@ contract BridgeVault is ReentrancyGuard {
     // ------------------------------------------------------------------ modifiers
 
     modifier onlyAdmin() {
-        if (msg.sender != admin) revert NotAdmin();
+        _onlyAdmin();
         _;
     }
 
     modifier onlyFreezer() {
-        if (msg.sender != freezer && msg.sender != admin) revert NotFreezer();
+        _onlyFreezer();
         _;
+    }
+
+    function _onlyAdmin() internal view {
+        if (msg.sender != admin) revert NotAdmin();
+    }
+
+    function _onlyFreezer() internal view {
+        if (msg.sender != freezer && msg.sender != admin) revert NotFreezer();
     }
 
     // ------------------------------------------------------------------ deposits
@@ -416,6 +494,7 @@ contract BridgeVault is ReentrancyGuard {
 
     function _depositTerms(address token, uint32 denomIndex) internal view returns (uint256 denom, uint256 fee) {
         TokenConfig storage c = _tokens[token];
+        if (windDownAt != 0) revert IsWoundDown(); // FAILSAFE: for good
         if (globalDepositsFrozen || c.depositsFrozen) revert IsFrozen();
         if (!c.registered) revert NotRegistered();
         if (denomIndex >= c.denoms.length) revert BadDenomination();
@@ -435,17 +514,55 @@ contract BridgeVault is ReentrancyGuard {
         counters[token][denomIndex].deposits += 1;
         bytes32 leaf = depositLeaf(token, denom, commitment);
         bytes32 root;
-        (leafIndex, root) = _depositTree.insert(leaf);
+        (leafIndex, root) = _insert(_depositTree, leaf);
         isDepositRoot[root] = true;
         emit Deposit(token, denomIndex, commitment, leafIndex, root);
     }
 
+    function _insert(Sha256IncrementalTree.Tree storage t, bytes32 leaf)
+        internal
+        returns (uint64 index, bytes32 root)
+    {
+        index = t.nextIndex;
+        if (index >= Sha256IncrementalTree.CAPACITY - 1) revert Sha256IncrementalTree.TreeFull();
+        uint256 size = uint256(index) + 1;
+        bytes32[] memory branch = new bytes32[](Sha256IncrementalTree.DEPTH);
+        uint256 k;
+        uint256 s = size;
+        uint256 h;
+        while (s & 1 == 0) {
+            branch[k++] = t.filled[h++];
+            s >>= 1;
+        }
+        // skip bit h (filled[h] will be written with filledNode)
+        s >>= 1;
+        ++h;
+        while (s != 0) {
+            if (s & 1 == 1) branch[k++] = t.filled[h];
+            s >>= 1;
+            ++h;
+        }
+        assembly ("memory-safe") {
+            mstore(branch, k)
+        }
+        uint256 tz;
+        bytes32 filledNode;
+        (tz, filledNode, root) = BridgeVaultLib.insertPure(size, leaf, branch);
+        t.filled[tz] = filledNode;
+        t.root = root;
+        t.nextIndex = uint64(size);
+    }
+
     function depositLeaf(address token, uint256 denom, bytes32 commitment) public view returns (bytes32) {
-        return sha256(abi.encodePacked(DEPOSIT_LEAF_TAG, cfgId, token, denom, commitment));
+        return _leaf(DEPOSIT_LEAF_TAG, token, denom, commitment);
     }
 
     function exitLeaf(address token, uint256 denom, bytes32 commitment) public view returns (bytes32) {
-        return sha256(abi.encodePacked(EXIT_LEAF_TAG, cfgId, token, denom, commitment));
+        return _leaf(EXIT_LEAF_TAG, token, denom, commitment);
+    }
+
+    function _leaf(bytes32 tag, address token, uint256 denom, bytes32 commitment) internal view returns (bytes32) {
+        return sha256(abi.encodePacked(tag, cfgId, token, denom, commitment));
     }
 
     // ------------------------------------------------------------------ outbound state (G2)
@@ -457,45 +574,160 @@ contract BridgeVault is ReentrancyGuard {
     /// replayed (a real G2 batch is never empty and always advances the LEZ tip).
     /// TODO(M3): contest window over competing G2 chains (DESIGN §4.5).
     /// Only the global release freeze blocks it: deposit freezes and per-token freezes don't.
+    /// FAILSAFE: after `windDown` the global release freeze no longer blocks it (the final must
+    /// land during an incident), claims above deposits are clamped and exits above the claimed
+    /// value dropped instead of reverting. `finalState` is fixed only by the first update after
+    /// `windDown` whose journal shows LEZ minting stopped (`GLOBAL` in `woundDown`); updates before
+    /// it count their claims and fix nothing; updates after it must keep `GLOBAL` and carry no
+    /// claims. Accepts both V1 (`UpdateJournal`) and V2 (`UpdateJournalV2`) encodings.
     function update(bytes calldata journal, bytes calldata seal) external nonReentrant {
-        if (globalReleasesFrozen) revert IsFrozen();
+        bool wound = windDownAt != 0;
+        bool fin = finalState != bytes32(0);
+        if (globalReleasesFrozen && !wound) revert IsFrozen();
         verifier.verify(seal, updateImageId, sha256(journal));
-        UpdateJournal memory j = abi.decode(journal, (UpdateJournal));
+
+        BridgeVaultLib.ParsedJournal memory j = BridgeVaultLib.parseUpdateJournal(journal);
+
         if (j.cfgId != cfgId) revert WrongConfig();
         if (j.prevState != g2State) revert StaleState();
         if (j.newState == j.prevState) revert NoStateAdvance();
 
-        for (uint256 i; i < j.depositRootsUsed.length; ++i) {
-            if (!isDepositRoot[j.depositRootsUsed[i]]) revert UnknownDepositRoot();
+        // FAILSAFE (M6): GLOBAL in woundDown = G2 read the LEZ bridge's wind-down by this state
+        if (j.stopped && !wound) revert NotWoundDown();
+        if (fin) {
+            if (!j.stopped) revert MintNotStopped();
+            if (j.claimsLen != 0) revert ClaimsAfterMintStop();
         }
-        for (uint256 i; i < j.claims.length; ++i) {
-            ClaimDelta memory d = j.claims[i];
-            uint256[] storage ds = _tokens[d.token].denoms;
-            if (d.denomIndex >= ds.length) revert BadDenomination();
-            Counters storage k = counters[d.token][d.denomIndex];
-            k.claims += d.count;
-            if (k.claims > k.deposits) revert ClaimsExceedDeposits();
-            claimedValue[d.token] += uint256(d.count) * ds[d.denomIndex];
+
+        uint256 jPtr;
+        assembly ("memory-safe") {
+            jPtr := journal.offset
+        }
+        uint256 rootsOff = j.rootsDataOff;
+        for (uint256 i; i < j.rootsLen; ++i) {
+            bytes32 depRoot;
+            assembly ("memory-safe") {
+                depRoot := calldataload(add(jPtr, add(rootsOff, mul(i, 32))))
+            }
+            if (!isDepositRoot[depRoot]) revert UnknownDepositRoot();
+        }
+        uint256 claimsOff = j.claimsDataOff;
+        for (uint256 i; i < j.claimsLen; ++i) {
+            address token;
+            uint32 denomIndex;
+            uint64 dCount;
+            assembly ("memory-safe") {
+                let p := add(jPtr, add(claimsOff, mul(i, 96)))
+                token := calldataload(p)
+                denomIndex := calldataload(add(p, 32))
+                dCount := calldataload(add(p, 64))
+            }
+            uint256[] storage ds = _tokens[token].denoms;
+            if (denomIndex >= ds.length) revert BadDenomination();
+            Counters storage k = counters[token][denomIndex];
+            uint256 count = dCount;
+            uint256 total = uint256(k.claims) + count;
+            if (total > k.deposits) {
+                if (!wound) revert ClaimsExceedDeposits();
+                // FAILSAFE: wound down, over-minted: count up to deposits so the final can land
+                emit ClaimsClamped(token, denomIndex, uint64(total - k.deposits));
+                count -= total - k.deposits;
+                total = k.deposits;
+            }
+            k.claims = uint64(total);
+            claimedValue[token] += count * ds[denomIndex];
         }
 
         uint64 first = _exitTree.nextIndex;
-        bytes32[] memory leaves = new bytes32[](j.exits.length);
+        bytes32[] memory leaves = new bytes32[](j.exitsLen);
+        uint256 n;
         bytes32 root = _exitTree.root;
-        for (uint256 i; i < j.exits.length; ++i) {
-            Exit memory e = j.exits[i];
-            TokenConfig storage c = _tokens[e.token];
-            if (e.denomIndex >= c.denoms.length) revert BadDenomination();
-            uint256 denom = c.denoms[e.denomIndex];
-            counters[e.token][e.denomIndex].burns += 1;
-            uint256 burned = burnedValue[e.token] + denom;
-            if (burned > claimedValue[e.token]) revert BurnsExceedClaims();
-            burnedValue[e.token] = burned;
-            leaves[i] = exitLeaf(e.token, denom, e.commitment);
-            (, root) = _exitTree.insert(leaves[i]);
+        uint256 exitsOff = j.exitsDataOff;
+        for (uint256 i; i < j.exitsLen; ++i) {
+            address token;
+            uint32 denomIndex;
+            bytes32 commitment;
+            assembly ("memory-safe") {
+                let p := add(jPtr, add(exitsOff, mul(i, 96)))
+                token := calldataload(p)
+                denomIndex := calldataload(add(p, 32))
+                commitment := calldataload(add(p, 64))
+            }
+            TokenConfig storage c = _tokens[token];
+            if (denomIndex >= c.denoms.length) revert BadDenomination();
+            uint256 denom = c.denoms[denomIndex];
+            uint256 burned = burnedValue[token] + denom;
+            if (burned > claimedValue[token]) {
+                if (!wound) revert BurnsExceedClaims();
+                // FAILSAFE: an unbacked exit after wind-down is dropped, not counted
+                emit ExitUnbacked(token, denomIndex, commitment);
+                continue;
+            }
+            counters[token][denomIndex].burns += 1;
+            burnedValue[token] = burned;
+            leaves[n] = exitLeaf(token, denom, commitment);
+            (, root) = _insert(_exitTree, leaves[n]);
+            ++n;
         }
-        if (j.exits.length != 0) exitRootTime[root] = uint64(block.timestamp);
+        assembly ("memory-safe") {
+            mstore(leaves, n)
+        }
+        if (n != 0) exitRootTime[root] = uint64(block.timestamp);
         g2State = j.newState;
         emit StateUpdated(j.prevState, j.newState, root, first, leaves);
+        if (wound && !fin && j.stopped) {
+            // FAILSAFE: LEZ minting has irreversibly stopped; this state's claim accumulator is final
+            finalState = j.newState;
+            finalAt = uint64(block.timestamp);
+            mintStoppedBlock = j.stoppedBlock;
+            emit FinalStateFixed(j.newState, j.stoppedBlock);
+        }
+    }
+
+    // ------------------------------------------------------------------ FAILSAFE: reclaim (G4)
+
+    /// Pay back one deposit that was never claimed on LEZ. The G4 proof shows, without revealing
+    /// which deposit, that the prover knows the master secret `s` of a deposit leaf under
+    /// `depositRoot` (token, denomination and this vault's cfgId inside it), that the deposit's
+    /// claim nullifier is not in the accumulator of the G2 state `finalState`, and that
+    /// `nullifier = SHA256("RFP022/nfrc" | s)`; `recipient`, `relayer` and `relayFee` are in the
+    /// journal, so whoever submits it cannot change who is paid or how much. Anyone may submit.
+    /// A non-zero `relayFee` must be on the token's relay-fee menu for that denomination, as for
+    /// `release`. No withdraw fee is taken (the deposit fee was). Release caps apply.
+    function reclaim(
+        bytes calldata seal,
+        bytes32 depositRoot,
+        bytes32 nullifier,
+        address token,
+        uint32 denomIndex,
+        address recipient,
+        address relayer,
+        uint256 relayFee
+    ) external nonReentrant {
+        if (recipient == address(this) || recipient == address(0)) revert BadRecipient();
+        if (windDownAt == 0) revert NotWoundDown();
+        bytes32 fs = finalState;
+        if (fs == bytes32(0)) revert NotFinal();
+        if (reclaimsFrozen) revert IsFrozen();
+        TokenConfig storage c = _tokens[token];
+        if (denomIndex >= c.denoms.length) revert BadDenomination();
+        if (!isDepositRoot[depositRoot]) revert UnknownDepositRoot();
+        if (reclaimNullifierSpent[nullifier]) revert NullifierSpent();
+        uint256 denom = c.denoms[denomIndex];
+        _checkRelay(token, denomIndex, denom, relayer, relayFee);
+        verifier.verify(
+            seal,
+            reclaimImageId,
+            sha256(abi.encode(cfgId, depositRoot, fs, nullifier, token, denom, recipient, relayer, relayFee))
+        );
+        reclaimNullifierSpent[nullifier] = true;
+        uint64 r = reclaims[token][denomIndex] + 1;
+        reclaims[token][denomIndex] = r;
+        if (uint256(counters[token][denomIndex].claims) + r > counters[token][denomIndex].deposits) {
+            revert ReclaimsExceedDeposits();
+        }
+        _payout(c, token, denom, 0, recipient, relayer, relayFee);
+        emit Reclaimed(nullifier, token, denomIndex, recipient, relayer, relayFee);
     }
 
     // ------------------------------------------------------------------ release (G3)
@@ -541,16 +773,7 @@ contract BridgeVault is ReentrancyGuard {
 
         uint256 denom = c.denoms[denomIndex];
         uint256 wfee = c.withdrawFees[denomIndex];
-        // defensive: unreachable for menu values (relay and withdraw fees are each <= 2%)
-        if (relayFee > denom - wfee) revert RelayFeeTooHigh();
-        if (relayFee != 0) {
-            // a fee paid to address(0) would burn it (ETH) or revert inside the token (ERC-20)
-            if (relayer == address(0)) revert ZeroRelayer();
-            // a fee paid to the vault would be stranded outside accruedFees (ERC-20) or fail (ETH)
-            if (relayer == address(this)) revert BadRelayer();
-            // F#13: only menu values, so the fee doesn't single out a release
-            if (!relayFeeAllowed[token][denomIndex][relayFee]) revert RelayFeeNotOnMenu();
-        }
+        _checkRelay(token, denomIndex, denom - wfee, relayer, relayFee);
 
         bytes32 digest = sha256(
             abi.encode(cfgId, root, nullifier, token, denom, recipient, relayer, relayFee)
@@ -562,12 +785,35 @@ contract BridgeVault is ReentrancyGuard {
         k.releases += 1;
         if (k.releases > k.burns) revert ReleasesExceedBurns();
 
-        _charge(c, token, denom, false);
+        _payout(c, token, denom, wfee, recipient, relayer, relayFee);
+        emit Released(nullifier, token, denomIndex, recipient, relayer, relayFee);
+    }
 
-        c.accruedFees += wfee;
+    function _checkRelay(address token, uint32 denomIndex, uint256 maxFee, address relayer, uint256 relayFee)
+        internal
+        view
+    {
+        if (relayFee > maxFee) revert RelayFeeTooHigh();
+        if (relayFee != 0) {
+            if (relayer == address(0)) revert ZeroRelayer();
+            if (relayer == address(this)) revert BadRelayer();
+            if (!relayFeeAllowed[token][denomIndex][relayFee]) revert RelayFeeNotOnMenu();
+        }
+    }
+
+    function _payout(
+        TokenConfig storage c,
+        address token,
+        uint256 denom,
+        uint256 wfee,
+        address recipient,
+        address relayer,
+        uint256 relayFee
+    ) internal {
+        _charge(c, token, denom, false);
+        if (wfee != 0) c.accruedFees += wfee;
         _pay(token, recipient, denom - wfee - relayFee);
         if (relayFee != 0) _pay(token, relayer, relayFee);
-        emit Released(nullifier, token, denomIndex, recipient, relayer, relayFee);
     }
 
     /// The delay a root recorded at `seen` waits for `token`: the first history step still in
@@ -668,17 +914,8 @@ contract BridgeVault is ReentrancyGuard {
         if (c.registered || c.denoms.length != 0) revert AlreadyRegistered();
         uint8 actual = token == ETH ? 18 : IERC20Metadata(token).decimals();
         if (actual != decimals_) revert BadDecimals();
-        if (denoms.length == 0 || denoms.length > MAX_DENOMS) revert BadDenomination();
-        if (depositFees.length != denoms.length || wFees.length != denoms.length) revert BadDenomination();
         if (releaseDelay < minReleaseDelay) revert DelayTooShort();
-        for (uint256 i; i < denoms.length; ++i) {
-            if (denoms[i] == 0) revert BadDenomination();
-            for (uint256 m; m < i; ++m) {
-                if (denoms[m] == denoms[i]) revert BadDenomination();
-            }
-            _checkFee(denoms[i], depositFees[i]);
-            _checkFee(denoms[i], wFees[i]);
-        }
+        BridgeVaultLib.validateRegisterToken(denoms, depositFees, wFees);
         c.registered = true;
         c.decimals = decimals_;
         c.releaseDelay = releaseDelay;
@@ -703,12 +940,7 @@ contract BridgeVault is ReentrancyGuard {
     {
         TokenConfig storage c = _tokens[token];
         if (!c.registered) revert NotRegistered();
-        if (denom == 0 || c.denoms.length >= MAX_DENOMS) revert BadDenomination();
-        for (uint256 i; i < c.denoms.length; ++i) {
-            if (c.denoms[i] == denom) revert BadDenomination();
-        }
-        _checkFee(denom, depositFee);
-        _checkFee(denom, withdrawFee);
+        BridgeVaultLib.validateAddDenomination(c.denoms, denom, depositFee, withdrawFee);
         c.denoms.push(denom);
         c.depositFees.push(depositFee);
         c.withdrawFees.push(withdrawFee);
@@ -729,16 +961,7 @@ contract BridgeVault is ReentrancyGuard {
     {
         TokenConfig storage c = _tokens[token];
         if (c.denoms.length == 0) revert NotRegistered();
-        if (depositFees.length != c.denoms.length || wFees.length != c.denoms.length) {
-            revert BadDenomination();
-        }
-        for (uint256 i; i < c.denoms.length; ++i) {
-            _checkFee(c.denoms[i], depositFees[i]);
-            _checkFee(c.denoms[i], wFees[i]);
-            if (mustNotRaise && (depositFees[i] > c.depositFees[i] || wFees[i] > c.withdrawFees[i])) {
-                revert TimelockRequired();
-            }
-        }
+        BridgeVaultLib.validateFees(c.denoms, c.depositFees, c.withdrawFees, depositFees, wFees, mustNotRaise);
         c.depositFees = depositFees;
         c.withdrawFees = wFees;
         emit FeesSet(token, depositFees, wFees);
@@ -759,21 +982,13 @@ contract BridgeVault is ReentrancyGuard {
         TokenConfig storage c = _tokens[token];
         uint256 n = c.denoms.length;
         if (n == 0) revert NotRegistered();
-        if (menus.length != n) revert BadDenomination();
+        BridgeVaultLib.validateRelayFeeMenu(c.denoms, c.withdrawFees, menus);
         for (uint256 i; i < n; ++i) {
             uint256[] calldata m = menus[i];
-            if (m.length > MAX_RELAY_FEES) revert BadRelayFeeMenu();
             mapping(uint256 => bool) storage allowed = relayFeeAllowed[token][i];
             uint256[] storage old = _relayFeeMenu[token][i];
             for (uint256 k; k < old.length; ++k) allowed[old[k]] = false;
-            uint256 denom = c.denoms[i];
-            for (uint256 k; k < m.length; ++k) {
-                uint256 fee = m[k];
-                if (fee == 0 || allowed[fee]) revert BadRelayFeeMenu(); // 0 is implicit; no duplicates
-                _checkFee(denom, fee);
-                if (fee + c.withdrawFees[i] > denom) revert FeeTooHigh();
-                allowed[fee] = true;
-            }
+            for (uint256 k; k < m.length; ++k) allowed[m[k]] = true;
             _relayFeeMenu[token][i] = m;
         }
         emit RelayFeeMenuSet(token, menus);
@@ -906,10 +1121,6 @@ contract BridgeVault is ReentrancyGuard {
         emit ReleaseDelaySet(token, delay);
     }
 
-    function _checkFee(uint256 denom, uint256 fee) internal pure {
-        if (fee * 10_000 > denom * MAX_FEE_BPS) revert FeeTooHigh();
-    }
-
     /// Fees only: principal can't be withdrawn, because accruedFees counts fees alone.
     function withdrawFees(address token) external nonReentrant {
         TokenConfig storage c = _tokens[token];
@@ -938,6 +1149,30 @@ contract BridgeVault is ReentrancyGuard {
         if (releases) globalReleasesFrozen = true;
         lastFreezeAt = uint64(block.timestamp);
         emit Frozen(GLOBAL, deposits, releases);
+    }
+
+    /// FAILSAFE: declare the vulnerability. No deposit is accepted again, ever. Sets
+    /// `WIND_DOWN_SLOT` to 1; once a finalized anchor covers it, anyone proves it on LEZ
+    /// (`WindDownAttested`), the bridge stops minting for good, and the first G2 update that has
+    /// read that fixes `finalState` and opens reclaims. Moves no funds and names no one. Instant
+    /// (safety-strengthening emergency brake, not timelocked).
+    function windDown() external onlyAdmin {
+        if (windDownAt != 0) revert AlreadyWoundDown();
+        windDownAt = uint64(block.timestamp);
+        windDownState = g2State;
+        bytes32 slot = WIND_DOWN_SLOT;
+        assembly ("memory-safe") {
+            sstore(slot, 1)
+        }
+        emit WoundDown(g2State);
+    }
+
+    /// FAILSAFE: pause reclaims immediately (freezer or admin); lifting the pause goes through the
+    /// admin timelock (`Action.UnfreezeReclaims`) and waits `adminDelay` after `lastFreezeAt`.
+    function freezeReclaims() external onlyFreezer {
+        reclaimsFrozen = true;
+        lastFreezeAt = uint64(block.timestamp);
+        emit ReclaimsFrozen(true);
     }
 
     /// Second step of the two-step admin handover. `pendingAdmin` can only be set through
@@ -976,7 +1211,10 @@ contract BridgeVault is ReentrancyGuard {
         if (eta == 0) revert NotScheduled();
         if (block.timestamp < eta) revert ActionTooEarly();
         if (block.timestamp >= uint256(eta) + ADMIN_GRACE_PERIOD) revert ActionExpired();
-        if ((action == Action.Unfreeze || action == Action.UnfreezeAll) && eta - adminDelay < lastFreezeAt) {
+        if (
+            (action == Action.Unfreeze || action == Action.UnfreezeAll || action == Action.UnfreezeReclaims)
+                && eta - adminDelay < lastFreezeAt
+        ) {
             revert ScheduledBeforeFreeze();
         }
         scheduledEta[id] = 0;
@@ -1019,10 +1257,13 @@ contract BridgeVault is ReentrancyGuard {
         } else if (action == Action.SetReleaseDelay) {
             (address token, uint64 delay) = abi.decode(params, (address, uint64));
             _setReleaseDelay(token, delay);
-        } else {
+        } else if (action == Action.SetFees) {
             (address token, uint256[] memory depositFees, uint256[] memory wFees) =
                 abi.decode(params, (address, uint256[], uint256[]));
             _setFees(token, depositFees, wFees, false);
+        } else {
+            reclaimsFrozen = false;
+            emit ReclaimsFrozen(false);
         }
 
         emit ActionExecuted(id, action, params, eta);

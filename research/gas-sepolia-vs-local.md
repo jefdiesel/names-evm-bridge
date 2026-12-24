@@ -112,10 +112,10 @@ Notes on the table:
 | Deposit 1 (dUSDC) | `0x220a9257…7bac` | 800,033 | 241,613 |
 | Deposit 2 (dUSDC) | `0x110800c5…f6` | 509,076 | 193,116 |
 | Deposit 3 (dUSDC) | `0x779e97d1…25ff` | 508,450 | 192,490 |
-| Deposit 4 (dUSDC) | `0x2ca97537…03d4` | 511,879 | 195,919 |
+| Deposit 4 (dUSDC) | `0x2ca9753b…03d4` | 511,879 | 195,919 |
 | Deposit 5 (ETH) | `0xa9351249…581b` | 469,970 | 170,010 |
 
-- Each Sepolia deposit created 3 new slots for one-off reasons: a first-touched tree level, or a first-used `counters` entry.
+- Deposits 2–5 each created 3 new slots: the 2 steady ones plus 1 for a one-off reason, a first-touched tree level (deposits 2 and 4) or a first-used `counters` entry (deposits 3 and 5). Deposit 1, the vault's first, created 6: 5 in the vault and 1 in the token (`research/gas-replay/out-amsterdam.json`).
 - A **steady** deposit has 2 new slots: about 410k with caps on (emulated).
 - `DEPLOYMENTS.md`'s 427,090 live estimate is consistent with that plus the estimator's overshoot.
 

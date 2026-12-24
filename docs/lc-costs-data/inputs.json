@@ -1,0 +1,626 @@
+{
+ "about": "Every number docs/LC-COSTS.md uses that does not come from the two follower logs in raw/. Each has a label (public-chain = measured on our public demo chain; local = measured on a local LEZ chain or in the RISC Zero executor; synthetic = local, on a synthetic sync committee; constant = a LEZ protocol constant read from source; spec = an Ethereum constant; modelled = computed here from the others; testnet = measured on the official LEZ v0.4.1 testnet, reads only) and its source file. scripts/lc_cost_model.py reads this file and the logs and regenerates every table; nothing in the tables is typed by hand. In 'actions': 'gas' is the rc3 cycles = gas cell (a list is printed joined by ' / '); 'exec' is an rc3 executor count printed beside it, with its source in 'exec_src'; 'v041' is the v0.4.1 executor cell, a list of [reference, tag] where the reference names an entry of 'v041_executor' or a row of 'v041_sweep' ('sweep/<signers>/begin|finish|whole'); 'cite' is the printed source cell when it differs from 'src'; 'private_run' is the name the P4 table prints.",
+ "chain": {
+  "sepolia_genesis_time": {
+   "v": 1655733600,
+   "label": "spec",
+   "src": "lez-bridge/attest/fixtures/sepolia/meta.json genesis_time"
+  },
+  "seconds_per_slot": {
+   "v": 12,
+   "label": "spec",
+   "src": "lez-bridge/attest/fixtures/sepolia (InstanceConfig.seconds_per_slot in every test config)"
+  },
+  "slots_per_period": {
+   "v": 8192,
+   "label": "spec",
+   "src": "DESIGN.md §9.8 (256 epochs x 32 slots)"
+  },
+  "ws_epochs_sepolia": {
+   "v": 1348,
+   "label": "local",
+   "src": "lez-bridge/attest/core/src/lib.rs ws_epochs (chains other than mainnet)"
+  }
+ },
+ "lez": {
+  "max_gas_exec": {
+   "v": 10000000,
+   "label": "constant",
+   "src": "LEZ v0.4.0-rc3 lez/programs/fee/core/src/market.rs MAX_GAS_EXEC; DESIGN.md §9.3d: v0.4.1 keeps 10,000,000 (MAX_GAS_EXEC = 2 * TARGET_GAS_EXEC), the cap every v0.4.1 percentage, margin and cutoff here divides by"
+  },
+  "target_gas_exec": {
+   "v": 5000000,
+   "label": "constant",
+   "src": "market.rs TARGET_GAS_EXEC"
+  },
+  "d_exec": {
+   "v": 8,
+   "label": "constant",
+   "src": "market.rs D_EXEC"
+  },
+  "base_fee_exec_min": {
+   "v": 8,
+   "label": "constant",
+   "src": "market.rs BASE_FEE_EXEC_MIN"
+  },
+  "base_fee_stor_min": {
+   "v": 8,
+   "label": "constant",
+   "src": "market.rs BASE_FEE_STOR_MIN"
+  },
+  "target_gas_stor": {
+   "v": 500000,
+   "label": "constant",
+   "src": "market.rs TARGET_GAS_STOR"
+  },
+  "private_proof_bytes": {
+   "v": 223551,
+   "label": "constant",
+   "src": "market.rs PROOF_BYTES (the fixed succinct receipt in every private transaction)"
+  },
+  "private_pad_bytes": {
+   "v": 512,
+   "label": "constant",
+   "src": "market.rs PRIVATE_PAD_BYTES"
+  },
+  "private_verify_gas": {
+   "v": 409764,
+   "label": "constant",
+   "src": "market.rs PRIVATE_VERIFY_GAS (rc3; LC-COSTS.md's v0.4.1 section, from 8f8c11d, says v0.4.1 keeps it)"
+  },
+  "witness_bytes_per_non_signer": {
+   "v": 98,
+   "label": "public-chain",
+   "src": "derived from both logs: wire bytes = fee/8 - gas grow by 98 per missing signer (one uncompressed G1 key, 96 B, and its u16 index); scripts/test_lc_cost_model.py checks it on every row; independently, txlen.log records 27,773 wire bytes for the 506/512 update on a local chain (public-demo/prove/public-update-20261117/txlen.log), the lc-public intercept 27,185 + 6 x 98"
+  },
+  "base_fee_rise_evidence": {
+   "v": "base_fee_exec 8 -> 9 -> 10 over consecutive blocks above the 5M target",
+   "label": "local",
+   "src": "public-demo/prove/public-handoff-20261117/rerun-h2/send-finish-p1415.log and send-rot.log (the sequencer's fee state before and after)"
+  }
+ },
+ "actions": [
+  {
+   "action": "Init (instance at a real Sepolia checkpoint), public",
+   "gas": 9105915,
+   "proof_s": null,
+   "v041": [
+    [
+     "init_sepolia",
+     "fixture"
+    ]
+   ],
+   "label": "local",
+   "src": "DESIGN.md §9.0 (rc1, block 1222)",
+   "cite": "DESIGN.md §9.0 (rc1, block 1222); v0.4.1 `attest_cycles` (rc3 exec: 9,031,373)"
+  },
+  {
+   "action": "Init on the rc3 handoff image (checkpoint slot 11599840), public",
+   "gas": 9116553,
+   "wire": 26286,
+   "v041": [
+    [
+     "init_sepolia",
+     "Sepolia"
+    ],
+    [
+     "init_mainnet",
+     "mainnet"
+    ]
+   ],
+   "label": "local",
+   "src": "public-demo/prove/public-handoff-20261117/init.log (fee 73,142,712 at base fees 8/8, 26,286 wire bytes)",
+   "cite": "public-demo/prove/public-handoff-20261117/init.log; v0.4.1 `attest_cycles` (rc3 exec: 9,031,373 / 9,141,346)"
+  },
+  {
+   "action": "Finality update, one public transaction, executor (Sepolia 509/512 / mainnet 507/512)",
+   "gas": [
+    9256285,
+    9537290
+   ],
+   "v041": [
+    [
+     "finality_sepolia",
+     null
+    ],
+    [
+     "finality_mainnet",
+     null
+    ]
+   ],
+   "label": "local",
+   "src": "lez-bridge/attest/cycles/tests/public_cycles.rs MEASURED ('Sepolia finality', 'mainnet finality'; attest_cycles public, image bf0dc638…, 2026-11-17)",
+   "cite": "`public_cycles.rs` (rc3; initial Sepolia 9,252,369); v0.4.1 `attest_cycles public`"
+  },
+  {
+   "action": "Period update Begin, public (Sepolia period 1410 / 1411, 509/512)",
+   "gas": [
+    3194395,
+    3193398
+   ],
+   "v041": [
+    [
+     "period_1410_begin",
+     null
+    ],
+    [
+     "period_1411_begin",
+     null
+    ]
+   ],
+   "label": "local",
+   "src": "lez-bridge/attest/cycles/tests/public_cycles.rs MEASURED ('period 1410 Begin', 'period 1411 Begin')",
+   "cite": "`public_cycles.rs` (rc3); v0.4.1 `attest_cycles public`"
+  },
+  {
+   "action": "Period update Finish, public (Sepolia period 1410 / 1411, 509/512)",
+   "gas": [
+    9319158,
+    9319338
+   ],
+   "v041": [
+    [
+     "period_1410_finish",
+     null
+    ],
+    [
+     "period_1411_finish",
+     null
+    ]
+   ],
+   "label": "local",
+   "src": "lez-bridge/attest/cycles/tests/public_cycles.rs MEASURED ('period 1410 Finish', 'period 1411 Finish')",
+   "cite": "`public_cycles.rs` (rc3; late rc3 ~9.38M); v0.4.1 `attest_cycles public`"
+  },
+  {
+   "action": "Rotation (first update by the next committee), public (Sepolia 1411, 509/512)",
+   "gas": 9315028,
+   "v041": [
+    [
+     "rotation_1411",
+     null
+    ]
+   ],
+   "label": "local",
+   "src": "lez-bridge/attest/cycles/tests/public_cycles.rs MEASURED ('rotation into 1411')",
+   "cite": "`public_cycles.rs` (rc3; rc3 chain 506/512: 9,347,926); v0.4.1 `attest_cycles public`"
+  },
+  {
+   "action": "Low participation 427/512: FinalityBegin",
+   "gas": 6549558,
+   "v041": [
+    [
+     "sweep/427/begin",
+     "composed; split ≤ +1% of rc3"
+    ]
+   ],
+   "label": "synthetic",
+   "src": "public-demo/prove/finality-split-20261117/README.md",
+   "cite": "public-demo/prove/finality-split-20261117/README.md; v0.4.1 `cycles-sweep` & `cycles-test`"
+  },
+  {
+   "action": "Low participation 427/512: FinalityFinish",
+   "gas": 3780392,
+   "v041": [
+    [
+     "sweep/427/finish",
+     "composed; split ≤ +1% of rc3"
+    ]
+   ],
+   "label": "synthetic",
+   "src": "public-demo/prove/finality-split-20261117/README.md",
+   "cite": "public-demo/prove/finality-split-20261117/README.md; v0.4.1 `cycles-sweep` & `cycles-test`"
+  },
+  {
+   "action": "Low participation 342/512: FinalityBegin",
+   "gas": 7485921,
+   "v041": [
+    [
+     "sweep/342/begin",
+     "composed; split ≤ +1% of rc3"
+    ]
+   ],
+   "label": "synthetic",
+   "src": "public-demo/prove/finality-split-20261117/README.md",
+   "cite": "public-demo/prove/finality-split-20261117/README.md; v0.4.1 `cycles-sweep` & `cycles-test`"
+  },
+  {
+   "action": "Low participation 342/512: FinalityFinish",
+   "gas": 3780392,
+   "v041": [
+    [
+     "sweep/342/finish",
+     "composed; split ≤ +1% of rc3"
+    ]
+   ],
+   "label": "synthetic",
+   "src": "public-demo/prove/finality-split-20261117/README.md",
+   "cite": "public-demo/prove/finality-split-20261117/README.md; v0.4.1 `cycles-sweep` & `cycles-test`"
+  },
+  {
+   "action": "Statement: receipt log (ERC-20 Transfer), public",
+   "gas": 174001,
+   "label": "local",
+   "src": "public-demo/prove/statements-20261117/README.md"
+  },
+  {
+   "action": "Statement: account field (balance / probe fixture), public",
+   "gas": 216605,
+   "exec": 183916,
+   "v041": [
+    [
+     "stmt_account",
+     null
+    ]
+   ],
+   "label": "local",
+   "src": "public-demo/prove/statements-20261117/README.md",
+   "exec_src": "lez-bridge/attest/cycles/results/run-20261114-rc3.txt (statement: account field, real Sepolia account: user=183916)",
+   "cite": "public-demo/prove/statements-20261117/README.md; v0.4.1 `attest_cycles`"
+  },
+  {
+   "action": "Statement: storage slot (probe), public",
+   "gas": 263347,
+   "exec": 264890,
+   "v041": [
+    [
+     "stmt_storage",
+     null
+    ]
+   ],
+   "label": "local",
+   "src": "DESIGN.md §9.0 (rc1, block 1223)",
+   "exec_src": "lez-bridge/attest/cycles/results/run-20261114-rc3.txt (statement: storage slot, real Sepolia mapping entry: user=264890)",
+   "cite": "DESIGN.md §9.0; v0.4.1 `attest_cycles`"
+  },
+  {
+   "action": "Reference consumer: ERC-20 claim, public",
+   "gas": 216310,
+   "wire": 6379,
+   "label": "local",
+   "src": "public-demo/prove/statements-20261117/README.md, txlen.log"
+  },
+  {
+   "action": "Reference consumer: ETH claim (WETH9 Deposit), public",
+   "gas": 158267,
+   "wire": 3321,
+   "label": "local",
+   "src": "public-demo/prove/statements-20261117/README.md, txlen.log"
+  },
+  {
+   "action": "AssertAnchor (the consumer's public trace), executor",
+   "gas": 16000,
+   "v041": [
+    [
+     "assert_anchor",
+     null
+    ]
+   ],
+   "label": "local",
+   "src": "lez-bridge/attest/cycles/results/run-20261114-rc3.txt (public: AssertAnchor: user=16000; rc1 15,997 in run-20261112T165250Z.txt)",
+   "cite": "`run-20261114-rc3.txt` (rc1: 15,997); v0.4.1 `attest_cycles`"
+  },
+  {
+   "action": "Finality update, PRIVATE path (unchanged Helios, Sepolia 509/512), proved",
+   "private_run": "Finality update, PRIVATE path (unchanged Helios, 37.2M cycles), proved",
+   "gas": null,
+   "exec": 37235368,
+   "proof_s": 7283.0,
+   "peak_mb": 9457,
+   "v041": [
+    [
+     "private_update",
+     "exec"
+    ]
+   ],
+   "label": "local",
+   "src": "DESIGN.md §9.0a (rc3 Run 2, Apple M4 (16 GB), 4 threads, CPU prover)",
+   "exec_src": "lez-bridge/attest/cycles/results/run-20261114-rc3.txt (Update: finality update, same period (Sepolia, 509/512): user=37235368)",
+   "cite": "DESIGN.md §9.0a (rc3); v0.4.1 `attest_cycles`"
+  },
+  {
+   "action": "Finality update, PRIVATE path, proved (rc1)",
+   "gas": null,
+   "proof_s": 7074.7,
+   "peak_mb": 9483,
+   "label": "local",
+   "src": "DESIGN.md §9.0 (rc1)"
+  },
+  {
+   "action": "Attested claim in a PRIVATE transaction (storage-slot statement + mint), proved",
+   "gas": null,
+   "proof_s": 676.0,
+   "peak_mb": 9391,
+   "label": "local",
+   "src": "DESIGN.md §9.0a (rc3 Run 2)"
+  }
+ ],
+ "executor_sweep": {
+  "label": "synthetic",
+  "src": "public-demo/prove/finality-split-20261117/README.md, table 'Executor' (attest_cycles split)",
+  "rows": [
+   {
+    "signers": 512,
+    "one_tx": 9224671,
+    "begin": 5615063,
+    "finish": 3780389
+   },
+   {
+    "signers": 441,
+    "one_tx": 10000427,
+    "begin": 6391206,
+    "finish": 3780389
+   },
+   {
+    "signers": 427,
+    "one_tx": 10158667,
+    "begin": 6549561,
+    "finish": 3780389
+   },
+   {
+    "signers": 400,
+    "one_tx": 10452659,
+    "begin": 6843102,
+    "finish": 3780389
+   },
+   {
+    "signers": 342,
+    "one_tx": 11095486,
+    "begin": 7485924,
+    "finish": 3780389
+   }
+  ]
+ },
+ "precompile": {
+  "old_path_total": {
+   "v": 36273554,
+   "label": "local",
+   "src": "attest-spike/README.md (verify_finality_update, bare harness)"
+  },
+  "old_path_non_curve": {
+   "v": 67359,
+   "label": "local",
+   "src": "attest-spike/README.md (header roots, branches, clones)"
+  },
+  "store_advance": {
+   "v": 39510,
+   "label": "local",
+   "src": "public-demo/prove/public-update-20261117/sweep.txt"
+  },
+  "anchor_record": {
+   "v": 18130,
+   "label": "local",
+   "src": "public-demo/prove/public-update-20261117/sweep.txt"
+  }
+ },
+ "storage": {
+  "store_bytes_gloas": {
+   "v": 259,
+   "label": "local",
+   "src": "lez-bridge/attest/core/src/lib.rs LcSummary docs"
+  },
+  "anchor_record_bytes_gloas": {
+   "v": 114,
+   "label": "local",
+   "src": "borsh(AnchorRecord) with Anchor::BlockHash and block_number None: 32+8+33+8+32+1 (lez-bridge/attest/core/src/lib.rs)"
+  },
+  "anchor_record_bytes_pre_gloas": {
+   "v": 122,
+   "label": "local",
+   "src": "the same with block_number Some: +8; two records per update before Gloas (BlockHash and StateRoot)"
+  },
+  "job_done_bytes": {
+   "v": 1,
+   "label": "local",
+   "src": "borsh(JobState::Done); 0 once CloseJob empties it"
+  }
+ },
+ "reward_defaults": {
+  "rate_num": 600000,
+  "rate_den": 1,
+  "handoff_bonus": 120000000,
+  "max_slots_per_payout": 8192,
+  "label": "modelled",
+  "src": "lez-bridge/attest/reward/core/src/lib.rs RewardTerms::test_defaults (OWNER DECISION)"
+ },
+ "private_model": {
+  "update_run": {
+   "v": "Finality update, PRIVATE path (unchanged Helios, 37.2M cycles), proved",
+   "label": "local",
+   "src": "the action of that name above (7,283.0 s)"
+  },
+  "claim_run": {
+   "v": "Attested claim in a PRIVATE transaction (storage-slot statement + mint), proved",
+   "label": "local",
+   "src": "the action of that name above (676.0 s)"
+  },
+  "update_cycles": {
+   "v": 37234879,
+   "label": "local",
+   "src": "lez-bridge/attest/cycles/results/run-20261112T165250Z.txt (Update: finality update, same period (Sepolia, 509/512): user=37234879; rc1. DESIGN.md §9.3 now shows the rc3 count 37,235,368 in its place)"
+  },
+  "claim_cycles": {
+   "v": 399542,
+   "label": "local",
+   "src": "DESIGN.md §9.0a (out-preflight-public.log: the same claim's public dry run, 399,542 metered cycles; the private claim runs the same statement and mint)"
+  },
+  "public_path_cycles": {
+   "v": 9285563,
+   "label": "public-chain",
+   "src": "DESIGN.md §9.3b (the public update path's whole transaction, 506/512, block 46)"
+  }
+ },
+ "v041_executor": {
+  "init_sepolia": {
+   "v": 9034951,
+   "label": "local",
+   "src": "DESIGN.md §9.3, v0.4.1 column (attest_cycles on LEZ v0.4.1 / risc0 3.1.0, 2026-12-20; written with these tables in 8f8c11d, no run output in the tree): Init, bootstrap, Sepolia (Gloas)"
+  },
+  "init_mainnet": {
+   "v": 9145085,
+   "label": "local",
+   "src": "DESIGN.md §9.3, v0.4.1 column (attest_cycles on LEZ v0.4.1 / risc0 3.1.0, 2026-12-20; written with these tables in 8f8c11d, no run output in the tree): Init, bootstrap, mainnet (Fulu)"
+  },
+  "finality_sepolia": {
+   "v": 9260063,
+   "label": "local",
+   "src": "DESIGN.md §9.3d (attest_cycles public on LEZ v0.4.1 / risc0 3.1.0, image 3bbbdc16…4e37, 2026-12-20; written with these tables in 8f8c11d, no run output in the tree): Sepolia finality 509/512"
+  },
+  "finality_mainnet": {
+   "v": 9541255,
+   "label": "local",
+   "src": "DESIGN.md §9.3d (attest_cycles public on LEZ v0.4.1 / risc0 3.1.0, image 3bbbdc16…4e37, 2026-12-20; written with these tables in 8f8c11d, no run output in the tree): mainnet finality 507/512 (2 anchors)"
+  },
+  "period_1410_begin": {
+   "v": 3197828,
+   "label": "local",
+   "src": "DESIGN.md §9.3d (attest_cycles public on LEZ v0.4.1 / risc0 3.1.0, image 3bbbdc16…4e37, 2026-12-20; written with these tables in 8f8c11d, no run output in the tree): period 1410 Begin"
+  },
+  "period_1411_begin": {
+   "v": 3196830,
+   "label": "local",
+   "src": "DESIGN.md §9.3d (attest_cycles public on LEZ v0.4.1 / risc0 3.1.0, image 3bbbdc16…4e37, 2026-12-20; written with these tables in 8f8c11d, no run output in the tree): period 1411 Begin"
+  },
+  "period_1410_finish": {
+   "v": 9379813,
+   "label": "local",
+   "src": "DESIGN.md §9.3d (attest_cycles public on LEZ v0.4.1 / risc0 3.1.0, image 3bbbdc16…4e37, 2026-12-20; written with these tables in 8f8c11d, no run output in the tree): period 1410 Finish"
+  },
+  "period_1411_finish": {
+   "v": 9379993,
+   "label": "local",
+   "src": "DESIGN.md §9.3d (attest_cycles public on LEZ v0.4.1 / risc0 3.1.0, image 3bbbdc16…4e37, 2026-12-20; written with these tables in 8f8c11d, no run output in the tree): period 1411 Finish"
+  },
+  "rotation_1411": {
+   "v": 9318777,
+   "label": "local",
+   "src": "DESIGN.md §9.3d (attest_cycles public on LEZ v0.4.1 / risc0 3.1.0, image 3bbbdc16…4e37, 2026-12-20; written with these tables in 8f8c11d, no run output in the tree): rotation into 1411"
+  },
+  "stmt_account": {
+   "v": 186821,
+   "label": "local",
+   "src": "DESIGN.md §9.3, v0.4.1 column (attest_cycles on LEZ v0.4.1 / risc0 3.1.0, 2026-12-20; written with these tables in 8f8c11d, no run output in the tree): statement, account field, real Sepolia account"
+  },
+  "stmt_storage": {
+   "v": 267782,
+   "label": "local",
+   "src": "DESIGN.md §9.3, v0.4.1 column (attest_cycles on LEZ v0.4.1 / risc0 3.1.0, 2026-12-20; written with these tables in 8f8c11d, no run output in the tree): statement, storage slot, real Sepolia entry"
+  },
+  "assert_anchor": {
+   "v": 17483,
+   "label": "local",
+   "src": "DESIGN.md §9.3, v0.4.1 column (attest_cycles on LEZ v0.4.1 / risc0 3.1.0, 2026-12-20; written with these tables in 8f8c11d, no run output in the tree): AssertAnchor"
+  },
+  "private_update": {
+   "v": 37239856,
+   "label": "local",
+   "src": "DESIGN.md §9.3, v0.4.1 column (attest_cycles on LEZ v0.4.1 / risc0 3.1.0, 2026-12-20; written with these tables in 8f8c11d, no run output in the tree): Update, finality, same period, Sepolia 509/512 (executor; the proved run is rc3)"
+  }
+ },
+ "v041_sweep": {
+  "label": "synthetic",
+  "src": "attest_cycles sweep on LEZ v0.4.1 (lez-bridge/attest/cycles/src/sweep.rs: its signer list is exactly these 15 rows); 'whole' is the whole transaction (submitter's actor + Advance + RecordAnchor)",
+  "finish": {
+   "v": 3642907,
+   "label": "synthetic",
+   "src": "DESIGN.md §9.3d, participation sweep (attest_cycles sweep on LEZ v0.4.1, 2026-12-20; written with these tables in 8f8c11d, no run output in the tree): FinalityFinish composed, the same at every participation"
+  },
+  "begin_rule": {
+   "v": "begin = whole - finish",
+   "label": "modelled",
+   "src": "lez-bridge/attest/cycles/src/sweep.rs: Begin = submitter's actor - FINAL_EXP, Finish = FINAL_EXP + Advance + RecordAnchor, so Begin + Finish = the whole transaction (true of all 15 rows as written in 8f8c11d)"
+  },
+  "rows": [
+   {
+    "signers": 512,
+    "whole": 9226178,
+    "src": "LC-COSTS.md as written in 8f8c11d (no raw record found)"
+   },
+   {
+    "signers": 506,
+    "whole": 9292576,
+    "src": "LC-COSTS.md as written in 8f8c11d (no raw record found)"
+   },
+   {
+    "signers": 480,
+    "whole": 9575247,
+    "src": "LC-COSTS.md as written in 8f8c11d (no raw record found)"
+   },
+   {
+    "signers": 469,
+    "whole": 9698185,
+    "src": "LC-COSTS.md as written in 8f8c11d (no raw record found)"
+   },
+   {
+    "signers": 450,
+    "whole": 9904654,
+    "src": "LC-COSTS.md as written in 8f8c11d (no raw record found)",
+    "note": "DESIGN.md §9.3d gives it rounded only (9.90M)"
+   },
+   {
+    "signers": 445,
+    "whole": 9959080,
+    "src": "LC-COSTS.md as written in 8f8c11d (no raw record found)",
+    "note": "DESIGN.md §9.3d gives it rounded only (9.96M)"
+   },
+   {
+    "signers": 443,
+    "whole": 9980814,
+    "src": "LC-COSTS.md as written in 8f8c11d (no raw record found)",
+    "note": "DESIGN.md §9.3d gives it rounded only (9.98M)"
+   },
+   {
+    "signers": 442,
+    "whole": 9991593,
+    "src": "DESIGN.md §9.3d, participation sweep (attest_cycles sweep on LEZ v0.4.1, 2026-12-20; written with these tables in 8f8c11d, no run output in the tree): 442/512 = 9,991,593"
+   },
+   {
+    "signers": 441,
+    "whole": 10002535,
+    "src": "DESIGN.md §9.3d, participation sweep (attest_cycles sweep on LEZ v0.4.1, 2026-12-20; written with these tables in 8f8c11d, no run output in the tree): 441/512 = 10,002,535"
+   },
+   {
+    "signers": 440,
+    "whole": 10013354,
+    "src": "LC-COSTS.md as written in 8f8c11d (no raw record found)"
+   },
+   {
+    "signers": 430,
+    "whole": 10121911,
+    "src": "LC-COSTS.md as written in 8f8c11d (no raw record found)"
+   },
+   {
+    "signers": 427,
+    "whole": 10160791,
+    "src": "LC-COSTS.md as written in 8f8c11d (no raw record found)"
+   },
+   {
+    "signers": 420,
+    "whole": 10236900,
+    "src": "LC-COSTS.md as written in 8f8c11d (no raw record found)"
+   },
+   {
+    "signers": 400,
+    "whole": 10454168,
+    "src": "LC-COSTS.md as written in 8f8c11d (no raw record found)"
+   },
+   {
+    "signers": 342,
+    "whole": 11097007,
+    "src": "DESIGN.md §9.3d, participation sweep (attest_cycles sweep on LEZ v0.4.1, 2026-12-20; written with these tables in 8f8c11d, no run output in the tree): composed 7,454,100 + 3,642,907 at the 342/512 floor (their sum)"
+   }
+  ]
+ },
+ "v041_private": {
+  "proof_bytes": {
+   "v": 223047,
+   "label": "testnet",
+   "src": "public-demo/prove/private-tx-size-20261224/proofs.out (every proof found is 223,047 bytes; README.md there: LEZ v0.4.1 PROOF_BYTES = 223_047, lez/programs/fee/core/src/market.rs)"
+  },
+  "private_txs": {
+   "v": 285,
+   "label": "testnet",
+   "src": "public-demo/prove/private-tx-size-20261224/proofs.out (285 proof lines in 279 blocks, 3807 to 28252)"
+  }
+ }
+}

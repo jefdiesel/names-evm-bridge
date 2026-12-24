@@ -1,0 +1,25 @@
+{
+  "name": "lez_bridge_operator",
+  "version": "0.1.0",
+  "description": "Headless Logos Core operator module for the LEZ bridge",
+  "author": "Logos Bridge",
+  "type": "core",
+  "interface": "cdylib",
+  "category": "finance",
+  "main": "lez_bridge_operator_plugin",
+  "dependencies": ["eth_rpc_module"],
+  "interface_dependencies": [
+    { "name": "lez_core_iface", "file": "rust-lib/lez_core_iface.lidl" }
+  ],
+  "include": [],
+  "capabilities": [],
+  "codegen": {
+    "lidl": "rust-lib/lez_bridge_operator.lidl",
+    "rust": { "crate": "rust-lib", "staticlib": "lez_bridge_operator" }
+  },
+  "nix": {
+    "external_libraries": [],
+    "packages": { "build": [], "runtime": [] },
+    "cmake": { "find_packages": [], "extra_include_dirs": [] }
+  }
+}

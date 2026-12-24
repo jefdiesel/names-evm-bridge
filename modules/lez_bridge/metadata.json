@@ -8,6 +8,7 @@
   "description": "Private Ethereum <-> LEZ bridge (RFP-022): registry, deposits, claims, redemptions, recovery and admin, for any Logos app",
   "main": "lez_bridge_plugin",
   "dependencies": [],
+  "optional_dependencies": ["eth_rpc_module"],
   "concurrency": "single",
 
   "codegen": {

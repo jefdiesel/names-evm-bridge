@@ -1,0 +1,5 @@
+{
+  "error": "The vault refused \"Release delay\": the release delay is shorter than the vault's minimum release delay (DelayTooShort). Choose a longer delay and try again.",
+  "success": false,
+  "value": null
+}

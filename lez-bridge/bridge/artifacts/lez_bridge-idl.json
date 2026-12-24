@@ -1,0 +1,1497 @@
+{
+  "version": "2",
+  "name": "rfp022_bridge",
+  "messages": [
+    {
+      "name": "Instruction",
+      "tag": 0,
+      "docs": "From a transaction, to the signer's own actor of this program.",
+      "fields": [
+        {
+          "name": "0",
+          "type": {
+            "defined": "Instruction"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Effect",
+      "tag": 1,
+      "docs": "Between this program's own actors only.",
+      "fields": [
+        {
+          "name": "0",
+          "type": {
+            "defined": "Effect"
+          }
+        }
+      ]
+    }
+  ],
+  "state_types": [
+    "Config",
+    "WoundDownConfig",
+    "Mark"
+  ],
+  "events": [
+    {
+      "name": "RootRecorded",
+      "selector": "b524561670656473",
+      "type": {
+        "defined": "RootRecorded"
+      }
+    },
+    {
+      "name": "MintWoundDown",
+      "selector": "455f62a4aa7bf9bb",
+      "type": {
+        "defined": "MintWoundDown"
+      }
+    },
+    {
+      "name": "Claimed",
+      "selector": "9d627c4ec6d773e1",
+      "type": {
+        "defined": "Claimed"
+      }
+    },
+    {
+      "name": "Exited",
+      "selector": "b3533fe1d464f578",
+      "type": {
+        "defined": "Exited"
+      }
+    }
+  ],
+  "types": [
+    {
+      "name": "AccountFields",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "nonce",
+          "type": "u64"
+        },
+        {
+          "name": "balance",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        },
+        {
+          "name": "storage_root",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        },
+        {
+          "name": "code_hash",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "AccountProof",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "fields",
+          "type": {
+            "defined": "AccountFields"
+          }
+        },
+        {
+          "name": "nodes",
+          "type": {
+            "vec": {
+              "vec": "u8"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "AdminOp",
+      "kind": "enum",
+      "variants": [
+        {
+          "name": "RegisterToken",
+          "fields": [
+            {
+              "name": "eth_token",
+              "type": {
+                "array": [
+                  "u8",
+                  20
+                ]
+              }
+            },
+            {
+              "name": "definition",
+              "type": "account_id"
+            },
+            {
+              "name": "decimals",
+              "type": "u8"
+            },
+            {
+              "name": "denoms",
+              "type": {
+                "vec": "u128"
+              }
+            }
+          ]
+        },
+        {
+          "name": "AddDenomination",
+          "fields": [
+            {
+              "name": "eth_token",
+              "type": {
+                "array": [
+                  "u8",
+                  20
+                ]
+              }
+            },
+            {
+              "name": "denom",
+              "type": "u128"
+            }
+          ]
+        },
+        {
+          "name": "DeregisterToken",
+          "fields": [
+            {
+              "name": "eth_token",
+              "type": {
+                "array": [
+                  "u8",
+                  20
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Freeze",
+          "fields": [
+            {
+              "name": "eth_token",
+              "type": {
+                "option": {
+                  "array": [
+                    "u8",
+                    20
+                  ]
+                }
+              }
+            },
+            {
+              "name": "mint",
+              "type": "bool"
+            },
+            {
+              "name": "burn",
+              "type": "bool"
+            }
+          ]
+        },
+        {
+          "name": "Unfreeze",
+          "fields": [
+            {
+              "name": "eth_token",
+              "type": {
+                "option": {
+                  "array": [
+                    "u8",
+                    20
+                  ]
+                }
+              }
+            },
+            {
+              "name": "mint",
+              "type": "bool"
+            },
+            {
+              "name": "burn",
+              "type": "bool"
+            }
+          ]
+        },
+        {
+          "name": "SetFreezer",
+          "fields": [
+            {
+              "name": "freezer",
+              "type": "account_id"
+            }
+          ]
+        },
+        {
+          "name": "SetAttestor",
+          "fields": [
+            {
+              "name": "attestor",
+              "type": "account_id"
+            }
+          ]
+        },
+        {
+          "name": "ProposeAdmin",
+          "fields": [
+            {
+              "name": "next",
+              "type": "account_id"
+            }
+          ]
+        },
+        {
+          "name": "AcceptAdmin"
+        },
+        {
+          "name": "SetSponsor",
+          "fields": [
+            {
+              "name": "amount",
+              "type": "u128"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Anchor",
+      "kind": "enum",
+      "variants": [
+        {
+          "name": "BlockHash",
+          "fields": [
+            {
+              "name": "0",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "StateRoot",
+          "fields": [
+            {
+              "name": "0",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "AnchorWitness",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "anchor",
+          "type": {
+            "defined": "Anchor"
+          }
+        },
+        {
+          "name": "header_rlp",
+          "type": {
+            "option": {
+              "vec": "u8"
+            }
+          },
+          "docs": "The RLP execution header, for [`Anchor::BlockHash`]; `None` for [`Anchor::StateRoot`]."
+        }
+      ]
+    },
+    {
+      "name": "AttestSource",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "attest_program",
+          "type": "account_id",
+          "docs": "The attestation program (deployed with an immutable header)."
+        },
+        {
+          "name": "attest_instance",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "docs": "The instance id inside it; its chain id must be the config's `evm_chain_id`."
+        },
+        {
+          "name": "deposit_root_slot",
+          "type": "u64",
+          "docs": "The slot index N of `isDepositRoot` in the vault ([`VAULT_DEPOSIT_ROOT_SLOT`])."
+        }
+      ]
+    },
+    {
+      "name": "BurnNotice",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "definition",
+          "type": "account_id"
+        },
+        {
+          "name": "amount",
+          "type": "u128"
+        },
+        {
+          "name": "memo",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Claimed",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "eth_token",
+          "type": {
+            "array": [
+              "u8",
+              20
+            ]
+          }
+        },
+        {
+          "name": "denom_index",
+          "type": "u32"
+        }
+      ]
+    },
+    {
+      "name": "Config",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "cfg_id",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "docs": "Binds the vault address, EVM chain, LEZ chain, root source and this program; derived by\n[`cfg_id`] at init, never supplied. Must equal the vault's cfgId."
+        },
+        {
+          "name": "vault",
+          "type": {
+            "array": [
+              "u8",
+              20
+            ]
+          }
+        },
+        {
+          "name": "evm_chain_id",
+          "type": "u64"
+        },
+        {
+          "name": "lez_chain_id",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "docs": "The LEZ chain's Bedrock channel id (declared at init; see the crate docs)."
+        },
+        {
+          "name": "zone_id",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "docs": "The vault's `zoneId`: [`source_id`] of [`Config::root_source`] (configs made by\n[`Instruction::Initialize`]; older configs hold whatever their `Init` named)."
+        },
+        {
+          "name": "token_program",
+          "type": "account_id"
+        },
+        {
+          "name": "admin",
+          "type": "account_id"
+        },
+        {
+          "name": "pending_admin",
+          "type": {
+            "option": "account_id"
+          }
+        },
+        {
+          "name": "freezer",
+          "type": "account_id"
+        },
+        {
+          "name": "attestor",
+          "type": "account_id",
+          "docs": "Stand-in attestation source until RFP-021 runs on LEZ 0.4."
+        },
+        {
+          "name": "mint_frozen",
+          "type": "bool",
+          "docs": "Every claim (minting) and every stand-in root attestation is refused."
+        },
+        {
+          "name": "burn_frozen",
+          "type": "bool",
+          "docs": "Every burn (redemption) is refused."
+        },
+        {
+          "name": "tokens",
+          "type": {
+            "vec": {
+              "defined": "TokenEntry"
+            }
+          }
+        },
+        {
+          "name": "root_source",
+          "type": {
+            "defined": "RootSource"
+          },
+          "docs": "Where vault roots come from. Written at init; no instruction changes it."
+        },
+        {
+          "name": "sponsor_amount",
+          "type": "u128",
+          "docs": "Native LEZ the config pays from its own balance (the float) to the one-time recipient of\nevery claim that has one, in the claim's transaction. 0: no sponsoring. Admin sets it."
+        }
+      ]
+    },
+    {
+      "name": "Effect",
+      "kind": "enum",
+      "variants": [
+        {
+          "name": "Init",
+          "fields": [
+            {
+              "name": "0",
+              "type": {
+                "defined": "Config"
+              }
+            }
+          ]
+        },
+        {
+          "name": "Admin",
+          "fields": [
+            {
+              "name": "by",
+              "type": "account_id"
+            },
+            {
+              "name": "op",
+              "type": {
+                "defined": "AdminOp"
+              }
+            }
+          ]
+        },
+        {
+          "name": "AttestRoot",
+          "fields": [
+            {
+              "name": "by",
+              "type": "account_id"
+            },
+            {
+              "name": "root",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "RecordRoot"
+        },
+        {
+          "name": "AssertRoot"
+        },
+        {
+          "name": "SpendClaim"
+        },
+        {
+          "name": "Claim",
+          "fields": [
+            {
+              "name": "eth_token",
+              "type": {
+                "array": [
+                  "u8",
+                  20
+                ]
+              }
+            },
+            {
+              "name": "denom_index",
+              "type": "u32"
+            },
+            {
+              "name": "denom",
+              "type": "u128"
+            },
+            {
+              "name": "to",
+              "type": "account_id"
+            },
+            {
+              "name": "cfg_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              }
+            },
+            {
+              "name": "one_time",
+              "type": "bool"
+            }
+          ]
+        },
+        {
+          "name": "ClaimAttested",
+          "fields": [
+            {
+              "name": "eth_token",
+              "type": {
+                "array": [
+                  "u8",
+                  20
+                ]
+              }
+            },
+            {
+              "name": "denom_index",
+              "type": "u32"
+            },
+            {
+              "name": "denom",
+              "type": "u128"
+            },
+            {
+              "name": "to",
+              "type": "account_id"
+            },
+            {
+              "name": "cfg_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              }
+            },
+            {
+              "name": "source",
+              "type": {
+                "defined": "AttestSource"
+              }
+            },
+            {
+              "name": "vault",
+              "type": {
+                "array": [
+                  "u8",
+                  20
+                ]
+              }
+            },
+            {
+              "name": "evm_chain_id",
+              "type": "u64"
+            },
+            {
+              "name": "one_time",
+              "type": "bool"
+            }
+          ]
+        },
+        {
+          "name": "WindDownAttested",
+          "fields": [
+            {
+              "name": "cfg_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              }
+            },
+            {
+              "name": "source",
+              "type": {
+                "defined": "AttestSource"
+              }
+            },
+            {
+              "name": "vault",
+              "type": {
+                "array": [
+                  "u8",
+                  20
+                ]
+              }
+            },
+            {
+              "name": "evm_chain_id",
+              "type": "u64"
+            }
+          ]
+        },
+        {
+          "name": "AttestWindDown",
+          "fields": [
+            {
+              "name": "by",
+              "type": "account_id"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Exited",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "eth_token",
+          "type": {
+            "array": [
+              "u8",
+              20
+            ]
+          }
+        },
+        {
+          "name": "denom_index",
+          "type": "u32"
+        },
+        {
+          "name": "exit_commitment",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Instruction",
+      "kind": "enum",
+      "variants": [
+        {
+          "name": "Init",
+          "fields": [
+            {
+              "name": "vault",
+              "type": {
+                "array": [
+                  "u8",
+                  20
+                ]
+              }
+            },
+            {
+              "name": "evm_chain_id",
+              "type": "u64"
+            },
+            {
+              "name": "lez_chain_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              }
+            },
+            {
+              "name": "zone_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              }
+            },
+            {
+              "name": "token_program",
+              "type": "account_id"
+            },
+            {
+              "name": "freezer",
+              "type": "account_id"
+            },
+            {
+              "name": "attestor",
+              "type": "account_id"
+            }
+          ]
+        },
+        {
+          "name": "Admin",
+          "fields": [
+            {
+              "name": "0",
+              "type": {
+                "defined": "AdminOp"
+              }
+            }
+          ]
+        },
+        {
+          "name": "AttestRoot",
+          "fields": [
+            {
+              "name": "root",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Claim",
+          "fields": [
+            {
+              "name": "eth_token",
+              "type": {
+                "array": [
+                  "u8",
+                  20
+                ]
+              }
+            },
+            {
+              "name": "denom_index",
+              "type": "u32"
+            },
+            {
+              "name": "denom",
+              "type": "u128",
+              "docs": "The denomination's amount. The leaf is checked for it here and the config refuses\nit unless it is `denoms[denom_index]`, so a claim can't mint more than was locked."
+            },
+            {
+              "name": "root",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              }
+            },
+            {
+              "name": "leaf_index",
+              "type": "u64"
+            },
+            {
+              "name": "path",
+              "type": {
+                "vec": {
+                  "array": [
+                    "u8",
+                    32
+                  ]
+                }
+              }
+            },
+            {
+              "name": "secret",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              }
+            },
+            {
+              "name": "cfg_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              },
+              "docs": "Must equal the config's; checked there. Carried so the private part can compute\nthe leaf without reading the config."
+            },
+            {
+              "name": "recipient_opening",
+              "type": {
+                "option": {
+                  "array": [
+                    "u8",
+                    32
+                  ]
+                }
+              },
+              "docs": "`Some(o)`: mint to the one-time address `signer.blinded(o)` instead of the signer\n(see the crate docs). Clients default it for private claimers."
+            }
+          ]
+        },
+        {
+          "name": "InitAttested",
+          "fields": [
+            {
+              "name": "vault",
+              "type": {
+                "array": [
+                  "u8",
+                  20
+                ]
+              }
+            },
+            {
+              "name": "evm_chain_id",
+              "type": "u64"
+            },
+            {
+              "name": "lez_chain_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              }
+            },
+            {
+              "name": "zone_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              }
+            },
+            {
+              "name": "token_program",
+              "type": "account_id"
+            },
+            {
+              "name": "freezer",
+              "type": "account_id"
+            },
+            {
+              "name": "source",
+              "type": {
+                "defined": "AttestSource"
+              }
+            }
+          ]
+        },
+        {
+          "name": "ClaimAttested",
+          "fields": [
+            {
+              "name": "eth_token",
+              "type": {
+                "array": [
+                  "u8",
+                  20
+                ]
+              }
+            },
+            {
+              "name": "denom_index",
+              "type": "u32"
+            },
+            {
+              "name": "denom",
+              "type": "u128"
+            },
+            {
+              "name": "root",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              }
+            },
+            {
+              "name": "leaf_index",
+              "type": "u64"
+            },
+            {
+              "name": "path",
+              "type": {
+                "vec": {
+                  "array": [
+                    "u8",
+                    32
+                  ]
+                }
+              }
+            },
+            {
+              "name": "secret",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              }
+            },
+            {
+              "name": "cfg_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              }
+            },
+            {
+              "name": "source",
+              "type": {
+                "defined": "AttestSource"
+              }
+            },
+            {
+              "name": "vault",
+              "type": {
+                "array": [
+                  "u8",
+                  20
+                ]
+              }
+            },
+            {
+              "name": "evm_chain_id",
+              "type": "u64"
+            },
+            {
+              "name": "anchor",
+              "type": {
+                "defined": "AnchorWitness"
+              },
+              "docs": "The anchor, with the execution header RLP for a block-hash anchor."
+            },
+            {
+              "name": "proof",
+              "type": {
+                "defined": "StorageProof"
+              },
+              "docs": "`eth_getProof(vault, [keccak256(abi.encode(root, N))])` at that block."
+            },
+            {
+              "name": "recipient_opening",
+              "type": {
+                "option": {
+                  "array": [
+                    "u8",
+                    32
+                  ]
+                }
+              },
+              "docs": "As in [`Instruction::Claim`]."
+            }
+          ]
+        },
+        {
+          "name": "Initialize",
+          "fields": [
+            {
+              "name": "admin",
+              "type": "account_id"
+            },
+            {
+              "name": "vault",
+              "type": {
+                "array": [
+                  "u8",
+                  20
+                ]
+              }
+            },
+            {
+              "name": "evm_chain_id",
+              "type": "u64"
+            },
+            {
+              "name": "lez_chain_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              }
+            },
+            {
+              "name": "token_program",
+              "type": "account_id"
+            },
+            {
+              "name": "freezer",
+              "type": "account_id"
+            },
+            {
+              "name": "attestor",
+              "type": "account_id"
+            }
+          ]
+        },
+        {
+          "name": "InitializeAttested",
+          "fields": [
+            {
+              "name": "admin",
+              "type": "account_id"
+            },
+            {
+              "name": "vault",
+              "type": {
+                "array": [
+                  "u8",
+                  20
+                ]
+              }
+            },
+            {
+              "name": "evm_chain_id",
+              "type": "u64"
+            },
+            {
+              "name": "lez_chain_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              }
+            },
+            {
+              "name": "token_program",
+              "type": "account_id"
+            },
+            {
+              "name": "freezer",
+              "type": "account_id"
+            },
+            {
+              "name": "source",
+              "type": {
+                "defined": "AttestSource"
+              }
+            }
+          ]
+        },
+        {
+          "name": "WindDownAttested",
+          "fields": [
+            {
+              "name": "cfg_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              }
+            },
+            {
+              "name": "source",
+              "type": {
+                "defined": "AttestSource"
+              }
+            },
+            {
+              "name": "vault",
+              "type": {
+                "array": [
+                  "u8",
+                  20
+                ]
+              }
+            },
+            {
+              "name": "evm_chain_id",
+              "type": "u64"
+            },
+            {
+              "name": "anchor",
+              "type": {
+                "defined": "AnchorWitness"
+              },
+              "docs": "The anchor, with the execution header RLP for a block-hash anchor."
+            },
+            {
+              "name": "proof",
+              "type": {
+                "defined": "StorageProof"
+              },
+              "docs": "`eth_getProof(vault, [VAULT_WIND_DOWN_SLOT])` at that block."
+            }
+          ]
+        },
+        {
+          "name": "AttestWindDown"
+        }
+      ]
+    },
+    {
+      "name": "Mark",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "0",
+          "type": "u8",
+          "docs": "Always 1 (the program's `MARK`): the root is recorded (root PDA) or the claim nullifier is spent (nullifier PDA). Until then the account holds no state."
+        }
+      ]
+    },
+    {
+      "name": "MintWoundDown",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "cfg_id",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "RootRecorded",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "root",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "RootSource",
+      "kind": "enum",
+      "variants": [
+        {
+          "name": "StandIn"
+        },
+        {
+          "name": "Attest",
+          "fields": [
+            {
+              "name": "0",
+              "type": {
+                "defined": "AttestSource"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "StorageProof",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "account",
+          "type": {
+            "defined": "AccountProof"
+          }
+        },
+        {
+          "name": "value",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        },
+        {
+          "name": "nodes",
+          "type": {
+            "vec": {
+              "vec": "u8"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "TokenEntry",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "eth_token",
+          "type": {
+            "array": [
+              "u8",
+              20
+            ]
+          }
+        },
+        {
+          "name": "definition",
+          "type": "account_id",
+          "docs": "The wrapped token's definition in the token program; its mint authority must be this\nprogram's account id."
+        },
+        {
+          "name": "decimals",
+          "type": "u8"
+        },
+        {
+          "name": "denoms",
+          "type": {
+            "vec": "u128"
+          },
+          "docs": "Same denominations, same order, as the vault's. Append-only, no duplicates."
+        },
+        {
+          "name": "claims",
+          "type": {
+            "vec": "u64"
+          },
+          "docs": "Per denomination: claims minted and burns recorded (for accounting; the bound is by value)."
+        },
+        {
+          "name": "burns",
+          "type": {
+            "vec": "u64"
+          }
+        },
+        {
+          "name": "claimed_value",
+          "type": "u128",
+          "docs": "Total value minted by claims and destroyed by recorded burns. `burned_value` never\nexceeds `claimed_value`."
+        },
+        {
+          "name": "burned_value",
+          "type": "u128"
+        },
+        {
+          "name": "registered",
+          "type": "bool",
+          "docs": "false: delisted, the vault takes no new deposits of this token. Claims of earlier deposits\nand burns still go through here: a valid claim stays valid forever. Freezing stops them."
+        },
+        {
+          "name": "mint_frozen",
+          "type": "bool",
+          "docs": "This token's claims (minting) are refused."
+        },
+        {
+          "name": "burn_frozen",
+          "type": "bool",
+          "docs": "This token's burns (redemption) are refused."
+        }
+      ]
+    },
+    {
+      "name": "WoundDownConfig",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "config",
+          "type": {
+            "defined": "Config"
+          },
+          "docs": "The config's fields before its wind-down flag: a `Config`."
+        },
+        {
+          "name": "mint_wound_down",
+          "type": "bool",
+          "docs": "Always true (the byte 1). The program's `Config::mint_wound_down`, its last field, encodes as no byte while false and as 1 once the wind-down is proven (`WoundDown`), so a config that has not wound down is a plain `Config` and one that has is this."
+        }
+      ]
+    }
+  ],
+  "x-rfp022": {
+    "about": "Not part of SPEL's format 2 (SPEL readers ignore it): what the format cannot say about this program. Which account holds which state type and under which PDA seed, the burn notice it takes untagged from the token program, which actor emits each event, the retired instructions, the variant doc comments format 2 drops, and the rewrites through which the generator read the program's source (lez-bridge/bridge/idl/README.md).",
+    "messages": {
+      "Instruction": "Sent by a transaction to the signer's own actor of this program; the signer's account must sign.",
+      "Effect": "Only from this program's own actors, each to one of its PDAs (config, root or nullifier) with that PDA's seed (variant_docs says which)."
+    },
+    "retired": {
+      "variants": [
+        "Instruction::Init",
+        "Instruction::InitAttested"
+      ],
+      "notes": "Refused by the program (\"Init is retired: the program's header account sends Initialize\"); kept in the enum so older blocks decode."
+    },
+    "inbound": [
+      {
+        "name": "BurnNotice",
+        "type": {
+          "defined": "BurnNotice"
+        },
+        "to": "config",
+        "from": "the config's token_program, when a holder burns with its BurnWithNotice { definition, amount, notify: the config actor, memo: the exit commitment }",
+        "encoding": "Raw Borsh of BurnNotice, no Message tag: the program decodes a message as a BurnNotice exactly when its sender's program is not this program."
+      }
+    ],
+    "pda": "SHA256(\"/LEE/v0.2/AccountId/PDA/\" ‖ 8 zero bytes ‖ program ‖ seed) (lee_core v0.4.1 AccountId::for_public_pda)",
+    "actors": [
+      {
+        "account": "config",
+        "seed": "the 32 bytes \"/RFP022/bridge/config/v1/000000/\", unhashed",
+        "seed_bytes": "/RFP022/bridge/config/v1/000000/",
+        "state": [
+          {
+            "defined": "Config"
+          },
+          {
+            "defined": "WoundDownConfig"
+          }
+        ],
+        "notes": "One per deployment, created by Initialize or InitializeAttested. Config until the failsafe wind-down is proven, then WoundDownConfig (the same bytes and one more, 1). Its native balance (not state) is the float that pays a one-time recipient's sponsor amount; anyone may top it up with a native transfer."
+      },
+      {
+        "account": "root",
+        "seed": "SHA256(\"/RFP022/bridge/root/v1\" ‖ root)",
+        "seed_domain": "/RFP022/bridge/root/v1",
+        "state": [
+          {
+            "defined": "Mark"
+          }
+        ],
+        "notes": "Stand-in configs only: no state until the attestor's AttestRoot records the root (Effect::RecordRoot); a claim's Effect::AssertRoot refuses a root PDA without state."
+      },
+      {
+        "account": "nullifier",
+        "seed": "SHA256(\"/RFP022/bridge/claim-nullifier/v1\" ‖ nullifier), nullifier = SHA256(\"RFP022/nfc\" ‖ k ‖ dest ‖ token ‖ u256(denom))",
+        "seed_domain": "/RFP022/bridge/claim-nullifier/v1",
+        "nullifier_domain": "RFP022/nfc",
+        "state": [
+          {
+            "defined": "Mark"
+          }
+        ],
+        "notes": "No state until a claim spends it (Effect::SpendClaim), which refuses a nullifier PDA that has state."
+      }
+    ],
+    "events": [
+      {
+        "name": "RootRecorded",
+        "emitted_by": "config",
+        "on": [
+          "Effect::AttestRoot"
+        ]
+      },
+      {
+        "name": "MintWoundDown",
+        "emitted_by": "config",
+        "on": [
+          "Effect::WindDownAttested",
+          "Effect::AttestWindDown"
+        ]
+      },
+      {
+        "name": "Claimed",
+        "emitted_by": "config",
+        "on": [
+          "Effect::Claim",
+          "Effect::ClaimAttested"
+        ]
+      },
+      {
+        "name": "Exited",
+        "emitted_by": "config",
+        "on": [
+          "BurnNotice"
+        ]
+      }
+    ],
+    "selector": "SHA256(\"rfp022_bridge::\" ‖ name)[..8]",
+    "generated_by": "lez-bridge/bridge/idl (lez-bridge-idl) with spel-framework-core v0.8.1 (2258072f167dbde78ce0d5566bcc5b06ed8b4675)",
+    "read": [
+      "bridge (bridge_core, the program)",
+      "token (bridge_token_core)",
+      "attest/core (eth_attest_core)"
+    ],
+    "rewrites": [
+      "dependencies: the copy's manifest names the workspace path dependencies by path (the program's are workspace = true, which the generator does not follow)",
+      "Balance: lee_core::account::Balance, described as u128 (lee_core is a git dependency, which the generator does not read)",
+      "Config::mint_wound_down: its WoundDown encodes as no byte while false and as 1 once true (the last field); Config is described without it, and a wound-down config as WoundDownConfig { config: Config, mint_wound_down: bool }, the same bytes",
+      "Mark: the one-byte state 1 (the program's MARK) of a recorded root or spent nullifier PDA, which has no Rust type",
+      "events: the names from the program's event(\"<Name>\", …) calls, each the payload struct of that name; the namespace from fn selector's literal",
+      "BurnNotice: read from bridge_token_core by a second run (holder TokenProgramInbound, not in the IDL) and merged into types"
+    ],
+    "variant_docs": {
+      "Instruction::Init": "RETIRED (refused): made whoever sent it first the admin (review H1). Kept so older blocks\ndecode; use [`Instruction::Initialize`].",
+      "Instruction::AttestRoot": "Stand-in attestation: record a vault deposit root. Only the configured attestor.",
+      "Instruction::Claim": "Claim one deposit; see the crate docs. The signer's account is the destination.",
+      "Instruction::InitAttested": "RETIRED (refused), as [`Instruction::Init`]; use [`Instruction::InitializeAttested`].",
+      "Instruction::ClaimAttested": "[`Instruction::Claim`] through RFP-021: instead of an attested root PDA, proves that the\nvault's `isDepositRoot[root]` is true under a finalized execution anchor. `source`,\n`vault` and `evm_chain_id` must equal the config's (checked there).",
+      "Instruction::Initialize": "Create the config, stand-in root source. Signed by this program's own header account\nonly (`receiver.account_id == program`); refused once the config exists. `admin`,\n`freezer` and `attestor` may not be the header. `lez_chain_id` (the chain's Bedrock\nchannel id) may not be zero. The config's `zone_id` is [`source_id`] and its `cfg_id` is\nderived ([`cfg_id`]).",
+      "Instruction::InitializeAttested": "[`Instruction::Initialize`] for a config whose roots come from an RFP-021 attestation\ninstance. Also asks the attestation program to confirm the instance exists for\n`evm_chain_id`.",
+      "Instruction::WindDownAttested": "Stop minting for good on an RFP-021 config, by proving the vault's wind-down slot\n([`VAULT_WIND_DOWN_SLOT`]) non-zero under an execution anchor the instance finalized.\nAnyone may submit it. `cfg_id`, `source`, `vault` and `evm_chain_id` must be the config's\n(checked there). The LEZ block it lands in is what G2 reports to the vault.",
+      "Instruction::AttestWindDown": "Stand-in form of [`Instruction::WindDownAttested`] on a stand-in config: the attestor,\nwhich stands in for the light client, says the vault has wound down. Only the attestor.",
+      "AdminOp::RegisterToken": "`denoms` must match the vault's for this token, in order.",
+      "AdminOp::Freeze": "Freeze minting (`mint`, i.e. claims) and/or redemption (`burn`) for one token, or for\neverything with `None`. A false field leaves that flag as it is; both false is refused.\nFreezer or admin.",
+      "AdminOp::Unfreeze": "Clear the named flags, as [`AdminOp::Freeze`] sets them. Admin only.",
+      "AdminOp::SetSponsor": "Set [`Config::sponsor_amount`] (0 turns sponsoring off). Admin only.",
+      "Effect::Init": "To the config PDA.",
+      "Effect::Admin": "To the config PDA; `by` is the signing account.",
+      "Effect::AttestRoot": "To the config PDA; `by` is the signing account.",
+      "Effect::RecordRoot": "To a root PDA, from the config.",
+      "Effect::AssertRoot": "To a root PDA: refused unless the root was recorded.",
+      "Effect::SpendClaim": "To a nullifier PDA: refused if already spent.",
+      "Effect::Claim": "To the config PDA, from a claimer's actor that has checked the deposit proof. `one_time`:\n`to` is a one-time alias the claimer's actor derived (the float sponsors it).",
+      "Effect::ClaimAttested": "To the config PDA, from a claimer's actor that has checked the deposit proof and the\nvault storage proof against `source`, `vault` and `evm_chain_id`.",
+      "Effect::WindDownAttested": "To the config PDA, from a submitter's actor that has verified the vault's wind-down\nstorage proof against `source`, `vault` and `evm_chain_id`.",
+      "Effect::AttestWindDown": "To the config PDA, for a stand-in config; `by` is the signing account."
+    }
+  }
+}

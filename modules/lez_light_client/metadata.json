@@ -1,0 +1,36 @@
+{
+  "name": "lez_light_client",
+  "display_name": "LEZ Light Client",
+  "version": "0.2.0",
+  "type": "core",
+  "interface": "cdylib",
+  "category": "finance",
+  "description": "RFP-021 Ethereum light client on LEZ for any Logos app: an instance's checkpoint and chain, its verified Ethereum head, whether an execution block is recorded, and the follower job that keeps the instance following Ethereum through lez_core and beacon_api_module",
+  "main": "lez_light_client_plugin",
+  "dependencies": ["beacon_api_module"],
+  "optional_dependencies": ["lez_core"],
+  "dependency_overrides": {
+    "lez_core": { "file": "rust-lib/lez_core.lidl" }
+  },
+  "concurrency": "single",
+
+  "codegen": {
+    "lidl": "rust-lib/lez_light_client.lidl",
+    "rust": { "crate": "rust-lib", "staticlib": "lez_light_client" }
+  },
+
+  "nix": {
+    "rust": { "toolchain": "1.98.0" },
+    "packages": {
+      "build": [],
+      "runtime": []
+    },
+    "external_libraries": [],
+    "cmake": {
+      "find_packages": [],
+      "extra_sources": [],
+      "extra_include_dirs": [],
+      "extra_link_libraries": []
+    }
+  }
+}

@@ -1,15 +1,15 @@
 # The evaluator's demo, end to end on one Ubuntu runner: scripts/judge-demo.sh brings up a
-# throwaway LEZ v0.4.0-rc3 chain from the public testnet kit and a local anvil, deploys the vault,
+# throwaway LEZ v0.4.0 chain (standalone sequencer) and a local anvil, deploys the vault,
 # the bridge and the token programs, and runs deposit -> operator-attested root -> relayed public
 # claim -> burn -> outbound update -> release (proofs executed, not proved; LEZ finality trusted;
 # mock-verified). The transcript is uploaded as an artifact.
 #
 # Cost: the ubuntu-24.04 runner this repository got had 7 GB of memory (the "Runner size" step
-# prints its CPUs). Cold, the builds took about 5 h 15 min (a run on 2026-11-14: kit
+# prints its CPUs). Cold, the builds took about 5 h 15 min (a run on 2026-11-14: LEZ
 # 2 h 03 min, bridge CLI 1 h 50 min, outbound host 1 h 22 min at 4 jobs; three Rust workspaces, each
 # compiling LEZ and RISC Zero and their guests), the demo itself about 10 min. So it runs on
-# demand only (workflow_dispatch). A dispatch restores what earlier ones saved: the kit's binaries
-# (keyed on the kit commit), rzup, the cargo registry, and the bridge's two target directories
+# demand only (workflow_dispatch). A dispatch restores what earlier ones saved: the LEZ binaries
+# (keyed on the LEZ commit), rzup, the cargo registry, and the bridge's two target directories
 # (keyed on their lockfiles); cargo then rebuilds only this repository's own crates and guests,
 # whose checked-out files are always newer. Caches saved by a run on main are visible to every
 # branch; caches saved on another branch only to that branch, so dispatch on main.
@@ -17,6 +17,17 @@ name: judge-demo
 
 on:
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Run scripts/judge-demo.sh --dry-run (print commands only)"
+        required: false
+        type: boolean
+        default: false
+      lez_rpc:
+        description: "Optional external LEZ v0.4.0 RPC URL (empty = local standalone sequencer)"
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -27,8 +38,8 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: never
-  # must match KIT_COMMIT in scripts/judge-demo.sh (the kit binaries are cached under it)
-  KIT_COMMIT: 96a0a50232203ceae0cb8e69ef564d2d4a5d34a1
+  # must match KIT_COMMIT in scripts/judge-demo.sh (the LEZ v0.4.0 binaries are cached under it)
+  KIT_COMMIT: a255b42c0fc80d1cb219454a3a1f5ec3b5d92115
 
 jobs:
   demo:
@@ -70,14 +81,14 @@ jobs:
           path: ${{ env.CARGO_DIR }}/bin/rzup
           key: judge-demo-rzup-0.5.0-${{ runner.os }}-${{ runner.arch }}
 
-      - name: RISC Zero toolchain (rzup 0.5.0, rust 1.97.0, cargo-risczero 3.0.5)
+      - name: RISC Zero toolchain (rzup 0.5.0, rust 1.97.0, cargo-risczero 3.1.0)
         env:
           # rzup reads release lists from the GitHub API; unauthenticated, shared runner IPs hit the rate limit.
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           [ -x "$CARGO_DIR/bin/rzup" ] || cargo install rzup --version 0.5.0 --locked
           rzup install rust 1.97.0
-          rzup install cargo-risczero 3.0.5
+          rzup install cargo-risczero 3.1.0
           rzup show
 
       - name: Save rzup
@@ -121,7 +132,14 @@ jobs:
           restore-keys: judge-demo-targets-${{ runner.os }}-${{ runner.arch }}-
 
       - name: scripts/judge-demo.sh
-        run: scripts/judge-demo.sh
+        env:
+          LEZ_RPC: ${{ inputs.lez_rpc }}
+        run: |
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            scripts/judge-demo.sh --dry-run
+          else
+            scripts/judge-demo.sh
+          fi
 
       - name: Save the kit's built binaries
         if: always() && steps.kitbin.outputs.cache-hit != 'true' && hashFiles('run/judge-demo/build/kit-bin/bin/wallet') != ''

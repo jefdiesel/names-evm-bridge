@@ -1,0 +1,121 @@
+{
+  "_about": "Hand-made for the mini-app renders: v8 committee-route exits covering waiting, in-update countdown, and finalizable stages. Not a recording.",
+  "error": null,
+  "success": true,
+  "value": {
+    "gate": {
+      "address": "0x8888888888888888888888888888888888888803",
+      "checkpoint_tip_id": 4900,
+      "committee": true,
+      "contest_window_s": 86400,
+      "contest_window_text": "24 h",
+      "dispute": null,
+      "halted": false,
+      "notice": null,
+      "pending": {
+        "accepted_at": 1794555000,
+        "block_id": 5050,
+        "can_finalize": false,
+        "epoch": 42,
+        "era_change": false,
+        "finalize_at": 1794641400,
+        "remaining_s": 64800,
+        "signers": 7
+      },
+      "usable": true
+    },
+    "exits": [
+      {
+        "burn_block": 5120,
+        "denom_text": "100",
+        "eth_to": "0x37a46E7334Dd061E0C7E2298247EE9278d0d321F",
+        "exit_commitment": "0x6266d24f2203520fbab20f347080067dd45e84adb35a911f399139b38a05432a",
+        "id": "rdm-v8-wait-0",
+        "plan": "rdm-v8-wait",
+        "receive_text": "99.5",
+        "relay_fee_text": "0.5",
+        "release": {
+          "available": false,
+          "reason": "Withdrawals back to Ethereum are checked through the committee gate and proof on Ethereum.",
+          "vault_note": "Withdrawals back to Ethereum are checked through the committee gate and proof on Ethereum."
+        },
+        "stage": "burned",
+        "symbol": "dUSDC",
+        "update_status": {
+          "checkpoint_tip_id": 4900,
+          "contest_window_s": 86400,
+          "contest_window_text": "24 h",
+          "dispute": false,
+          "gate_notice": null,
+          "halted": false,
+          "stage": "waiting",
+          "text": "Waiting for the next bridge update (they run about once a day, then wait 24 h)."
+        }
+      },
+      {
+        "burn_block": 5020,
+        "denom_text": "1,000",
+        "eth_to": "0x37a46E7334Dd061E0C7E2298247EE9278d0d321F",
+        "exit_commitment": "0x7377e35f33146310cbc31f458191178ee56f95bec46ba2204aa24ac49b16543b",
+        "id": "rdm-v8-pend-0",
+        "plan": "rdm-v8-pend",
+        "receive_text": "995",
+        "relay_fee_text": "5",
+        "release": {
+          "available": false,
+          "reason": "Withdrawals back to Ethereum are checked through the committee gate and proof on Ethereum.",
+          "vault_note": "Withdrawals back to Ethereum are checked through the committee gate and proof on Ethereum."
+        },
+        "stage": "burned",
+        "symbol": "dUSDC",
+        "update_status": {
+          "accepted_at": 1794555000,
+          "can_finalize": false,
+          "checkpoint_tip_id": 4900,
+          "contest_window_s": 86400,
+          "contest_window_text": "24 h",
+          "dispute": false,
+          "finalize_at": 1794641400,
+          "gate_notice": null,
+          "halted": false,
+          "pending_block_id": 5050,
+          "remaining_s": 64800,
+          "stage": "pending",
+          "text": "In a bridge update; final on Ethereum in 18 h."
+        }
+      },
+      {
+        "burn_block": 4980,
+        "denom_text": "0.1",
+        "eth_to": "0x37a46E7334Dd061E0C7E2298247EE9278d0d321F",
+        "exit_commitment": "0x8488f46f44257421dcd42f5692a2289ff67fa6cfd57cb3315bb35bd5ac27654c",
+        "id": "rdm-v8-fin-0",
+        "plan": "rdm-v8-fin",
+        "receive_text": "0.0995",
+        "relay_fee_text": "0.0005",
+        "release": {
+          "available": false,
+          "reason": "Withdrawals back to Ethereum are checked through the committee gate and proof on Ethereum.",
+          "vault_note": "Withdrawals back to Ethereum are checked through the committee gate and proof on Ethereum."
+        },
+        "stage": "burned",
+        "symbol": "ETH",
+        "update_status": {
+          "accepted_at": 1794480000,
+          "can_finalize": true,
+          "checkpoint_tip_id": 4900,
+          "contest_window_s": 86400,
+          "contest_window_text": "24 h",
+          "dispute": false,
+          "finalize_at": 1794566400,
+          "gate_notice": null,
+          "halted": false,
+          "pending_block_id": 5050,
+          "remaining_s": 0,
+          "stage": "finalizable",
+          "text": "In a bridge update; its wait is over, and it applies when the bridge operator finalizes it on Ethereum."
+        }
+      }
+    ]
+  }
+}

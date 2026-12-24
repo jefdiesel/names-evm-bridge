@@ -1016,7 +1016,7 @@ pub fn handle(input: &ReceiveInput) -> Response {
 #[must_use]
 pub fn instruct(input: &ReceiveInput, instruction: Instruction) -> Response {
     assert!(input.from.is_none(), "an instruction is sent by the transaction itself");
-    assert!(input.is_authorized, "the signer's account must sign");
+    assert!(input.is_authorized(), "the signer's account must sign");
     let program = input.receiver.program_account_id;
     // The resolved account: LEZ hands a handler its canonical id, never an alias it was reached at.
     let me = input.receiver.account_id;

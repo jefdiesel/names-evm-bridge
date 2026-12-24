@@ -1,0 +1,40 @@
+{
+  "error": null,
+  "success": true,
+  "value": {
+    "action": 5,
+    "action_id": "0xc2e6a5f7e3d4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0",
+    "action_name": "Token caps",
+    "admin_delay_s": 3600,
+    "chain_id": 11155111,
+    "eta": 1794577836,
+    "execute_step": {
+      "data": "0x1cff79cd000000000000000000000000000000000000000000000000000000000000000500000000000000000000000000000000000000000000000000000000000000400000000000000000000000000000000000000000000000000000000000000080",
+      "step": "execute",
+      "text": "Execute after wait: Set caps for dUSDC (window 24 h, deposit cap 100,000 dUSDC, release cap 50,000 dUSDC)",
+      "to": "0x8C8b2664De28e5287158db4DB65D448638871b74",
+      "value": "0"
+    },
+    "expires_at": 1795182636,
+    "from": "admin",
+    "from_address": "0x37a46E7334Dd061E0C7E2298247EE9278d0d321F",
+    "from_alt_address": null,
+    "from_text": "Send from the admin (0x37a46E7334Dd061E0C7E2298247EE9278d0d321F).",
+    "grace_period_s": 604800,
+    "kind": "scheduled",
+    "op": "set_caps",
+    "title": "Token caps",
+    "params": "0x000000000000000000000000ac207b9bfebf3ef7c26297ea6abadeeccc4aa71e0000000000000000000000000000000000000000000000000000000000015180",
+    "steps": [
+      {
+        "data": "0x91d14854000000000000000000000000000000000000000000000000000000000000000500000000000000000000000000000000000000000000000000000000000000400000000000000000000000000000000000000000000000000000000000000080",
+        "step": "schedule",
+        "text": "Schedule: Set caps for dUSDC (window 24 h, deposit cap 100,000 dUSDC, release cap 50,000 dUSDC)",
+        "to": "0x8C8b2664De28e5287158db4DB65D448638871b74",
+        "value": "0"
+      }
+    ],
+    "text": "Set caps for dUSDC (window 24 h, deposit cap 100,000 dUSDC, release cap 50,000 dUSDC). Requires the vault's 1 h timelock. Send from the admin (0x37a46E7334Dd061E0C7E2298247EE9278d0d321F). Send the schedule step now, then come back after the wait to execute (within 7 days).",
+    "vault": "0x8C8b2664De28e5287158db4DB65D448638871b74"
+  }
+}

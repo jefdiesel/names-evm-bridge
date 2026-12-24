@@ -39,12 +39,12 @@ for p in "$RPC" "$METRICS" "127.0.0.1:$ANVIL_PORT"; do
 done
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT_DIR=$(cd "$HERE/../.." && pwd)
-LOCK=${LOCK:-<local path>}
+LOCK=${LOCK:-env}   # a command prefix, e.g. a build lock
 export PATH=$HOME/.foundry/bin:$PATH LEZ_BRIDGE_SEQUENCER=http://$RPC LEE_WALLET_PASSWORD=
 export TMPDIR=${TMPDIR:-$R/tmp}
 LABEL="mock-verified: proofs executed, not proved; LEZ finality trusted for the test"
 ETH_RPC=http://127.0.0.1:$ANVIL_PORT
-chain() { R=$R SEQ_BIN=$SEQ_BIN CLI=$CLI NETCFG=$NETCFG RPC=$RPC METRICS=$METRICS "$ROOT_DIR/public-demo/rc3/chain-rc3.sh (not published)" "$@"; }
+chain() { R=$R SEQ_BIN=$SEQ_BIN CLI=$CLI NETCFG=$NETCFG RPC=$RPC METRICS=$METRICS "$ROOT_DIR/public-demo/rc3/chain-rc3.sh" "$@"; }
 if [ "${1:-}" = stop ]; then
   [ -f "$R/anvil.pid" ] && kill "$(cat "$R/anvil.pid")" 2>/dev/null; chain stop; exit 0
 fi

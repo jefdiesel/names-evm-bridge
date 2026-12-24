@@ -40,28 +40,7 @@ pub struct Verified {
     pub deadline_ms: u64,
 }
 
-/// The weak-subjectivity bound (RFP-021 F10), in epochs: how far past the store's finalized
-/// header an update may be applied. Electra's guide gives 3,532 epochs (about 15.7 days) for
-/// mainnet at 8.4M ETH or more and a safety decay of 10 (`specs/electra/weak-subjectivity.md`);
-/// Gloas's guide, which Sepolia runs, gives 1,348 to 1,611 epochs for 4.2M to 67M ETH
-/// (`specs/gloas/weak-subjectivity.md`): its lower value is used for every chain but mainnet.
-/// `DESIGN.md` §9.6. The same values and rule as branch `public-update`, where they live in
-/// `eth_attest_core`; on main they stay in this crate so that `eth_attest_core`, which the bridge
-/// guest links, is unchanged.
-#[must_use]
-pub const fn ws_epochs(evm_chain_id: u64) -> u64 {
-    if evm_chain_id == 1 { 3_532 } else { 1_348 }
-}
-
-/// The LEZ block time (ms, exclusive) until which an update may still be applied to `store`: the
-/// start of its finalized slot plus the weak-subjectivity bound. Past it the instance refuses every
-/// update (`RFP021-E04`) and must be replaced by a new instance from a fresh checkpoint.
-#[must_use]
-pub fn ws_deadline_ms(config: &InstanceConfig, store: &LcSummary) -> Option<u64> {
-    let slots = ws_epochs(config.evm_chain_id).checked_mul(32)?;
-    let at = store.finalized.beacon.slot.checked_add(slots)?;
-    config.genesis_time.checked_add(at.checked_mul(config.seconds_per_slot)?)?.checked_mul(1000)
-}
+pub use eth_attest_core::{ws_deadline_ms, ws_epochs};
 
 /// The weak-subjectivity rule (F10): an update signed at or after `prev`'s deadline is refused,
 /// and the deadline also ends the response's timestamp window, so the sequencer refuses any update
@@ -77,8 +56,6 @@ pub fn ws_check(config: &InstanceConfig, prev: &LcSummary, signature_slot: u64) 
         .and_then(|t| t.checked_mul(1000))
         .ok_or("time overflow")?;
     if signed >= deadline {
-        // Main has no typed error codes (`eth_attest_core::codes` is on branch `public-update`),
-        // so the code's prefix is written out: the text is the one `public-update` refuses with.
         return Err(format!(
             "RFP021-E04 checkpoint stale or invalid: weak-subjectivity bound passed: the store's finalized slot {} is more than {} epochs before this update's signature slot {signature_slot}; this instance must be replaced from a fresh checkpoint",
             prev.finalized.beacon.slot,
@@ -88,7 +65,7 @@ pub fn ws_check(config: &InstanceConfig, prev: &LcSummary, signature_slot: u64) 
     Ok(deadline)
 }
 
-fn forks(c: &InstanceConfig) -> Forks {
+pub(crate) fn forks(c: &InstanceConfig) -> Forks {
     let k = |i: usize| Fork {
         epoch: c.forks[i].epoch,
         fork_version: c.forks[i].version.into(),
@@ -105,7 +82,7 @@ fn forks(c: &InstanceConfig) -> Forks {
     }
 }
 
-fn to_helios(b: &BeaconHeader) -> BeaconBlockHeader {
+pub(crate) fn to_helios(b: &BeaconHeader) -> BeaconBlockHeader {
     BeaconBlockHeader {
         slot: b.slot,
         proposer_index: b.proposer_index,
@@ -115,7 +92,7 @@ fn to_helios(b: &BeaconHeader) -> BeaconBlockHeader {
     }
 }
 
-fn finalized_of(h: &LightClientHeader) -> Result<Finalized, String> {
+pub(crate) fn finalized_of(h: &LightClientHeader) -> Result<Finalized, String> {
     let b = h.beacon();
     let beacon = BeaconHeader {
         slot: b.slot,
@@ -303,7 +280,7 @@ fn helios_verify_finality(
     verify_finality_update(u, expected_current_slot, store, genesis_root, forks).map_err(|e| format!("finality update rejected: {e}"))
 }
 
-fn check_participation(config: &InstanceConfig, u: &GenericUpdate<S>) -> Result<(), String> {
+pub(crate) fn check_participation(config: &InstanceConfig, u: &GenericUpdate<S>) -> Result<(), String> {
     let n = u.sync_aggregate.sync_committee_bits.iter().filter(|b| *b).count();
     if n < usize::from(config.min_participants) {
         return Err(format!(

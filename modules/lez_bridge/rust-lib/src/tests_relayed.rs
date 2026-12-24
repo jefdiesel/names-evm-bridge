@@ -92,7 +92,7 @@ impl LezRpc for Net {
                 Ok(Value::from(params[0].as_array().unwrap().iter().map(|a| json!(n.get(a.as_str().unwrap()).copied().unwrap_or(0))).collect::<Vec<_>>()))
             }
             "getChannelId" => Ok(json!(CHANNEL)),
-            _ => Err(Problem { code: "refused", message: format!("not served: {method}"), retry_after: None }),
+            _ => Err(Problem::new("refused", format!("not served: {method}"))),
         }
     }
 }
@@ -346,6 +346,10 @@ fn each_refusal_says_what_happened() {
     assert!(!v.to_string().contains(&to_hex(&w.k)));
 }
 
+fn early() -> Value {
+    json!({ "claim_early": true, "confirm_weaker": true })
+}
+
 fn status(b: &mut Bridge, id: &str) -> Value {
     b.relayed_status_now(id).unwrap()
 }
@@ -359,25 +363,25 @@ fn the_claim_job_goes_from_approval_through_the_relay_to_a_block() {
     // Not connected: the wallet is asked for access.
     stand_in::answer("granted_accounts", json!({ "connected": false, "accounts": [] }));
     stand_in::answer("request_access", json!({ "request": "acc-1", "state": "pending" }));
-    let r = w.b.relayed_claim_now(&cid, &json!({})).unwrap();
+    let r = w.b.relayed_claim_now(&cid, &early()).unwrap();
     assert_eq!(r["needs"], "connect", "{r}");
     // Connected, but without this account: the wallet can't add it to the access it gave (asking
     // makes no request), so an error that says what to do, never a needs with nothing to approve.
     wallet_connected(&w.claimer, false);
-    let e = w.b.relayed_claim_now(&cid, &json!({})).unwrap_err();
+    let e = w.b.relayed_claim_now(&cid, &early()).unwrap_err();
     assert!(e.contains("take this app's access back") && e.contains(&w.claimer), "{e}");
     // The account given: the programs are declared first (both), once.
     wallet_connected(&w.claimer, true);
     stand_in::answer("declare_programs", json!({ "request": "decl-1", "state": "pending" }));
     let req = requests();
-    let r = w.b.relayed_claim_now(&cid, &json!({})).unwrap();
+    let r = w.b.relayed_claim_now(&cid, &early()).unwrap();
     assert_eq!(r["needs"], "programs");
     let declared = stand_in::asked().into_iter().find(|(m, _)| m == "declare_programs").unwrap().1;
     assert_eq!(declared[0].as_str().unwrap(), json!([BRIDGE, TP]).to_string());
     // Approved: the call is proposed with the relay's payer, the privacy key and the wording.
     req.borrow_mut().insert("decl-1".into(), json!({ "state": "approved" }));
     stand_in::answer("propose_relayed_call", json!({ "request": "rel-1", "state": "pending", "kind": "relayed_call" }));
-    let job = w.b.relayed_claim_now(&cid, &json!({})).unwrap();
+    let job = w.b.relayed_claim_now(&cid, &early()).unwrap();
     assert_eq!(job["phase"], "approve", "{job}");
     let proposed = stand_in::asked().into_iter().find(|(m, _)| m == "propose_relayed_call").unwrap().1;
     assert_eq!(proposed[0], format!("Public/{}", w.claimer));
@@ -435,13 +439,13 @@ fn past_what_the_wallet_re_signs_the_person_is_asked_again_and_relay_refusals_ar
     let mut w = world("again", 200);
     wallet_connected(&w.claimer, true);
     let cid = w.b.relayed_check_now(&w.file)["id"].as_str().unwrap().to_owned();
-    let mut st = w.b.wstate();
+    let mut st = w.b.wstate().unwrap();
     st["relay_declared"] = json!({ "programs": [BRIDGE, TP], "request": "decl-1" });
     w.b.put_wstate(&st).unwrap();
     let req = requests();
     req.borrow_mut().insert("decl-1".into(), json!({ "state": "approved" }));
     stand_in::answer("propose_relayed_call", json!({ "request": "rel-1", "state": "pending" }));
-    let jid = w.b.relayed_claim_now(&cid, &json!({})).unwrap()["id"].as_str().unwrap().to_owned();
+    let jid = w.b.relayed_claim_now(&cid, &early()).unwrap()["id"].as_str().unwrap().to_owned();
     req.borrow_mut().insert("rel-1".into(), json!({ "state": "done", "transaction": "aa11", "hash": "11".repeat(32) }));
     stand_in::refuse_with_code("resign_relayed_call", "it was signed again 3 times already: the wallet won't sign it again without the person. Propose it again (propose_relayed_call).", "ask_again");
     stand_in::answer("propose_relayed_call", json!({ "request": "rel-2", "state": "pending" }));
@@ -456,7 +460,7 @@ fn past_what_the_wallet_re_signs_the_person_is_asked_again_and_relay_refusals_ar
     assert!(s["note"].as_str().unwrap().contains("Names app"), "{s}");
     // The relay busy (HTTP 503): the same transaction is asked again later, nothing re-signed.
     req.borrow_mut().insert("rel-2".into(), json!({ "state": "done", "transaction": "cc33", "hash": "33".repeat(32) }));
-    w.net.relay.lock().unwrap().push(Err(Problem { code: "relay_busy", message: "the bridge's relay is busy with another claim".into(), retry_after: Some(10) }));
+    w.net.relay.lock().unwrap().push(Err(Problem { code: "relay_busy", message: "the bridge's relay is busy with another claim".into(), retry_after: Some(10), transient: true, not_sent: true, http_status: Some(503), unreadable_reply: false, rpc_code: None, json_body: false }));
     let s = status(&mut w.b, &jid);
     assert_eq!(s["phase"], "relay", "{s}");
     assert!(s["note"].as_str().unwrap().contains("Asking again in 10 s"));
@@ -492,6 +496,7 @@ fn the_render_fixtures_have_the_module_s_shapes() {
     wallet_connected(&w.claimer, true);
     let real = w.b.relayed_check_now(&w.file);
     assert_eq!(keys(&fx("relayed_claim_check")["value"]), keys(&real));
+    assert_eq!(keys(&fx("relayed_claim_check")["value"]["claim_delay"]), keys(&real["claim_delay"]));
     assert_eq!(keys(&fx("relayed_claim_check")["value"]["deposit"]), keys(&real["deposit"]));
     assert_eq!(keys(&fx("relayed_claim_check")["value"]["relay"]), keys(&real["relay"]));
     assert_eq!(keys(&fx("relayed_claim_check")["value"]["wallet"]), keys(&real["wallet"]));
@@ -549,13 +554,13 @@ fn a_re_sign_refused_as_landed_or_used_asks_the_chain() {
     let mut w = world("landed", 200);
     wallet_connected(&w.claimer, true);
     let cid = w.b.relayed_check_now(&w.file)["id"].as_str().unwrap().to_owned();
-    let mut st = w.b.wstate();
+    let mut st = w.b.wstate().unwrap();
     st["relay_declared"] = json!({ "programs": [BRIDGE, TP], "request": "decl-1" });
     w.b.put_wstate(&st).unwrap();
     let req = requests();
     req.borrow_mut().insert("decl-1".into(), json!({ "state": "approved" }));
     stand_in::answer("propose_relayed_call", json!({ "request": "rel-1", "state": "pending" }));
-    let jid = w.b.relayed_claim_now(&cid, &json!({})).unwrap()["id"].as_str().unwrap().to_owned();
+    let jid = w.b.relayed_claim_now(&cid, &early()).unwrap()["id"].as_str().unwrap().to_owned();
     req.borrow_mut().insert("rel-1".into(), json!({ "state": "done", "transaction": "aa11", "hash": "11".repeat(32) }));
     // Names 0.17 (54be22c): the reply carries `code`; matched first.
     stand_in::refuse_with_code("resign_relayed_call", "your account was used since the approval", "landed_or_used");
@@ -645,10 +650,10 @@ fn the_channel_id_decoder_reads_both_shapes() {
 /// is false. Returns the check id and the request states.
 fn ready(w: &mut World, declared: bool) -> (String, std::rc::Rc<std::cell::RefCell<HashMap<String, Value>>>) {
     wallet_connected(&w.claimer, true);
-    let cid = w.b.relayed_check_now(&w.file)["id"].as_str().unwrap().to_owned();
+    let cid = w.b.relayed_check_opts(&w.file, &early())["id"].as_str().unwrap().to_owned();
     let req = requests();
     if declared {
-        let mut st = w.b.wstate();
+        let mut st = w.b.wstate().unwrap();
         st["relay_declared"] = json!({ "programs": [BRIDGE, TP], "request": "decl-1" });
         w.b.put_wstate(&st).unwrap();
         req.borrow_mut().insert("decl-1".into(), json!({ "state": "approved" }));
@@ -657,7 +662,7 @@ fn ready(w: &mut World, declared: bool) -> (String, std::rc::Rc<std::cell::RefCe
 }
 
 fn jobs(b: &Bridge) -> usize {
-    b.wstate()["relayed_jobs"].as_array().map_or(0, Vec::len)
+    b.wstate().unwrap()["relayed_jobs"].as_array().map_or(0, Vec::len)
 }
 
 #[test]
@@ -670,7 +675,7 @@ fn a_busy_wallet_is_asked_again_and_each_request_is_made_once() {
     let r = w.b.relayed_claim_now(&cid, &json!({})).unwrap();
     assert_eq!(r["needs"], "programs", "{r}");
     assert_eq!(stand_in::count("declare_programs"), 2);
-    assert_eq!(w.b.wstate()["relay_declared"]["request"], "decl-1");
+    assert_eq!(w.b.wstate().unwrap()["relay_declared"]["request"], "decl-1");
     // propose_relayed_call: busy twice, then taken: one request, one job.
     req.borrow_mut().insert("decl-1".into(), json!({ "state": "approved" }));
     stand_in::script("propose_relayed_call", vec![stand_in::busy(), stand_in::busy()]);
@@ -690,7 +695,7 @@ fn a_wallet_busy_past_the_cap_says_so_makes_no_job_and_try_again_is_safe() {
     let e = w.b.relayed_claim_now(&cid, &json!({})).unwrap_err();
     assert_eq!(e, wallet::BUSY_TEXT);
     assert_eq!(jobs(&w.b), 0, "nothing proposed, nothing kept");
-    assert!(w.b.wstate()["relay_uncertain"].is_null(), "busy is not 'may have been taken'");
+    assert!(w.b.wstate().unwrap()["relay_uncertain"].is_null(), "busy is not 'may have been taken'");
     // Try again: busy meant not taken, so it is simply proposed.
     stand_in::script("propose_relayed_call", vec![stand_in::ok(json!({ "request": "rel-1", "state": "pending" }))]);
     assert_eq!(w.b.relayed_claim_now(&cid, &json!({})).unwrap()["request"], "rel-1");
@@ -715,11 +720,11 @@ fn a_proposal_that_got_no_answer_is_not_proposed_again_until_the_person_looked()
     let job = w.b.relayed_claim_now(&cid, &json!({ "after_uncertain": true })).unwrap();
     assert_eq!(job["request"], "rel-2", "{job}");
     assert_eq!(stand_in::count("propose_relayed_call"), 2);
-    assert!(w.b.wstate()["relay_uncertain"].as_object().unwrap().is_empty());
+    assert!(w.b.wstate().unwrap()["relay_uncertain"].as_object().unwrap().is_empty());
     // A marker past the request's lifetime lapses by itself.
     let mut w = world("noanswer-lapse", 200);
     let (cid, _req) = ready(&mut w, true);
-    let mut st = w.b.wstate();
+    let mut st = w.b.wstate().unwrap();
     st["relay_uncertain"] = json!({ format!("propose:{cid}"): util::now_ms() - UNCERTAIN_MS - 1 });
     w.b.put_wstate(&st).unwrap();
     stand_in::answer("propose_relayed_call", json!({ "request": "rel-3", "state": "pending" }));
@@ -754,7 +759,7 @@ fn a_declaration_that_got_no_answer_waits_for_the_person_then_the_proposal_tells
     let r = w.b.relayed_claim_now(&cid, &json!({ "after_uncertain": true })).unwrap();
     assert_eq!(r["needs"], "programs", "{r}");
     assert_eq!(stand_in::count("declare_programs"), 2);
-    assert_eq!(w.b.wstate()["relay_declared"]["request"], "decl-2");
+    assert_eq!(w.b.wstate().unwrap()["relay_declared"]["request"], "decl-2");
     // Or it was approved there: the proposal goes through and the declaration counts as proven.
     let mut w = world("decl-noanswer-ok", 200);
     let (cid, _req) = ready(&mut w, false);
@@ -763,7 +768,7 @@ fn a_declaration_that_got_no_answer_waits_for_the_person_then_the_proposal_tells
     stand_in::answer("propose_relayed_call", json!({ "request": "rel-1", "state": "pending" }));
     let job = w.b.relayed_claim_now(&cid, &json!({ "after_uncertain": true })).unwrap();
     assert_eq!(job["request"], "rel-1", "{job}");
-    assert_eq!(w.b.wstate()["relay_declared"]["proven"], true);
+    assert_eq!(w.b.wstate().unwrap()["relay_declared"]["proven"], true);
     assert_eq!(stand_in::count("declare_programs"), 1);
 }
 
@@ -793,7 +798,7 @@ fn polls_keep_the_job_while_the_wallet_is_busy() {
     assert_eq!(stand_in::count("request_status") - before, 1);
     assert!(stand_in::slept().is_empty(), "a poll never sleeps in the module");
     // After a module restart (the signed claim no longer in memory): busy keeps the job.
-    let mut st = w.b.wstate();
+    let mut st = w.b.wstate().unwrap();
     st["relayed_jobs"][0]["phase"] = json!("relay");
     w.b.put_wstate(&st).unwrap();
     stand_in::script("request_status", vec![stand_in::busy()]);
@@ -855,7 +860,7 @@ fn a_busy_wallet_during_the_check_is_not_called_missing() {
     assert_eq!(v["ok"], true, "{v}");
     assert_eq!(v["wallet"]["needs"], "busy", "{v}");
     let cid = v["id"].as_str().unwrap().to_owned();
-    assert_eq!(w.b.relayed_claim_now(&cid, &json!({})).unwrap_err(), wallet::BUSY_TEXT);
+    assert_eq!(w.b.relayed_claim_now(&cid, &early()).unwrap_err(), wallet::BUSY_TEXT);
     let mut w = world("gone-check", 200);
     stand_in::script("granted_accounts", vec![Value::from(stand_in::UNREACHABLE)]);
     stand_in::answer("get_config", json!({}));
@@ -878,7 +883,7 @@ fn a_silent_wallet_never_holds_a_claim_job_for_good() {
     let (cid, _req) = ready(&mut w, true);
     stand_in::answer("propose_relayed_call", json!({ "request": "rel-1", "state": "pending" }));
     let jid = w.b.relayed_claim_now(&cid, &json!({})).unwrap()["id"].as_str().unwrap().to_owned();
-    let mut st = w.b.wstate();
+    let mut st = w.b.wstate().unwrap();
     st["relayed_jobs"][0]["started"] = json!(util::now_ms() - UNCERTAIN_MS - 1);
     w.b.put_wstate(&st).unwrap();
     stand_in::script("request_status", vec![Value::from(stand_in::NO_ANSWER)]);
@@ -892,7 +897,7 @@ fn a_silent_wallet_never_holds_a_claim_job_for_good() {
 fn the_names_app_builds_signs_and_submits_and_this_module_asks_no_wallet() {
     let mut w = world("embed", 200);
     wallet_connected(&w.claimer, true);
-    let cid = w.b.relayed_check_now(&w.file)["id"].as_str().unwrap().to_owned();
+    let cid = w.b.relayed_check_opts(&w.file, &early())["id"].as_str().unwrap().to_owned();
     stand_in::reset();
     let before = std::fs::read_to_string(w.b.data.join("wallet.json")).unwrap_or_default();
     // Build: exactly propose_relayed_call's input, the call the check built; no wallet, no state.
@@ -921,14 +926,14 @@ fn the_names_app_builds_signs_and_submits_and_this_module_asks_no_wallet() {
     let kept = std::fs::read_to_string(w.b.data.join("wallet.json")).unwrap();
     assert!(!kept.contains("aa11") && !kept.contains(&k));
     // Today's flow is untouched: its jobs are the bridge app's.
-    assert!(w.b.relayed_jobs().iter().all(|j| j["host"] == "names_app"));
+    assert!(w.b.relayed_jobs().unwrap().iter().all(|j| j["host"] == "names_app"));
 }
 
 #[test]
 fn a_busy_relay_asks_the_names_app_to_sign_again_never_the_wallet() {
     let mut w = world("embed-busy", 200);
     wallet_connected(&w.claimer, true);
-    let cid = w.b.relayed_check_now(&w.file)["id"].as_str().unwrap().to_owned();
+    let cid = w.b.relayed_check_opts(&w.file, &early())["id"].as_str().unwrap().to_owned();
     stand_in::reset();
     w.net.relay.lock().unwrap().push(Ok(json!({ "ok": false, "reason": "stale nonce: rebuild the claim and send it again", "retry": true })));
     let job = w.b.relayed_submit_now(&cid, "aa11").unwrap();
@@ -951,7 +956,7 @@ fn a_busy_relay_asks_the_names_app_to_sign_again_never_the_wallet() {
     // it even before the file is checked again.
     w.b.relayed.signed.clear();
     w.b.relayed.checks.clear();
-    let mut st = w.b.wstate();
+    let mut st = w.b.wstate().unwrap();
     st["relayed_jobs"][0]["phase"] = json!("relay");
     w.b.put_wstate(&st).unwrap();
     assert_eq!(status(&mut w.b, &jid)["needs"], "sign_again");
@@ -1016,12 +1021,19 @@ fn a_deposit_is_read_on_the_deployment_it_was_made_on_after_the_default_changed(
     // The default moves on.
     w.b.cfg.deployment = config::builtin("bridge-test-network-v3").unwrap();
     let s = w.b.receive_status_now(&id).unwrap();
-    // Claimable on its own bridge: the world's root and Config exist only under the v2 bridge, so a
-    // read on the current (v3) bridge would have said "final".
-    assert_eq!((s["stage"].as_str(), s["leaf"].as_u64()), (Some("claimable"), Some(2)), "{s}");
+    // Anchored on its own bridge (now waiting its random privacy delay): a read on the current
+    // (v3) bridge would have said "final". During the wait, text shows only the wait.
+    assert_eq!((s["stage"].as_str(), s["leaf"].as_u64()), (Some("waiting"), Some(2)), "{s}");
     assert_eq!(s["deployment"], json!({ "id": "bridge-test-network", "label": "bridge v2", "current": false, "network": "LEZ 0.4 · bridge test network" }));
-    assert!(s["text"].as_str().unwrap().contains("the bridge's relay pays the fee"), "the relay still serves its bridge: {s}");
-    let l = w.b.receives_now();
+    assert!(s["text"].as_str().unwrap().contains("Waiting (privacy), ready at") && !s["text"].as_str().unwrap().contains("Arrived:"), "{s}");
+    // Once the wait has passed (claim_after in the past), the claimable text shows the relay status.
+    let mut dep_past = w.b.store().deposit(&id).unwrap();
+    dep_past["claim_after"] = json!(1);
+    w.b.store().put_deposit(dep_past).unwrap();
+    let s_ready = w.b.receive_status_now(&id).unwrap();
+    assert_eq!((s_ready["stage"].as_str(), s_ready["leaf"].as_u64()), (Some("claimable"), Some(2)), "{s_ready}");
+    assert!(s_ready["text"].as_str().unwrap().contains("the bridge's relay pays the fee"), "the relay still serves its bridge: {s_ready}");
+    let l = w.b.receives_now().unwrap();
     assert_eq!((l["receives"][0]["deployment"]["label"].as_str(), l["receives"][0]["deployment"]["current"].as_bool()), (Some("bridge v2"), Some(false)), "{l}");
     assert!(l["receives"][0]["deployment_problem"].is_null());
     // The claim file of that deposit is checked on its own deployment too: the same check as before.
@@ -1056,7 +1068,7 @@ fn a_deposit_with_no_deployment_kept_is_not_guessed() {
     assert_eq!(s["reads"], json!({ "sepolia": 0, "lez": 0 }));
     assert_eq!(w.net.calls.lock().unwrap().len(), calls_before, "nothing read on LEZ");
     assert!(s["text"].as_str().unwrap().contains("Recover"), "{s}");
-    let l = w.b.receives_now();
+    let l = w.b.receives_now().unwrap();
     assert!(l["receives"][0]["deployment"].is_null());
     assert!(l["receives"][0]["deployment_problem"].as_str().unwrap().contains("older build"), "{l}");
     // Its claim check is refused the same way, not run against the current deployment.
@@ -1076,8 +1088,10 @@ fn receive_status_follows_a_deposit_from_the_vault_to_claimable_and_claimed_with
     let id = stored_receive(&mut w);
     stand_in::reset();
     let s = w.b.receive_status_now(&id).unwrap();
-    assert_eq!((s["stage"].as_str(), s["leaf"].as_u64(), s["claim"].as_str()), (Some("claimable"), Some(2), Some("relayed")), "{s}");
-    assert!(s["text"].as_str().unwrap().starts_with("Arrived: 0.01 ETH is ready to claim"));
+    assert_eq!((s["stage"].as_str(), s["leaf"].as_u64(), s["claim"].as_str()), (Some("waiting"), Some(2), Some("relayed")), "{s}");
+    assert!(s["text"].as_str().unwrap().contains("Waiting (privacy), ready at"));
+    assert!(!s["text"].as_str().unwrap().contains("Arrived:"), "during wait show only the wait: {s}");
+    assert!(!s["text"].as_str().unwrap().contains("ready to claim"), "during wait do not say ready to claim: {s}");
     assert_eq!(s["reads"], json!({ "sepolia": 4, "lez": 3 }), "first poll: logs read, the Config once, one root, the nullifier");
     let s = w.b.receive_status_now(&id).unwrap();
     assert_eq!(s["reads"], json!({ "sepolia": 3, "lez": 2 }), "next polls: no log read while the count is the same; the Config cached");
@@ -1144,7 +1158,7 @@ fn a_wallet_made_deposit_is_checked_from_app_secret_with_the_same_reply_as_its_c
 fn receives_lists_the_last_known_stage_and_config_names_the_features() {
     let mut w = world("receives", 200);
     let id = stored_receive(&mut w);
-    let l = w.b.receives_now();
+    let l = w.b.receives_now().unwrap();
     assert_eq!((l["receives"][0]["id"].as_str(), l["receives"][0]["stage"].as_str(), l["receives"][0]["amount_text"].as_str()), (Some(id.as_str()), Some("unknown"), Some("0.01 ETH")), "{l}");
     // Each row and each status carry the compare object of the stored commitment (no extra read).
     let c = util::hex32(l["receives"][0]["commitment"].as_str().unwrap()).unwrap();
@@ -1152,12 +1166,12 @@ fn receives_lists_the_last_known_stage_and_config_names_the_features() {
     assert_eq!(l["receives"][0]["compare"]["words"].as_array().unwrap().len(), 4);
     let st = w.b.receive_status_now(&id).unwrap();
     assert_eq!(st["compare"], crate::compare::json(&c));
-    let l = w.b.receives_now();
-    assert_eq!((l["receives"][0]["stage"].as_str(), l["receives"][0]["claim"].as_str(), l["receives"][0]["leaf"].as_u64()), (Some("claimable"), Some("relayed"), Some(2)), "{l}");
+    let l = w.b.receives_now().unwrap();
+    assert_eq!((l["receives"][0]["stage"].as_str(), l["receives"][0]["claim"].as_str(), l["receives"][0]["leaf"].as_u64()), (Some("waiting"), Some("relayed"), Some(2)), "{l}");
     let bridge = util::lez_account(BRIDGE).unwrap();
     w.net.accounts.lock().unwrap().insert(lez::b58(&lez::pda(&bridge, &lez::nullifier_seed(&claim_nullifier_pre_fix(&w.k)))), json!({ "data": { "actor_states": { BRIDGE: [1] } } }));
     w.b.receive_status_now(&id).unwrap();
-    let l = w.b.receives_now();
+    let l = w.b.receives_now().unwrap();
     assert_eq!((l["receives"][0]["stage"].as_str(), l["receives"][0]["claimed"].as_bool()), (Some("claimed"), Some(true)));
     assert_eq!(w.b.store().deposit(&id).unwrap()["claimed"], true);
     let c: Value = serde_json::from_str(&w.b.config()).unwrap();
@@ -1177,7 +1191,173 @@ fn a_claim_into_an_account_not_given_asks_the_wallet_to_add_it_when_it_can() {
     wallet_connected(&w.claimer, false);
     stand_in::answer("get_config", json!({ "names_network": "lez-0.4", "zone": { "channel": CHANNEL }, "features": ["request_access_with", "grant_add_account"] }));
     stand_in::answer("request_access_with", json!({ "request": "add-7", "kind": "connect", "state": "pending" }));
-    let r = w.b.relayed_claim_now(&cid, &json!({})).unwrap();
+    let r = w.b.relayed_claim_now(&cid, &early()).unwrap();
     assert_eq!((r["needs"].as_str(), r["request"]["request"].as_str()), (Some("public_account"), Some("add-7")), "{r}");
     assert_eq!(stand_in::count("request_access"), 0);
+}
+
+/// R8: without a developer CLI, Names mode reads the bridge config natively over LEZ RPC so the
+/// token source can be proposed.
+#[test]
+fn names_mode_proposes_token_source_natively_without_cli() {
+    let mut w = world("r8-native-token-source", 200);
+    assert!(w.b.cfg.cli.is_none());
+    stand_in::reset();
+    stand_in::answer("granted_accounts", json!({ "connected": true, "accounts": [{ "account": "Private/2if1EJVcZwFT3oXxF4uewB2mk2XDXpmCWwTtBwUQ6HUC", "account_kind": "private" }] }));
+    stand_in::answer("token_sources", json!([]));
+    stand_in::answer("propose_token_source", json!({ "request": "ts-native-1", "state": "pending" }));
+    let reply: Value = serde_json::from_str(&w.b.wallet_status()).unwrap();
+    assert_eq!(reply["success"], true, "{reply}");
+    let s = &reply["value"];
+    assert!(s["token_source"]["problem"].is_null(), "{s}");
+    assert_eq!(s["token_source"]["accepted"], false);
+    assert_eq!(s["token_source"]["request"]["request"], "ts-native-1");
+    assert_eq!(s["needs"], "token_source");
+    assert_eq!(stand_in::count("propose_token_source"), 1);
+}
+
+/// L4: when a deployment has no LEZ RPC (and no developer CLI is set), Names-mode `show_json`
+/// names the missing LEZ RPC, not the `lez-bridge` program.
+#[test]
+fn names_mode_show_json_without_lez_rpc_names_the_missing_lez_rpc() {
+    let mut w = world("l4-no-lez-rpc", 200);
+    w.b.cfg.cli = None;
+    w.b.cfg.deployment.lez_rpc.clear();
+    w.b.relayed.rpc_override = None;
+    stand_in::reset();
+    stand_in::answer("granted_accounts", json!({ "connected": true, "accounts": [{ "account": "Private/2if1EJVcZwFT3oXxF4uewB2mk2XDXpmCWwTtBwUQ6HUC", "account_kind": "private" }] }));
+    stand_in::answer("token_sources", json!([]));
+    let reply: Value = serde_json::from_str(&w.b.wallet_status()).unwrap();
+    assert_eq!(reply["success"], true, "{reply}");
+    let prob = reply["value"]["token_source"]["problem"].as_str().expect("problem reported");
+    assert!(prob.contains("LEZ RPC"), "expected missing LEZ RPC message, got: {prob}");
+    assert!(!prob.contains("lez-bridge"), "must not blame lez-bridge program: {prob}");
+}
+
+#[test]
+fn relayed_claim_check_returns_reading_mid_scan_not_eth_unreachable() {
+    struct SlowEth {
+        logs: Vec<Value>,
+        finalized: u64,
+        latest: u64,
+        delay: Arc<Mutex<std::time::Duration>>,
+    }
+    impl EthSource for SlowEth {
+        fn describe(&self) -> String { "slow Sepolia".into() }
+        fn call(&self, _to: &[u8; 20], data: &[u8]) -> Result<Vec<u8>, String> {
+            assert_eq!(&data[..4], &util::selector("depositCount()"));
+            Ok(eth::word_u64(self.logs.len() as u64).to_vec())
+        }
+        fn block(&self, tag: &str) -> Result<eth::BlockInfo, String> {
+            let n = if tag == "finalized" { self.finalized } else { self.latest };
+            Ok(eth::BlockInfo { number: n, hash: format!("0x{:064x}", n), timestamp: 1_800_000_000 })
+        }
+        fn block_by_hash(&self, _: &str) -> Result<Option<eth::BlockInfo>, String> { Ok(None) }
+        fn logs(&self, _a: &[u8; 20], _t: &[u8; 32], from: u64, to: u64) -> Result<Vec<Value>, String> {
+            let d = *self.delay.lock().unwrap();
+            if !d.is_zero() {
+                std::thread::sleep(d);
+            }
+            if to - from + 1 > 50 {
+                return Err("mock refused eth_getLogs: maximum 50 blocks".into());
+            }
+            Ok(self
+                .logs
+                .iter()
+                .filter(|l| {
+                    let b = u64::from_str_radix(l["blockNumber"].as_str().unwrap().trim_start_matches("0x"), 16).unwrap();
+                    b >= from && b <= to
+                })
+                .cloned()
+                .collect())
+        }
+        fn code_len(&self, _: &[u8; 20]) -> Result<usize, String> { Ok(0) }
+        fn chain_id(&self) -> Result<u64, String> { Ok(11_155_111) }
+    }
+
+    let mut w = world("r3-mid-scan", 200);
+    // Rebuild logs at BASE + 100..=103 so 50-block chunks take >1 chunk to reach them.
+    let d = w.b.deployment().clone();
+    let cfg = util::hex32(&d.cfg_id).unwrap();
+    let claimer_b = util::lez_account(&w.claimer).unwrap();
+    let c = wallet::deposit_commitment(&w.k, &claimer_b, &[0; 20], 10u128.pow(16), &cfg);
+    let others: Vec<[u8; 32]> = (0..3u8).map(|i| sha256(&[b"other", &[i]])).collect();
+    let commitments = [others[0], others[1], c, others[2]];
+    let leaves: Vec<[u8; 32]> = commitments.iter().map(|x| store::deposit_leaf(&cfg, &[0; 20], 10u128.pow(16), x)).collect();
+    let mut logs = Vec::new();
+    for j in 0..4 {
+        let path = merkle_path(&leaves[..=j], j);
+        let root = merkle_root(&leaves[j], j as u64, &path);
+        logs.push(log(&commitments[j], j as u64, &root, BASE + 100 + j as u64));
+    }
+    let delay = Arc::new(Mutex::new(std::time::Duration::from_millis(20)));
+    w.b.eth_override = Some(Box::new(SlowEth { logs, finalized: BASE + 200, latest: BASE + 210, delay: delay.clone() }));
+    w.b.relayed.log_reader.budget_override = Some(std::time::Duration::from_millis(15));
+
+    let first = w.b.relayed_check_now(&w.file);
+    assert_eq!(first["ok"], false, "{first}");
+    assert!(first["reading"].is_object(), "expected reading progress: {first}");
+    assert!(first["error"].is_null(), "must NOT wrap mid-scan as eth_unreachable error: {first}");
+    assert!(!first.to_string().contains("eth_unreachable"), "{first}");
+
+    *delay.lock().unwrap() = std::time::Duration::ZERO;
+    w.b.relayed.log_reader.budget_override = Some(std::time::Duration::from_secs(8));
+    let second = w.b.relayed_check_now(&w.file);
+    assert_eq!(second["ok"], true, "{second}");
+    assert!(second["reading"].is_null(), "{second}");
+    assert_eq!(second["deposit"]["leaf_index"], 2);
+}
+
+#[test]
+fn names_mode_show_json_prefers_deployment_lez_rpc_over_configured_cli() {
+    let mut w = world("r3-show-json-rpc-first", 200);
+    // Configure a CLI that fails if ever invoked for `show`.
+    let fake_cli = w._dir.join("failing-lez-bridge");
+    let fake_wallet = w._dir.join("fake-wallet");
+    std::fs::create_dir_all(&fake_wallet).unwrap();
+    std::fs::write(fake_wallet.join("storage.json"), "{}").unwrap();
+    std::fs::write(&fake_cli, "#!/bin/sh\nif [ \"$1\" = \"--help\" ]; then echo \"--json\"; exit 0; fi\necho \"CLI MUST NOT BE CALLED\" >&2\nexit 1\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&fake_cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+    w.b.cfg.cli = Some(fake_cli.display().to_string());
+    w.b.cfg.wallet_dir = Some(fake_wallet.display().to_string());
+    assert!(!w.b.cfg.deployment.lez_rpc.is_empty());
+
+    stand_in::reset();
+    stand_in::answer("granted_accounts", json!({ "connected": true, "accounts": [{ "account": "Private/2if1EJVcZwFT3oXxF4uewB2mk2XDXpmCWwTtBwUQ6HUC", "account_kind": "private" }] }));
+    stand_in::answer("token_sources", json!([]));
+    stand_in::answer("propose_token_source", json!({ "request": "ts-rpc-first", "state": "pending" }));
+    let reply: Value = serde_json::from_str(&w.b.wallet_status()).unwrap();
+    assert_eq!(reply["success"], true, "{reply}");
+    let s = &reply["value"];
+    assert!(s["token_source"]["problem"].is_null(), "expected native LEZ RPC to be preferred over CLI: {s}");
+    assert_eq!(s["token_source"]["request"]["request"], "ts-rpc-first");
+    assert_eq!(stand_in::count("propose_token_source"), 1);
+}
+
+#[test]
+fn r34_item9_relayed_normal_path_with_delay_past_ready_at() {
+    let clock = crate::retry::clock::FakeClock::new(1_750_300_000_000);
+    let mut w = world("r34-rel-norm", 200);
+    wallet_connected(&w.claimer, true);
+
+    // Check WITHOUT claim_early: draws claim_after, blocks build/submit/claim before ready_at.
+    let chk = w.b.relayed_check_now(&w.file);
+    assert_eq!(chk["ok"], true, "{chk}");
+    let cid = chk["id"].as_str().unwrap().to_owned();
+    let ready_at = chk["claim_after"].as_u64().expect("claim_after drawn");
+    assert_eq!(chk["claim_delay"]["override_recorded"], false);
+    assert!(w.b.relayed_build_now(&cid).unwrap_err().contains("random privacy delay"));
+    assert!(w.b.relayed_submit_now(&cid, "aa11").unwrap_err().contains("random privacy delay"));
+
+    // Advance FakeClock past ready_at -> build & submit succeed WITHOUT any claim_early override!
+    clock.advance_s(ready_at.saturating_sub(crate::delay::now_s()) + 1);
+    let built = w.b.relayed_build_now(&cid).unwrap();
+    assert_eq!(built["check"], cid);
+    w.net.relay.lock().unwrap().push(Ok(json!({ "ok": true, "tx_hash": "cd".repeat(32) })));
+    let job = w.b.relayed_submit_now(&cid, "0xaa11").unwrap();
+    assert_eq!(job["phase"], "confirm", "{job}");
+    let parsed_file: Value = serde_json::from_str(&w.file).unwrap();
+    let dep_id = store::deposit_id(parsed_file["commitment"].as_str().unwrap());
+    assert!(!crate::delay::get_deposit_claim_delay(&w.b.store(), &dep_id).unwrap().unwrap().early_override);
 }

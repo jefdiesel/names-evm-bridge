@@ -43,6 +43,8 @@ pub const BUSY_BACKOFF_MS: [u64; 4] = [2_000, 4_000, 6_000, 8_000];
 /// No new attempt starts later than this after the first (each busy answer itself takes up to
 /// 15 s, so in practice two or three attempts).
 pub const BUSY_CAP_MS: u64 = 30_000;
+/// How long an unreachable Names Wallet is remembered before asking the SDK again (ms).
+pub const UNREACHABLE_COOLDOWN_MS: u64 = 30_000;
 
 /// What the person reads when the wallet stayed busy past the cap.
 pub const BUSY_TEXT: &str = "Your Names Wallet is busy; nothing was sent; try again.";
@@ -101,16 +103,67 @@ fn wait_for(method: &str) -> Duration {
     }
 }
 
+/// Outcome of a single raw SDK call before `decode`: the caller-visible [`Fail`] plus whether
+/// the failure means the `names` module itself isn't there (starts the 30 s cooldown).
+#[derive(Debug, Clone, PartialEq)]
+struct RawFail {
+    fail: Fail,
+    wallet_absent: bool,
+}
+
+impl RawFail {
+    fn absent(fail: Fail) -> Self {
+        Self { fail, wallet_absent: true }
+    }
+    fn no_cooldown(fail: Fail) -> Self {
+        Self { fail, wallet_absent: false }
+    }
+}
+
+/// Maps a `logos_rust_sdk::LogosError` to [`RawFail`].
+///
+/// Only failures saying the `names` module isn't there (`no listener`, `object_unavailable`,
+/// `Module not connected`, `Module source unavailable`) start the 30 s cooldown. A running wallet
+/// without a method (`Method not found`), `call_failed`, and pre-send SDK refusals (bad timeout,
+/// bad string, no client) still report the same [`Fail`] to callers without starting the cooldown.
+fn classify_sdk_error(err: logos_rust_sdk::LogosError) -> RawFail {
+    match err {
+        logos_rust_sdk::LogosError::PluginCallFailed { message, .. } => classify_transport_fail(&message),
+        // Refused before anything was sent (bad timeout, bad string, no client):
+        // says nothing about whether the wallet is there.
+        _ => RawFail::no_cooldown(Fail::Unreachable),
+    }
+}
+
 /// One call, no retry: the raw answer, or why there is none.
 #[cfg(not(test))]
-fn call_raw(method: &str, args: &Value) -> Result<Value, Fail> {
-    use logos_rust_sdk::{LogosError, LogosModuleSDK};
+fn call_raw(method: &str, args: &Value) -> Result<Value, RawFail> {
+    use logos_rust_sdk::LogosModuleSDK;
     match LogosModuleSDK::new().plugin("names").call_json_with_timeout(method, args, wait_for(method)) {
         Ok(v) => Ok(v),
-        Err(LogosError::PluginCallFailed { message, .. }) => Err(transport_fail(&message)),
-        // Refused before anything was sent (bad timeout, bad string, no client).
-        Err(_) => Err(Fail::Unreachable),
+        Err(e) => Err(classify_sdk_error(e)),
     }
+}
+
+/// Classifies a `PluginCallFailed` error string into [`Fail`] plus whether the wallet isn't there.
+fn classify_transport_fail(message: &str) -> RawFail {
+    let parsed = serde_json::from_str::<Value>(message).ok();
+    let code = parsed.as_ref().and_then(|v| v["code"].as_str());
+    let msg = parsed.as_ref().and_then(|v| v["message"].as_str()).unwrap_or(message);
+    let said = code.unwrap_or(message);
+    if ["object_unavailable", "Module not connected", "Module source unavailable", "no listener"]
+        .iter()
+        .any(|c| said.contains(c) || msg.contains(c))
+    {
+        return RawFail::absent(Fail::Unreachable);
+    }
+    if ["call_failed", "Method not found"].iter().any(|c| said.contains(c)) {
+        return RawFail::no_cooldown(Fail::Unreachable);
+    }
+    if code.is_none() && !message.trim().is_empty() && !message.starts_with("lp_invoke failed") && !message.contains("timeout") && !message.contains("timed out") {
+        return RawFail::no_cooldown(Fail::Refused { error: message.to_owned(), code: None });
+    }
+    RawFail::no_cooldown(Fail::NoAnswer)
 }
 
 /// The SDK's error text for a failed `lp_invoke` carries the protocol's `{code, message, origin}`
@@ -120,15 +173,7 @@ fn call_raw(method: &str, args: &Value) -> Result<Value, Fail> {
 /// A provider that ran and rejected the call (the SDK's dispatch-rejection fold, e.g. a method an
 /// older Names doesn't have) gives its plain message, not that JSON: a refusal, not taken.
 pub fn transport_fail(message: &str) -> Fail {
-    let code = serde_json::from_str::<Value>(message).ok().and_then(|v| v["code"].as_str().map(str::to_owned));
-    let said = code.as_deref().unwrap_or(message);
-    if ["object_unavailable", "call_failed", "Module not connected", "Module source unavailable", "Method not found"].iter().any(|c| said.contains(c)) {
-        return Fail::Unreachable;
-    }
-    if code.is_none() && !message.trim().is_empty() && !message.starts_with("lp_invoke failed") && !message.contains("timeout") && !message.contains("timed out") {
-        return Fail::Refused { error: message.to_owned(), code: None };
-    }
-    Fail::NoAnswer
+    classify_transport_fail(message).fail
 }
 
 /// The answer as a value: JSON text parsed (up to twice: Basecamp may serialise it again),
@@ -174,7 +219,65 @@ pub fn names(method: &str, args: Value) -> Result<Value, String> {
     names_try(method, args).map_err(|f| f.text())
 }
 
+#[cfg(not(test))]
+mod unreachable_mem {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static UNTIL_MS: AtomicU64 = AtomicU64::new(0);
+
+    pub fn is_active(now: u64) -> bool {
+        let until = UNTIL_MS.load(Ordering::Relaxed);
+        until != 0 && now < until
+    }
+
+    pub fn remember(until: u64) {
+        UNTIL_MS.store(until.max(1), Ordering::Relaxed);
+    }
+
+    pub fn clear() {
+        UNTIL_MS.store(0, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod unreachable_mem {
+    use std::cell::Cell;
+
+    thread_local! {
+        static UNTIL_MS: Cell<Option<u64>> = const { Cell::new(None) };
+    }
+
+    pub fn is_active(now: u64) -> bool {
+        UNTIL_MS.with(|u| u.get().is_some_and(|until| now < until))
+    }
+
+    pub fn remember(until: u64) {
+        UNTIL_MS.with(|u| u.set(Some(until)));
+    }
+
+    pub fn clear() {
+        UNTIL_MS.with(|u| u.set(None));
+    }
+}
+
+/// Forgets any remembered "Names Wallet unreachable" cooldown so the next call asks the SDK again
+/// (called before the person's own Connect and Check now actions, and on any successful call).
+pub fn clear_unreachable() {
+    unreachable_mem::clear();
+}
+
+fn is_unreachable_now() -> bool {
+    unreachable_mem::is_active(clock::now_ms())
+}
+
+fn remember_unreachable() {
+    unreachable_mem::remember(clock::now_ms().saturating_add(UNREACHABLE_COOLDOWN_MS));
+}
+
 fn names_inner(method: &str, args: &Value, retry: bool, plain_ok: bool) -> Result<Value, Fail> {
+    if is_unreachable_now() {
+        return Err(Fail::Unreachable);
+    }
     let start = clock::now_ms();
     let mut attempt = 0usize;
     loop {
@@ -182,9 +285,17 @@ fn names_inner(method: &str, args: &Value, retry: bool, plain_ok: bool) -> Resul
         let raw = call_raw(method, args);
         #[cfg(test)]
         let raw = stand_in::raw(method, args);
-        let out = raw.and_then(|a| decode(a, plain_ok));
+        let out = raw.and_then(|a| decode(a, plain_ok).map_err(RawFail::no_cooldown));
         match out {
-            Err(Fail::Busy) if retry => {
+            Ok(v) => {
+                clear_unreachable();
+                return Ok(v);
+            }
+            Err(RawFail { fail, wallet_absent: true }) => {
+                remember_unreachable();
+                return Err(fail);
+            }
+            Err(RawFail { fail: Fail::Busy, .. }) if retry => {
                 let wait = BUSY_BACKOFF_MS[attempt.min(BUSY_BACKOFF_MS.len() - 1)];
                 if clock::now_ms().saturating_sub(start) + wait > BUSY_CAP_MS {
                     return Err(Fail::Busy);
@@ -192,7 +303,7 @@ fn names_inner(method: &str, args: &Value, retry: bool, plain_ok: bool) -> Resul
                 clock::sleep_ms(wait);
                 attempt += 1;
             }
-            other => return other,
+            Err(RawFail { fail, .. }) => return Err(fail),
         }
     }
 }
@@ -244,7 +355,7 @@ pub mod stand_in {
         pub static CALL_MS: RefCell<u64> = const { RefCell::new(0) };
     }
 
-    pub fn raw(method: &str, args: &Value) -> Result<Value, super::Fail> {
+    pub(super) fn raw(method: &str, args: &Value) -> Result<Value, super::RawFail> {
         ASKED.with(|a| a.borrow_mut().push((method.to_owned(), args.clone())));
         let _ = super::wait_for(method);
         let took = CALL_MS.with(|c| *c.borrow());
@@ -253,12 +364,41 @@ pub mod stand_in {
         let answer = scripted
             .or_else(|| HANDLERS.with(|h| h.borrow().get(method).map(|f| f(args))))
             .or_else(|| ANSWERS.with(|a| a.borrow().get(method).cloned()))
-            .ok_or_else(|| super::Fail::Refused { error: format!("stand-in names: nothing set for {method}: Method not found"), code: None })?;
+            .ok_or_else(|| super::RawFail::no_cooldown(super::Fail::Refused { error: format!("stand-in names: nothing set for {method}: Method not found"), code: None }))?;
+        if let Some(msg) = answer.get("__stand_in_transport_err__").and_then(Value::as_str) {
+            return Err(super::classify_sdk_error(logos_rust_sdk::LogosError::PluginCallFailed {
+                plugin: "names".into(),
+                method: method.to_owned(),
+                message: msg.to_owned(),
+            }));
+        }
+        if let Some(kind) = answer.get("__stand_in_pre_send_err__").and_then(Value::as_str) {
+            let err = match kind {
+                "invalid_timeout" => logos_rust_sdk::LogosError::InvalidTimeout {
+                    timeout: std::time::Duration::ZERO,
+                    reason: "shorter than 1ms".into(),
+                },
+                "json" => logos_rust_sdk::LogosError::JsonError("bad json".into()),
+                _ => logos_rust_sdk::LogosError::Other("Failed to create protocol client for names".into()),
+            };
+            return Err(super::classify_sdk_error(err));
+        }
         match answer.as_str() {
-            Some(NO_ANSWER) => Err(super::Fail::NoAnswer),
-            Some(UNREACHABLE) => Err(super::Fail::Unreachable),
+            Some(NO_ANSWER) => Err(super::RawFail::no_cooldown(super::Fail::NoAnswer)),
+            Some(UNREACHABLE) => Err(super::RawFail::absent(super::Fail::Unreachable)),
             _ => Ok(answer),
         }
+    }
+
+    /// Scripted: SDK `PluginCallFailed` with `message`, classified through the production path.
+    pub fn transport_err(message: &str) -> Value {
+        json!({ "__stand_in_transport_err__": message })
+    }
+
+    /// Scripted: SDK pre-send refusal (`InvalidTimeout`, `JsonError`, or `Other` / no client),
+    /// classified through the production path.
+    pub fn pre_send_err(kind: &str) -> Value {
+        json!({ "__stand_in_pre_send_err__": kind })
     }
 
     pub fn ask(method: &str, args: Value) -> Result<Value, String> {
@@ -289,6 +429,10 @@ pub mod stand_in {
         CALL_MS.with(|c| *c.borrow_mut() = ms);
     }
 
+    pub fn advance_ms(ms: u64) {
+        CLOCK.with(|c| *c.borrow_mut() += ms);
+    }
+
     pub fn slept() -> Vec<u64> {
         SLEPT.with(|s| s.borrow().clone())
     }
@@ -299,6 +443,10 @@ pub mod stand_in {
 
     pub fn answer(method: &str, value: Value) {
         ANSWERS.with(|a| a.borrow_mut().insert(method.to_owned(), json!({ "success": true, "value": value, "error": null })));
+    }
+
+    pub fn has_answers() -> bool {
+        ANSWERS.with(|a| !a.borrow().is_empty())
     }
 
     pub fn refuse_with_code(method: &str, error: &str, code: &str) {
@@ -327,6 +475,8 @@ pub mod stand_in {
         SLEPT.with(|s| s.borrow_mut().clear());
         CALL_MS.with(|c| *c.borrow_mut() = 0);
         super::forget_features();
+        super::clear_unreachable();
+        crate::lez::reset_receipt_unsupported();
     }
 }
 
@@ -378,9 +528,18 @@ pub fn request_access(reason: &str, account: Option<&str>) -> Result<Value, Fail
     // Asked directly: Names doesn't list its features to other apps (names_has), and a wallet
     // without the method refuses it or doesn't dispatch it, which falls back below.
     if let Some(account) = account {
+        if is_unreachable_now() {
+            return Err(Fail::Unreachable);
+        }
         match names_try(ACCESS_WITH, json!([reason, json!({ "account_hint": account }).to_string()])) {
             Ok(v) => return Ok(v),
-            Err(Fail::Refused { .. } | Fail::Unreachable) => {}
+            Err(Fail::Refused { .. }) => {}
+            Err(Fail::Unreachable) => {
+                // An older running wallet without `request_access_with` fails dispatch as
+                // Unreachable ("Method not found"): let the plain `request_access` fallback try
+                // once; if the wallet itself is gone, that call records the 30 s cooldown.
+                clear_unreachable();
+            }
             Err(f) => return Err(f),
         }
     }
@@ -754,6 +913,7 @@ mod tests {
         assert!(e.contains("isn't reachable") && !e.contains("busy"), "{e}");
         assert_eq!(stand_in::count("granted_accounts"), 1);
         // No answer at all is never retried here (it may have been taken).
+        stand_in::reset();
         stand_in::script("propose_relayed_call", vec![Value::from(stand_in::NO_ANSWER)]);
         assert_eq!(names_try("propose_relayed_call", json!([])), Err(Fail::NoAnswer));
         assert_eq!(stand_in::count("propose_relayed_call"), 1);
@@ -803,5 +963,135 @@ mod tests {
         assert_eq!((done["state"].as_str(), done["result"]["tx"].as_str()), (Some("done"), Some("abc")));
         let rejected = job_view(&rec, Some(&json!({ "state": "rejected" })), 5000);
         assert_eq!(rejected["state"], "cancelled");
+    }
+
+    #[test]
+    fn unreachable_is_remembered_for_30s_cleared_by_success_and_never_set_by_no_answer_or_busy() {
+        // Two calls in a row while unreachable make only one raw call.
+        stand_in::reset();
+        stand_in::script("granted_accounts", vec![Value::from(stand_in::UNREACHABLE), Value::from(stand_in::UNREACHABLE)]);
+        stand_in::answer("get_config", json!({ "names_network": "lez-0.4" }));
+        assert_eq!(names_try("granted_accounts", json!([])), Err(Fail::Unreachable));
+        assert_eq!(names_try("granted_accounts", json!([])), Err(Fail::Unreachable));
+        assert_eq!(names_once("request_status", json!(["r-1"])), Err(Fail::Unreachable));
+        assert!(names_config().is_err());
+        assert_eq!(stand_in::asked().len(), 1, "within 30 s, subsequent calls must not call the SDK");
+
+        // Just before 30 s: still remembered, still 1 raw call.
+        stand_in::advance_ms(UNREACHABLE_COOLDOWN_MS - 1);
+        assert_eq!(names_try("granted_accounts", json!([])), Err(Fail::Unreachable));
+        assert_eq!(stand_in::asked().len(), 1);
+
+        // At 30 s: makes a new raw call (pops the second UNREACHABLE and starts a new 30 s window).
+        stand_in::advance_ms(1);
+        assert_eq!(names_try("granted_accounts", json!([])), Err(Fail::Unreachable));
+        assert_eq!(stand_in::asked().len(), 2);
+
+        // After another 30 s: makes a new raw call; a success clears the memory.
+        stand_in::advance_ms(UNREACHABLE_COOLDOWN_MS);
+        stand_in::answer("granted_accounts", json!({ "connected": true, "accounts": [] }));
+        assert!(names_try("granted_accounts", json!([])).is_ok());
+        assert_eq!(stand_in::asked().len(), 3);
+        // After a success, another call runs immediately without cooldown.
+        assert!(names_try("granted_accounts", json!([])).is_ok());
+        assert_eq!(stand_in::asked().len(), 4);
+
+        // Clearing manually (used by Connect / Check now) bypasses the 30 s cooldown immediately,
+        // and a success clears it for following calls too.
+        stand_in::reset();
+        stand_in::script("granted_accounts", vec![Value::from(stand_in::UNREACHABLE)]);
+        assert_eq!(names_try("granted_accounts", json!([])), Err(Fail::Unreachable));
+        assert_eq!(stand_in::asked().len(), 1);
+        clear_unreachable();
+        stand_in::answer("granted_accounts", json!({ "connected": false, "accounts": [] }));
+        assert!(names_try("granted_accounts", json!([])).is_ok());
+        assert_eq!(stand_in::asked().len(), 2);
+
+        // Fail::NoAnswer is never remembered.
+        stand_in::reset();
+        stand_in::script("granted_accounts", vec![Value::from(stand_in::NO_ANSWER), Value::from(stand_in::NO_ANSWER)]);
+        assert_eq!(names_try("granted_accounts", json!([])), Err(Fail::NoAnswer));
+        assert_eq!(names_try("granted_accounts", json!([])), Err(Fail::NoAnswer));
+        assert_eq!(stand_in::count("granted_accounts"), 2);
+
+        // Fail::Busy is never remembered (neither names_once nor names_try past cap).
+        stand_in::reset();
+        stand_in::script("request_status", vec![stand_in::busy(), stand_in::busy()]);
+        assert_eq!(names_once("request_status", json!(["r-1"])), Err(Fail::Busy));
+        assert_eq!(names_once("request_status", json!(["r-1"])), Err(Fail::Busy));
+        assert_eq!(stand_in::count("request_status"), 2);
+
+        stand_in::reset();
+        stand_in::call_ms(15_000);
+        stand_in::handle("declare_programs", |_| stand_in::busy());
+        assert_eq!(names_try("declare_programs", json!(["[]", "why"])), Err(Fail::Busy));
+        let before = stand_in::asked().len();
+        stand_in::answer("granted_accounts", json!({ "connected": true, "accounts": [] }));
+        assert!(names_try("granted_accounts", json!([])).is_ok());
+        assert_eq!(stand_in::asked().len(), before + 1);
+    }
+
+    #[test]
+    fn cooldown_starts_only_when_the_wallet_is_absent() {
+        // "Method not found" on one method, then another method right after, still reaches the SDK.
+        stand_in::reset();
+        stand_in::script("declare_programs", vec![stand_in::transport_err("Method not found")]);
+        stand_in::answer("granted_accounts", json!({ "connected": true, "accounts": [] }));
+        assert_eq!(names_try("declare_programs", json!(["[]", "why"])), Err(Fail::Unreachable));
+        assert_eq!(stand_in::asked().len(), 1);
+        assert!(names_try("granted_accounts", json!([])).is_ok());
+        assert_eq!(stand_in::asked().len(), 2, "Method not found must not silence following calls");
+
+        // Same via add_account on an older running wallet lacking request_access_with.
+        stand_in::reset();
+        stand_in::script("request_access_with", vec![stand_in::transport_err("Method not found")]);
+        stand_in::answer("granted_accounts", json!({ "connected": true, "accounts": [] }));
+        assert!(add_account("why", "Public/abc").unwrap_err().contains("take this app's access back"));
+        assert_eq!(stand_in::asked().len(), 1);
+        assert!(names_try("granted_accounts", json!([])).is_ok());
+        assert_eq!(stand_in::asked().len(), 2);
+
+        // `call_failed` does not start the cooldown.
+        stand_in::reset();
+        stand_in::script("token_sources", vec![stand_in::transport_err(r#"{"code":"call_failed","message":"dispatch error","origin":"names"}"#)]);
+        stand_in::answer("granted_accounts", json!({ "connected": true, "accounts": [] }));
+        assert_eq!(names_try("token_sources", json!([])), Err(Fail::Unreachable));
+        assert_eq!(stand_in::asked().len(), 1);
+        assert!(names_try("granted_accounts", json!([])).is_ok());
+        assert_eq!(stand_in::asked().len(), 2, "call_failed must not start the cooldown");
+
+        // Pre-send SDK refusals (bad timeout, json error, no client) do not start the cooldown.
+        for kind in ["invalid_timeout", "json", "no_client"] {
+            stand_in::reset();
+            stand_in::script("cancel_request", vec![stand_in::pre_send_err(kind)]);
+            stand_in::answer("granted_accounts", json!({ "connected": true, "accounts": [] }));
+            assert_eq!(names_try("cancel_request", json!(["r-1"])), Err(Fail::Unreachable));
+            assert_eq!(stand_in::asked().len(), 1);
+            assert!(names_try("granted_accounts", json!([])).is_ok());
+            assert_eq!(stand_in::asked().len(), 2, "pre-send refusal ({kind}) must not start the cooldown");
+        }
+
+        // `object_unavailable`, `Module not connected`, `Module source unavailable`, and `no listener`
+        // all mean the wallet isn't there and MUST start the 30 s cooldown.
+        for absent_msg in [
+            r#"{"code":"object_unavailable","message":"x","origin":"names"}"#,
+            "Module not connected",
+            "Module source unavailable",
+            r#"{"code":"call_failed","message":"RemoteTransportConnection: no listener at \"local:logos_names_123\"","origin":"names"}"#,
+            "RemoteTransportConnection: no listener at \"local:logos_names_123\"",
+        ] {
+            stand_in::reset();
+            stand_in::script("granted_accounts", vec![stand_in::transport_err(absent_msg)]);
+            stand_in::answer("get_config", json!({ "names_network": "lez-0.4" }));
+            assert_eq!(names_try("granted_accounts", json!([])), Err(Fail::Unreachable), "{absent_msg}");
+            assert_eq!(stand_in::asked().len(), 1, "{absent_msg}");
+            // Another method right after is held back by the cooldown (no new raw call).
+            assert_eq!(names_try("get_config", json!([])), Err(Fail::Unreachable), "{absent_msg}");
+            assert_eq!(stand_in::asked().len(), 1, "expected cooldown for {absent_msg}");
+            // After 30 s the cooldown expires and reaches the SDK again.
+            stand_in::advance_ms(UNREACHABLE_COOLDOWN_MS);
+            assert!(names_try("get_config", json!([])).is_ok(), "{absent_msg}");
+            assert_eq!(stand_in::asked().len(), 2, "{absent_msg}");
+        }
     }
 }

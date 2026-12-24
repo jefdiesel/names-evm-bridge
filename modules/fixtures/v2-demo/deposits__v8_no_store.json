@@ -1,0 +1,92 @@
+{
+  "_about": "Hand-made for the mini-app renders: v8 deposit waiting stage when there is no light-client store on LEZ yet. Not a recording.",
+  "error": null,
+  "success": true,
+  "value": {
+    "anchor_block": null,
+    "as_of": 1794576622780,
+    "finalized_block": 12200600,
+    "has_attestation": true,
+    "light_client": {
+      "anchor_block": null,
+      "checked": false,
+      "reason": "there is no light-client store on this network yet",
+      "update_cadence": "about every 4 h"
+    },
+    "deposits": [
+      {
+        "account": "2if1EJVcZwFT3oXxF4uewB2mk2XDXpmCWwTtBwUQ6HUC",
+        "account_kind": "private",
+        "anonymity_set": 0,
+        "block": 12200501,
+        "claim_after": 1794663012,
+        "claim_job": null,
+        "claimed": false,
+        "commitment": "0xa50e0f44940eca30735460fa9b657d6ab948fc422b29b1293be0f7e5d6b7ad2e",
+        "created": 1794576614016,
+        "decimals": 18,
+        "denom": "100000000000000000",
+        "denom_index": 1,
+        "denom_text": "0.1",
+        "deployment": {
+          "current": true,
+          "id": "v8-fixture-testnet",
+          "label": "v8-fixture-testnet",
+          "network": "LEZ 0.4.1 · Logos testnet"
+        },
+        "deposit_time": 1794576012,
+        "deposits_after": 0,
+        "eth_token": "0x0000000000000000000000000000000000000000",
+        "has_attestation": true,
+        "id": "dep-v8-lc-unavail",
+        "leaf_index": 2,
+        "light_client": {
+          "anchor_block": null,
+          "anchor_recorded": null,
+          "checked": false,
+          "reason": "there is no light-client store on this network yet",
+          "update_cadence": "about every 4 h",
+          "waiting_for_block": 12200501
+        },
+        "source": "wallet",
+        "stage": "finalized",
+        "stage_text": "Final on Ethereum; waiting for the light client to pass Ethereum block 12200501 (it updates about every 4 h; there is no light-client store on this network yet).",
+        "symbol": "ETH",
+        "timeline": [
+          {
+            "at": 1794576012,
+            "detail": "block 12200501",
+            "done": true,
+            "label": "Included on Ethereum",
+            "step": "sent"
+          },
+          {
+            "detail": "past the finalized checkpoint",
+            "done": true,
+            "label": "Final on Ethereum",
+            "step": "finalized"
+          },
+          {
+            "detail": "waiting for the light client to pass Ethereum block 12200501 (it updates about every 4 h; there is no light-client store on this network yet)",
+            "done": false,
+            "label": "Anchor recorded on LEZ",
+            "step": "anchored"
+          },
+          {
+            "at": 1794663012,
+            "detail": "not under the anchor yet (1 deposit of this amount finalized on Ethereum; 0 arrived after yours)",
+            "done": false,
+            "label": "Suggested claim time",
+            "step": "suggested"
+          },
+          {
+            "done": false,
+            "label": "Claimed on LEZ",
+            "step": "claimed"
+          }
+        ],
+        "tx": "0x6db863085437ad5df88ff0e2f3888e7f58ba7141ffe52241a2964cf9ba366a9f"
+      }
+    ]
+  }
+}

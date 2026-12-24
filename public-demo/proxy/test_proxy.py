@@ -590,6 +590,103 @@ class SettleTest(unittest.TestCase):
         self.assertIn(self.call("bridge_settleStatus", ["not hex"], headers={"CF-Connecting-IP": "198.51.100.90"})[0], (400, None))
 
 
+class SlowRelay(FakeRelay):
+    """A relay that takes longer than the proxy's RELAY_TIMEOUT: the proxy forwarded the claim, no answer came."""
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        FakeRelay.seen.append(("POST", self.path, self.headers.get("CF-Connecting-IP"), body))
+        import time
+        time.sleep(1.5)
+        try:
+            self.answer({"ok": True, "tx_hash": "ee" * 32})
+        except OSError:
+            pass
+
+
+class RelayFailureWordingTest(unittest.TestCase):
+    """A bridge app may send a claim or burn again only when nothing left: the 502 says which case it is."""
+
+    def start(self, relay_addr, handler=None):
+        self.upstream = serve(ThreadingHTTPServer(("127.0.0.1", 0), FakeSequencer))
+        self.relay = serve(ThreadingHTTPServer(("127.0.0.1", 0), handler)) if handler else None
+        cfg = dict(proxy.DEFAULTS)
+        cfg["RELAY_TIMEOUT"] = 0.5
+        addr = ("127.0.0.1", self.relay.server_address[1]) if self.relay else relay_addr
+        self.srv = serve(proxy.Server(("127.0.0.1", 0), proxy.Handler, cfg,
+                                      ("127.0.0.1", self.upstream.server_address[1]), None, None, "CF-Connecting-IP", addr, None))
+        self.port = self.srv.server_address[1]
+        FakeSequencer.seen, FakeRelay.seen, FakeRelay.auth = [], [], []
+
+    def tearDown(self):
+        for x in (self.srv, self.upstream, self.relay):
+            if x:
+                x.shutdown()
+                x.server_close()
+
+    post = ProxyTest.post
+    call = ProxyTest.call
+
+    def error(self, method, params, ip):
+        status, out = self.call(method, params, headers={"CF-Connecting-IP": ip})
+        return status, json.loads(out)["error"]["message"]
+
+    def test_a_relay_that_is_down_means_nothing_was_sent(self):
+        import socket
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        closed = s.getsockname()[1]
+        s.close()
+        self.start(("127.0.0.1", closed))
+        for method, ip in (("bridge_relayClaim", "198.51.100.60"), ("bridge_relayBurn", "198.51.100.61")):
+            status, msg = self.error(method, ["ab" * 100], ip)
+            self.assertEqual(status, 502, method)
+            self.assertIn("nothing was sent", msg, method)
+
+    def test_a_relay_that_does_not_answer_in_time_may_have_sent(self):
+        self.start(None, SlowRelay)
+        status, msg = self.error("bridge_relayClaim", ["ab" * 100], "198.51.100.62")
+        self.assertEqual(status, 502)
+        self.assertEqual(len(FakeRelay.seen), 1)  # it was forwarded
+        self.assertIn("may have been sent", msg)
+        self.assertNotIn("nothing was sent", msg)
+        # Older bridge apps read any 502 that names the relay as "nothing was sent": this one must not.
+        self.assertNotIn("relay", msg.lower())
+
+
+class ShedWordingTest(unittest.TestCase):
+    """Every 503 the proxy gives before forwarding says that nothing was sent, the connection-limit one included."""
+
+    def test_the_connection_limit_answer_is_json_and_says_nothing_was_sent(self):
+        import socket
+        upstream = serve(ThreadingHTTPServer(("127.0.0.1", 0), FakeSequencer))
+        cfg = dict(proxy.DEFAULTS)
+        cfg["MAX_CONN"] = 1
+        srv = serve(proxy.Server(("127.0.0.1", 0), proxy.Handler, cfg, ("127.0.0.1", upstream.server_address[1]), None))
+        try:
+            hold = socket.create_connection(("127.0.0.1", srv.server_address[1]))  # takes the only slot
+            import time
+            time.sleep(0.3)
+            c = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=5)
+            c.request("POST", "/", body=b'{"jsonrpc":"2.0","id":1,"method":"getLastBlockId","params":[]}',
+                      headers={"Content-Type": "application/json"})
+            r = c.getresponse()
+            out = json.loads(r.read())
+            self.assertEqual(r.status, 503)
+            self.assertEqual(r.getheader("Retry-After"), "5")
+            self.assertIn("nothing was sent", out["error"]["message"])
+            hold.close()
+        finally:
+            for x in (srv, upstream):
+                x.shutdown()
+                x.server_close()
+
+    def test_the_busy_texts_in_the_code_say_nothing_was_sent(self):
+        src = open(os.path.join(HERE, "lez-rpc-proxy.py")).read()
+        self.assertNotIn('"server busy; retry later")', src)
+        self.assertNotIn('"server busy; retry later", rid)', src)
+
+
 class RelayAuthTest(RelayTest):
     """With --relay-auth-file the relay gets the shared secret, so it may believe CF-Connecting-IP."""
     relay_auth = "k" * 48

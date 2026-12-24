@@ -8,7 +8,7 @@ license = "MIT OR Apache-2.0"
 methods = { path = "../methods" }
 attest-common = { path = "../common" }
 # "prove" only brings in the in-process executor (ExecutorImpl). This host never proves.
-risc0-zkvm = { version = "=3.0.5", features = ["prove"] }
+risc0-zkvm = { version = "=3.1.0", features = ["prove"] }
 # Native cross-check of the same Helios code before running it in the guest.
 helios-consensus-core = { git = "https://github.com/a16z/helios", rev = "2af9b41887e069144ee56cd710f3ddca195473f8" }
 ethereum_ssz = "0.9"

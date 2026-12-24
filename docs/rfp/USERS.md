@@ -37,6 +37,11 @@
 - **Nobody who sends a transaction for you can redirect it.** Where your wrapped tokens go is fixed inside your
   deposit's commitment; where your ETH or tokens go on the way back is fixed inside your burn's exit commitment. A relay
   or service that sends a transaction for you can only send it or not send it.
+- **What every version relies on:** the proof systems being correct, the security of Ethereum and of LEZ, and the
+  issuer of the token you bridge. An issuer that can blacklist addresses can block releases: one person's, if it
+  blacklists a release address, or every holder's of that token at once, if it blacklists the vault. The bridge cannot
+  remove that. This is the whole of the trustless model the RFP asks for; each version below still adds keys of ours
+  on top.
 - **The keys below could still cost depositors money if misused.** A lying deposit-root key (v5) can mint wrapped tokens
   with no deposit behind them on LEZ; a lying update key (v5, v6) or two of the three v7 keys can let made-up burns be
   released, up to what is deposited and not yet released, within the caps.
@@ -55,7 +60,8 @@
   can leave in a day; a freeze can stop deposits, claims, burns or releases per token, on each chain separately. A
   freeze cannot single out one person: the bridge does not know whose funds are whose.
 - **Helpers affect only whether and when, never where.** Relays, the light-client updater, the release relayer and our
-  settlement service can delay you, not redirect you. Today we run each of them. If a relay stops, you can claim paying
+  settlement service can delay you, not redirect you; so can the beacon endpoints the updater reads, the GitHub-hosted
+  wrap runner and the RPC endpoints you use. Today we run the first four. If a relay stops, you can claim paying
   your own LEZ fee; if the settlement service stops, you can release with a proof you make yourself. Two roles are not
   replaceable today: if our deposit-root key (v5) stops, claims on v5 wait; if our update key (v5, v6) stops, exits on
   those vaults wait. Your deposit stays in the vault and your claim stays valid meanwhile. Detail:
@@ -66,7 +72,7 @@
 | Step | Public on Ethereum | Public on LEZ | Not published anywhere |
 |---|---|---|---|
 | **Deposit** | your Ethereum address, the token, the denomination, the time, a commitment `C`, the vault's new root | — | your LEZ destination, your secret |
-| **Claim to a private account** (the mini-app's default, TESTED; in the CLI, a private `--from`) | — | the anchor (light-client vaults) or the root (v2–v5), the instance, the vault, `cfgId`, a claim nullifier, a one-time address, the fixed sponsor amount, the token and the minted amount (one denomination), the time | your account, which deposit it was, your secret |
+| **Claim to a private account** (the mini-app's default, TESTED; in the CLI, a private `--from`; on LEZ v0.4.0 a new private account is shielded first, `lez-bridge shield --from F --to V`, which publicly links `F` to a one-time address of `V` by amount and time: `lez-bridge/README.md`) | — | the anchor (light-client vaults) or the root (v2–v5), the instance, the vault, `cfgId`, a claim nullifier, a one-time address, the fixed sponsor amount, the token and the minted amount (one denomination), the time | your account, which deposit it was, your secret |
 | **Claim to a public account** (the mini-app asks for an explicit choice, TESTED; the CLI claims publicly whenever `--from` is public) | — | all of the above **plus your account and your deposit secret `k`**: anyone can link your Ethereum deposit to your LEZ account | — |
 | **Holding and sending privately** | — | a commitment and an encrypted note per private transfer, and its LEZ fee (amount, payer alias; `DESIGN.md` §8.2) | from, to, amount |
 | **Burn from a private account** | — | the token, the denomination, an exit commitment `E`, the time | your account, your Ethereum destination |
@@ -78,9 +84,13 @@ What narrows the crowd you hide in:
 - **Token and denomination:** you are one of the deposits (or releases) of the same token and size.
 - **Time:** claiming soon after depositing narrows it. In our measurement (20 users, local chains, development receipts),
   when users claimed soon after depositing, "the latest earlier deposit" was right 6 times in 20 against about 3 by
-  chance. So wait before claiming: the mini-app suggests a claim time 24 h after the deposit and warns below 10 deposits
-  of the same amount.
-  A random 1–24 h delay by default is designed, not built (M5).
+  chance. So wait before claiming: the mini-app warns below 10 deposits of the same amount, and the bridge app
+  (`modules/lez_bridge` with its mini-app) waits by default. Each deposit gets one random time, 1–24 h after it can be
+  claimed, and each exit one random time within 24 h after the vault's own exit delay. The time is drawn on your
+  machine, kept with your positions and never sent or logged. Every claim and release path in the bridge app waits
+  for it. To go early you confirm that an early claim makes your deposit easier to pick out (`claim_early`); that
+  choice applies to that one deposit or exit only. Built and tested in the bridge app, not yet run by users. The
+  `lez-bridge` CLI used on its own does not wait.
 - **Repeat claims:** a claim from an account that already holds private state is larger, so repeat claimers can be told
   from first-time ones (same measurement). Not fixed yet.
 - **Your IP address:** the relay, the RPC endpoints and the deposit page's host see it. Nothing here hides it.
@@ -138,6 +148,38 @@ chains and to exactly our public endpoint.
     (`lez-bridge/outbound/wrap`). With a seal, anyone can send the vault's `release`; the page's `#release` view sends
     one from a release code (`logosrel1…`). A user-side prover path is M4–M5.
 
+### If a send does not answer (bridge app)
+
+- **"An earlier send may still land":** the relay may have sent your claim or burn even though it did not confirm it.
+  The app keeps watching the chain and finishes the job if it lands. Check your holdings, or wait a few minutes, before
+  claiming self-paid or starting a new send-back.
+- **A relayed claim that keeps watching:** if the relay sent a claim that did not apply, the app keeps watching and
+  says so. Claim self-paid with the CLI; the app's job then ends.
+- **Three unconfirmed relay rounds:** the claim stops with "check the claim again to retry". If the relay still holds
+  the earlier send, a new try can stop the same way until the relay's operator clears it; claim self-paid meanwhile.
+- **"The burn was included but did not apply":** nothing was burned and your tokens are still in your account (for
+  example, burns were frozen meanwhile). Start a new send-back.
+- **A send-back that stays at "checking":** the app decides whether a burn applied from the LEZ network's
+  transaction result, where the network gives one (the public Logos testnet does), or else when Ethereum records the
+  burn; it never guesses from your balance. Our test network (LEZ v0.4.0-rc3) gives no transaction results, so there
+  a send-back waits for Ethereum, and on a bridge without a committee gate (v5 and older) a burn that did not apply
+  stays at this step. If your tokens are still in your account, it did not apply: start a new send-back.
+- **A send-back the Names Wallet never answered** stays "unanswered". Nothing was burned: start a new send-back.
+- **The random wait** of a deposit or exit from an older test build can be longer than first shown, never shorter. An
+  early Names claim counts as early once it is prepared, even if you then refuse it in the wallet.
+
+### Other commands
+
+- `lez-bridge balances` lists every wrapped token this wallet holds; `lez-bridge definition --definition …` shows a
+  wrapped token's definition (name, supply, authority).
+- `lez-bridge commitment --cfg-id … --eth-token … --denom … --dest … --secret-file F` computes a deposit's commitment,
+  and `lez-bridge exit-commitment --cfg-id … --eth-token … --denom … --eth-dest … --max-relay-fee … --secret-file F` a
+  burn's exit commitment. Both run locally and send nothing.
+- `lez-bridge deposit-secret --bridge … --from … --eth-token … --denom … --key-index N --out F` writes a seed-derived
+  deposit's master secret to a new mode-600 file and prints its public commitment and reclaim nullifier. The secret
+  is the witness of the failsafe's reclaim proof (`DESIGN.md` §10; not deployed).
+- `lez-bridge wallet …` is the LEZ wallet's own command line (accounts, native transfers, pending messages).
+
 ## 4. Recovery from your phrase
 
 - **What is recoverable:** every deposit and exit whose secret was derived from your wallet (the CLI's `--key-index`,
@@ -147,6 +189,11 @@ chains and to exactly our public endpoint.
   folder was deleted, 45 of 45 deposits and 30 of 30 exits found, and each claimed and released (record
   `public-demo/prove/privacy-test-20261117/README.md`, development receipts).
 - **Exits to an address you chose** need that address again (`--eth-dest`); exits to a derived address need nothing.
+- **In the bridge app (Names Wallet mode):** restoring finds your deposits from the phrase alone, and checks whether
+  each was claimed already. Finding your burns there needs the Ethereum address(es) you sent back to, because nothing on
+  chain names the recipient: enter them under "Unredeemed burns" on the Recovery screen and press "Scan burns". It finds burns already recorded
+  on Ethereum and burns only on LEZ so far, skips the ones already paid out, and is safe to run twice. Built and tested,
+  not yet run by users. It tries only today's relay-fee choices, so an exit made under an older fee menu is not found.
 - **Imported accounts** (an account imported into the Names Wallet, not made from its phrase): derived from the phrase
   and the account id under a separate scheme; the CLI's `recover --account` tries it for a named account and for the
   signers of the bridge's transactions (`proposal/IMPORTED-ACCOUNTS-DESIGN.md`; branch `imported-accounts`, TESTED, not
@@ -170,7 +217,7 @@ chains and to exactly our public endpoint.
 
 ## 6. Not yet shipped
 
-A released Names Wallet build with the bridge; private flows in the wallet; a random claim delay by default; a padded
+A released Names Wallet build with the bridge; private flows in the wallet; a released bridge app with the random delay; a padded
 claim size; the bridge on LEZ testnet 0.4 (not live); an audit.
 
 ## Sources

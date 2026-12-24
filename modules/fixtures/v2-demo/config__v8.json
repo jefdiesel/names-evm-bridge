@@ -1,0 +1,72 @@
+{
+  "_about": "Hand-made for the mini-app renders: v8 fixture config on Logos LEZ testnet (v0.4.1). Not a recording.",
+  "error": null,
+  "success": true,
+  "value": {
+    "cli": "<local path>",
+    "data_dir": "<local path>",
+    "deployment": {
+      "attest_instance": "0x8888888888888888888888888888888888888888888888888888888888888888",
+      "attest_program": "11111111111111111111111111111116",
+      "bridge_program": "11111111111111111111111111111112",
+      "cfg_id": "0x8888888888888888888888888888888888888888888888888888888888880008",
+      "chain_id": 11155111,
+      "desk": "0x8888888888888888888888888888888888888802",
+      "label": "Sepolia v8 fixture (L1SigGate + RFP-021 light client) → Logos LEZ testnet (v0.4.1)",
+      "lez_network": "logos-testnet-v0.4.1",
+      "lez_protocol": "v0.4.1",
+      "lez_rpc": "https://testnet.lez.logos.co",
+      "lez_zone_id": "0x52a0e23100000000000000000000000000000000000000000000000000001bcb",
+      "name": "v8-fixture-testnet",
+      "network": "LEZ 0.4.1 · Logos testnet",
+      "notes": [
+        "TEST FIXTURE ONLY: all contract addresses, program IDs, cfg_id, attestation instance, and zone_id middle bytes are obviously fake placeholder values (v8 is not deployed yet).",
+        "Deposits are claimed against an RFP-021 Ethereum light client on LEZ (updated about every 4 h); claim eth_getProof calls use an archive RPC (thirdweb by default).",
+        "Withdrawals use an L1SigGate committee route (updates about once a day, then a 24 h contest window before the bridge operator finalizes it on Ethereum)."
+      ],
+      "relay": "rpc",
+      "release": "proof",
+      "release_detail": "How: committee updates submit to L1SigGate and finalize after its contest window; release proofs are checked by RISC Zero's verifier on Sepolia.",
+      "release_note": "Withdrawals back to Ethereum are checked through the committee gate and proof on Ethereum.",
+      "token_program": "11111111111111111111111111111113",
+      "tokens": [
+        {
+          "decimals": 18,
+          "definition": "11111111111111111111111111111114",
+          "eth_token": "0x0000000000000000000000000000000000000000",
+          "symbol": "ETH"
+        },
+        {
+          "decimals": 6,
+          "definition": "11111111111111111111111111111115",
+          "eth_token": "0x8888888888888888888888888888888888888804",
+          "symbol": "dUSDC"
+        }
+      ],
+      "vault": "0x8888888888888888888888888888888888888801",
+      "vault_create_block": 12200000
+    },
+    "eth_proof_rpc": {
+      "11155111": "https://sepolia.rpc.thirdweb.com"
+    },
+    "eth_rpc": {
+      "11155111": "https://ethereum-sepolia-rpc.publicnode.com"
+    },
+    "eth_source": "rpc",
+    "fixtures": null,
+    "lez_network": "LEZ 0.4.1 · Logos testnet",
+    "module_version": "0.1.0",
+    "proving": {
+      "enabled": false,
+      "wrapper": []
+    },
+    "ready": {
+      "cli": true,
+      "json_cli": false,
+      "why": null
+    },
+    "sequencer": "http://127.0.0.1:3250",
+    "tmp_dir": "<local path>",
+    "wallet_dir": "<local path>"
+  }
+}

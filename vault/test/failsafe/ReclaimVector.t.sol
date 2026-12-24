@@ -2,7 +2,7 @@
 pragma solidity ^0.8.24;
 
 import {Test} from "forge-std/Test.sol";
-import {BridgeVaultFailsafe as V} from "../../src/failsafe/BridgeVaultFailsafe.sol";
+import {BridgeVault as V} from "../../src/BridgeVault.sol";
 import {MockVerifier, TestToken} from "../mocks/Mocks.sol";
 import {ReclaimVector as RV} from "../fixtures/ReclaimVector.sol";
 
@@ -27,9 +27,9 @@ contract ReclaimVectorTest is Test {
         mv = new MockVerifier();
         bytes memory args = abi.encode(
             address(mv), G2, G3, G4, RV.LEZ_CHAIN_ID, RV.ZONE_ID, RV.PROGRAM_ID, STATE0, uint64(0),
-            address(this), address(this), address(this)
+            address(this), address(this), address(this), uint64(1 hours)
         );
-        deployCodeTo("BridgeVaultFailsafe.sol:BridgeVaultFailsafe", args, RV.VAULT);
+        deployCodeTo("BridgeVault.sol:BridgeVault", args, RV.VAULT);
         v = V(RV.VAULT);
         assertEq(v.cfgId(), RV.CFG_ID, "cfgId");
         vm.etch(RV.USDC, address(new TestToken("T", 6)).code);
@@ -53,7 +53,7 @@ contract ReclaimVectorTest is Test {
         address[] memory wd = new address[](stoppedBlock == 0 ? 0 : 1);
         if (stoppedBlock != 0) wd[0] = address(type(uint160).max);
         bytes memory j = abi.encode(
-            V.UpdateJournal(v.cfgId(), v.g2State(), next, new bytes32[](0), cl, new V.Exit[](0), bytes32(0), 0, wd, stoppedBlock)
+            V.UpdateJournalV2(v.cfgId(), v.g2State(), next, new bytes32[](0), cl, new V.Exit[](0), bytes32(0), 0, wd, stoppedBlock)
         );
         v.update(j, mv.sealFor(G2, sha256(j)));
     }

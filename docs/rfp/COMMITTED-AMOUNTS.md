@@ -132,7 +132,8 @@ gap, not solved.
 ## 7. Cost estimate, from measured numbers
 
 - **User side.** Today's private claim proof took 676.0 s at 9,391 MB peak on a 16 GB desktop (rc3, `DESIGN.md`
-  §9.0a); its public part is 81,568 cycles (`DESIGN.md` §12.1 P1). The release proof is 36,393 user cycles for about 35
+  §9.0a); its public part is 81,749 cycles (its dry run,
+  `public-demo/prove/run2-20261114/out-preflight-claim.log`). The release proof is 36,393 user cycles for about 35
   SHA-256 calls (the exit leaf, `E`, a 32-level path and the nullifier), proved in 20.9 s at 1,129 MB (`DESIGN.md` §4).
   So a SHA-256-based commitment adds on the order of a thousand cycles per hash (derived from those two numbers, not
   measured on its own), small next to LEZ's privacy circuit, which dominates the claim's 11 minutes and is unchanged.

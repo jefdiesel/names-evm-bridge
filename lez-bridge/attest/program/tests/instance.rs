@@ -227,10 +227,11 @@ fn an_update_cannot_be_applied_before_its_signature_slot() {
     let Message::Instruction(i) = update_msg(&w, &n, LcUpdate::Finality(fx("sepolia", "finality_update.ssz"))) else {
         unreachable!()
     };
+    let receiver = Actor::new(BOB, ATTEST);
     let input = ReceiveInput {
-        receiver: Actor::new(BOB, ATTEST),
+        receiver,
         from: None,
-        is_authorized: true,
+        grants: std::collections::BTreeSet::from([receiver]),
         pre_state: ActorState::empty(),
         message: Vec::new(),
     };
@@ -314,10 +315,11 @@ fn the_clock_ends_every_update_s_window_at_the_store_s_deadline() {
     let Message::Instruction(i) = update_msg(&w, &n, LcUpdate::Finality(fx("sepolia", "finality_update.ssz"))) else {
         unreachable!()
     };
+    let receiver = Actor::new(BOB, ATTEST);
     let input = ReceiveInput {
-        receiver: Actor::new(BOB, ATTEST),
+        receiver,
         from: None,
-        is_authorized: true,
+        grants: std::collections::BTreeSet::from([receiver]),
         pre_state: ActorState::empty(),
         message: Vec::new(),
     };

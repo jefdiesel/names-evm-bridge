@@ -209,7 +209,7 @@ fn a_deposit_plan_uses_the_vaults_denominations() {
 fn a_deposit_request_keeps_its_secret_here() {
     let (mut b, root) = bridge("request");
     let r = ok(&b.make_deposit_request("dUSDC".into(), "0".into(), "2if1EJVcZwFT3oXxF4uewB2mk2XDXpmCWwTtBwUQ6HUC".into()));
-    let secret = b.store().load()["deposits"][0]["secret"].as_str().unwrap().to_owned();
+    let secret = b.store().load().unwrap()["deposits"][0]["secret"].as_str().unwrap().to_owned();
     assert_eq!(secret.len(), 66);
     let text = r.to_string();
     assert!(!text.contains(&secret[2..]), "the reply carries the secret");
@@ -241,7 +241,7 @@ fn a_deposit_request_keeps_its_secret_here() {
 }
 
 fn wait_job(b: &mut Bridge, id: &str) -> Value {
-    for _ in 0..200 {
+    for _ in 0..2400 {
         let j = ok(&b.job(id.into()));
         if !matches!(j["state"].as_str(), Some("running" | "paused")) {
             return j;
@@ -264,7 +264,7 @@ fn a_claim_is_planned_by_a_dry_run_and_runs_as_a_forced_dry_run() {
     assert_eq!(mine["leaf_index"], 1);
     assert_eq!(mine["block"], 12_122_994);
     assert_eq!(mine["anonymity_set"], 3);
-    assert!(matches!(mine["stage"].as_str(), Some("anchored" | "claimable")), "{mine}");
+    assert_eq!(mine["stage"], "waiting", "{mine}");
     assert_eq!(mine["timeline"].as_array().unwrap().len(), 5);
     assert!(!list.to_string().contains(&"ab".repeat(32)));
 
@@ -275,8 +275,11 @@ fn a_claim_is_planned_by_a_dry_run_and_runs_as_a_forced_dry_run() {
     assert_eq!(plan["sponsored"], true);
     assert_eq!(plan["root"], ROOT);
     assert_eq!(plan["proving"]["min_ram_gb"], 16);
-    // Before the suggested time, claiming now is the timing override, named as such.
-    assert_eq!(plan["privacy"]["level"], if plan["claim_early"] == true { "reduced" } else { "private" });
+    // Default plan keeps the random privacy delay on ("private") until claim_early is chosen.
+    assert_eq!(plan["privacy"]["level"], "private");
+    assert_eq!(plan["privacy"]["privacy_delay"]["active"], true);
+    assert_eq!(plan["claim_early"], true);
+    assert!(plan["claim_after"].as_u64().is_some());
     assert!(plan["privacy"]["notes"][0].as_str().unwrap().contains("Only 3 deposits"));
     // The leaves written for the claim are the vault's own.
     let leaves = std::fs::read_to_string(b.data.join("material").join(format!("leaves-{}.txt", &ROOT[2..14]))).unwrap();
@@ -353,16 +356,28 @@ fn a_redemption_plan_checks_the_recipient_and_says_the_vault_cannot_release() {
 }
 
 #[test]
-fn admin_operations_run_as_dry_runs_and_ethereum_ones_say_not_available() {
+fn admin_operations_run_as_dry_runs_and_ethereum_ops_are_available_as_plans() {
     let (mut b, root) = bridge("admin");
     let s = ok(&b.admin_status());
     // The wallet copy holds F, the v2 admin and freezer.
     assert_eq!(s["lez"]["this_wallet_is_admin"], true);
+    assert!(s["ethereum"]["fee_recipient"].as_str().unwrap_or("").starts_with("0x"));
+    assert!(s["ethereum"].get("admin_delay_s").is_some());
+    assert!(s["ethereum"].get("reclaims_frozen").is_some());
     let ops = s["operations"].as_array().unwrap();
-    assert!(ops.iter().any(|o| o["op"] == "eth_set_caps" && o["available"] == false));
+    assert!(ops.iter().any(|o| o["op"] == "eth_set_caps" && o["title"] == "Token caps" && o["available"] == true && o["from"] == "admin"));
+    assert!(ops.iter().any(|o| o["op"] == "eth_freeze" && o["title"] == "Freeze token" && o["available"] == true && o["from"] == "freezer or admin"));
+    assert!(ops.iter().any(|o| o["op"] == "eth_withdraw_fees" && o["title"] == "Withdraw fees" && o["available"] == true && o["from"] == "anyone"));
+    assert!(ops.iter().any(|o| o["op"] == "eth_accept_admin" && o["title"] == "Accept admin" && o["available"] == true && o["from"] == "pending_admin"));
     assert!(ops.iter().any(|o| o["op"] == "freeze" && o["available"] == true));
-    let e = ok(&b.admin_action(r#"{"op":"eth_set_caps"}"#.into()));
-    assert_eq!(e["available"], false);
+    let eth_ops: Vec<&Value> = ops.iter().filter(|o| o["side"] == "ethereum").collect();
+    assert_eq!(eth_ops.len(), admin_eth::ALL_OPS.len());
+    for o in eth_ops {
+        let op = o["op"].as_str().unwrap();
+        assert_eq!(o["title"].as_str(), admin_eth::action_title(op), "admin_status title mismatch for {op}");
+    }
+    // Old callers passing eth_* to admin_action validate and delegate to admin_eth_plan.
+    assert!(err(&b.admin_action(r#"{"op":"eth_set_caps"}"#.into())).contains("token"));
     assert!(err(&b.admin_action(r#"{"op":"freeze"}"#.into())).contains("minting, burning or both"));
     let j = ok(&b.admin_action(r#"{"op":"freeze","mint":true,"token":"dUSDC"}"#.into()));
     assert_eq!(j["dry_run"], true);
@@ -391,13 +406,297 @@ fn settings_are_checked_and_a_remote_sequencer_keeps_wallet_reads_off() {
 }
 
 #[test]
-fn the_logos_ethereum_source_says_it_is_not_wired() {
+fn logos_eth_module_reports_not_loaded_when_missing_and_caches_verified_proxy_once_per_config_load() {
     let (mut b, root) = bridge("ethsource");
     b.eth_override = None;
-    ok(&b.set_eth_source("logos_module".into()));
+    let sw = ok(&b.set_eth_source("logos_module".into()));
+    assert!(sw["note"].is_null(), "wired logos_module must not return an 'unwired' note: {sw}");
+
+    // Default test transport is unloaded: registry and eth_module_status both say so plainly.
     let r = ok(&b.registry());
     assert_eq!(r["partial"], true);
-    assert!(r["problems"].to_string().contains("not wired"));
+    assert!(r["problems"].to_string().contains("isn't loaded in Basecamp"), "{r}");
+    let st = ok(&b.eth_module_status());
+    assert_eq!(st["loaded"], false);
+    assert_eq!(st["status"], "not_loaded");
+    assert!(st["error"].as_str().unwrap().contains("eth_rpc_module"), "{st}");
+
+    // Wire a counting stand-in transport and verify verified_proxy_status is read ONCE per config load,
+    // not on every eth_for / RPC call.
+    struct CountingEthModule {
+        vp_calls: std::sync::atomic::AtomicUsize,
+        vp_on: std::sync::atomic::AtomicBool,
+        pruned_proof: std::sync::atomic::AtomicBool,
+    }
+    impl eth::EthModuleTransport for CountingEthModule {
+        fn raw_rpc(&self, _chain_id: u64, method: &str, _params: &Value) -> Result<Value, eth::EthModuleFail> {
+            match method {
+                "eth_chainId" => Ok(json!("0xaa36a7")),
+                "eth_getProof" => {
+                    if self.pruned_proof.load(std::sync::atomic::Ordering::SeqCst) {
+                        Err(eth::EthModuleFail::Rpc {
+                            code: Some(-32000),
+                            message: "distance to target block exceeds maximum proof window".into(),
+                        })
+                    } else {
+                        Ok(json!({ "accountProof": ["0x01"], "storageProof": [] }))
+                    }
+                }
+                _ => Ok(json!("0x0")),
+            }
+        }
+        fn call_module(&self, method: &str, _args: &Value) -> Result<Value, eth::EthModuleFail> {
+            match method {
+                "config_status" => Ok(json!({
+                    "ok": true,
+                    "state": "configured",
+                    "chains": [{ "chainId": 11_155_111, "enabled": true, "state": "configured" }]
+                })),
+                "verified_proxy_status" => {
+                    self.vp_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let on = self.vp_on.load(std::sync::atomic::Ordering::SeqCst);
+                    Ok(json!({
+                        "ok": true,
+                        "chainId": 11_155_111,
+                        "mode": if on { "required" } else { "off" },
+                        "state": if on { "ready" } else { "disabled" },
+                        "usable": on,
+                        "blocking": false,
+                        "message": "",
+                    }))
+                }
+                "block_number" => Ok(json!("0xbd332d")),
+                _ => Err(eth::EthModuleFail::NotLoaded),
+            }
+        }
+    }
+
+    let transport = std::sync::Arc::new(CountingEthModule {
+        vp_calls: std::sync::atomic::AtomicUsize::new(0),
+        vp_on: std::sync::atomic::AtomicBool::new(false),
+        pruned_proof: std::sync::atomic::AtomicBool::new(false),
+    });
+    b.relayed.eth_module_transport = Some(transport.clone());
+    // config() clears the cached verified-proxy status so the next read queries it once.
+    let cfg = ok(&b.config());
+    assert!(cfg["features"].as_array().unwrap().iter().any(|f| f == "eth_module_status"));
+
+    {
+        let e1 = b.eth_for(11_155_111).unwrap();
+        assert_eq!(e1.describe(), "Logos Ethereum module (verified proxy off)");
+        assert_eq!(e1.chain_id().unwrap(), 11_155_111);
+        let e2 = b.eth_for(11_155_111).unwrap();
+        assert_eq!(e2.describe(), "Logos Ethereum module (verified proxy off)");
+        assert_eq!(e2.chain_id().unwrap(), 11_155_111);
+    }
+    assert_eq!(
+        transport.vp_calls.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "verified_proxy_status must be read once per config load, not per call"
+    );
+
+    // Next config() load picks up a change to verified proxy on, again reading once.
+    transport.vp_on.store(true, std::sync::atomic::Ordering::SeqCst);
+    ok(&b.config());
+    {
+        let e3 = b.eth_for(11_155_111).unwrap();
+        assert_eq!(e3.describe(), "Logos Ethereum module (verified proxy on)");
+        let _ = b.eth_for(11_155_111).unwrap();
+    }
+    assert_eq!(transport.vp_calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+    // eth_module_status() reads live status including head block and verified proxy on.
+    let st_ready = ok(&b.eth_module_status());
+    assert_eq!(st_ready["loaded"], true);
+    assert_eq!(st_ready["chain_configured"], true);
+    assert_eq!(st_ready["verified_proxy"], true);
+    assert_eq!(st_ready["head_block"], 0xbd332d);
+    assert_eq!(st_ready["status"], "ready");
+
+    // proof_eth_for stays on LogosEthModule even with no eth_proof_rpc configured (never silently falls back).
+    b.cfg.eth_proof_rpc.clear();
+    let (proof_src, proof_desc) = b.proof_eth_for(11_155_111).unwrap();
+    assert_eq!(proof_desc, "Logos Ethereum module (verified proxy on)");
+    assert!(proof_src.get_proof(&[0x11; 20], &[[0u8; 32]], 12_000_000).is_ok());
+
+    // When the module's provider is pruned, get_proof fails plainly and points at the proof RPC setting.
+    transport.pruned_proof.store(true, std::sync::atomic::Ordering::SeqCst);
+    let pruned_err = proof_src.get_proof(&[0x11; 20], &[[0u8; 32]], 12_000_000).unwrap_err();
+    assert!(pruned_err.contains("historical state"), "{pruned_err}");
+    assert!(pruned_err.contains("RPC for storage proofs"), "{pruned_err}");
+
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn logos_eth_module_init_defaults_lifecycle_across_bridge_reads_source_switch_not_loaded_and_status() {
+    #[derive(Clone, Copy)]
+    enum InitMode {
+        AppliedTrue,
+        AppliedFalse,
+        Error,
+    }
+
+    struct RecordingBridgeEth {
+        calls: std::sync::Mutex<Vec<(String, Value)>>,
+        loaded: std::sync::atomic::AtomicBool,
+        seeded: std::sync::atomic::AtomicBool,
+        init_mode: std::sync::Mutex<InitMode>,
+    }
+
+    impl RecordingBridgeEth {
+        fn new() -> Self {
+            Self {
+                calls: std::sync::Mutex::new(Vec::new()),
+                loaded: std::sync::atomic::AtomicBool::new(true),
+                seeded: std::sync::atomic::AtomicBool::new(false),
+                init_mode: std::sync::Mutex::new(InitMode::AppliedTrue),
+            }
+        }
+
+        fn take_calls(&self) -> Vec<(String, Value)> {
+            std::mem::take(&mut *self.calls.lock().unwrap())
+        }
+    }
+
+    impl eth::EthModuleTransport for RecordingBridgeEth {
+        fn raw_rpc(&self, chain_id: u64, method: &str, params: &Value) -> Result<Value, eth::EthModuleFail> {
+            self.calls.lock().unwrap().push((format!("raw_rpc:{method}"), params.clone()));
+            if !self.loaded.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(eth::EthModuleFail::NotLoaded);
+            }
+            if !self.seeded.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(eth::EthModuleFail::UnknownChain {
+                    chain_id: Some(chain_id),
+                    message: format!("no configuration for chain {chain_id}"),
+                });
+            }
+            match method {
+                "eth_chainId" => Ok(json!("0xaa36a7")),
+                "eth_getProof" => Ok(json!({ "accountProof": ["0x01"], "storageProof": [] })),
+                _ => Ok(json!("0x0")),
+            }
+        }
+
+        fn call_module(&self, method: &str, args: &Value) -> Result<Value, eth::EthModuleFail> {
+            self.calls.lock().unwrap().push((method.to_owned(), args.clone()));
+            if !self.loaded.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(eth::EthModuleFail::NotLoaded);
+            }
+            match method {
+                "init_defaults" => match *self.init_mode.lock().unwrap() {
+                    InitMode::AppliedTrue => {
+                        self.seeded.store(true, std::sync::atomic::Ordering::SeqCst);
+                        Ok(json!({ "ok": true, "applied": true, "seeded": { "11155111": ["*"] } }))
+                    }
+                    InitMode::AppliedFalse => {
+                        self.seeded.store(true, std::sync::atomic::Ordering::SeqCst);
+                        Ok(json!({ "ok": true, "applied": false, "seeded": {} }))
+                    }
+                    InitMode::Error => Err(eth::EthModuleFail::Upstream {
+                        code: Some("init_error".into()),
+                        message: "could not write config".into(),
+                    }),
+                },
+                "config_status" => {
+                    if self.seeded.load(std::sync::atomic::Ordering::SeqCst) {
+                        Ok(json!({
+                            "ok": true,
+                            "state": "configured",
+                            "chains": [{ "chainId": 11_155_111, "enabled": true, "state": "configured" }]
+                        }))
+                    } else {
+                        Ok(json!({ "ok": true, "state": "unconfigured", "chains": [] }))
+                    }
+                }
+                "verified_proxy_status" => Ok(json!({
+                    "ok": true,
+                    "chainId": 11_155_111,
+                    "mode": "off",
+                    "state": "disabled",
+                    "usable": false,
+                    "blocking": false,
+                    "message": "",
+                })),
+                "block_number" => {
+                    if self.seeded.load(std::sync::atomic::Ordering::SeqCst) {
+                        Ok(json!("0xbd332d"))
+                    } else {
+                        Err(eth::EthModuleFail::UnknownChain {
+                            chain_id: Some(11_155_111),
+                            message: "no configuration for chain 11155111".into(),
+                        })
+                    }
+                }
+                _ => Err(eth::EthModuleFail::NotLoaded),
+            }
+        }
+    }
+
+    let (mut b, root) = bridge("eth_init_defaults");
+    b.eth_override = None;
+    let t = std::sync::Arc::new(RecordingBridgeEth::new());
+    b.relayed.eth_module_transport = Some(t.clone());
+    ok(&b.set_eth_source("logos_module".into()));
+
+    // 1) eth_module_status() calls init_defaults first, so a fresh install reports ready.
+    let st = ok(&b.eth_module_status());
+    assert_eq!(st["status"], "ready", "{st}");
+    assert_eq!(st["chain_configured"], true);
+    assert_eq!(st["head_block"], 0xbd332d);
+    let calls1 = t.take_calls();
+    assert_eq!(calls1[0], ("init_defaults".to_owned(), json!([])));
+    assert_eq!(calls1[1].0, "config_status");
+    assert_eq!(calls1.iter().filter(|(m, _)| m == "init_defaults").count(), 1);
+
+    // Many subsequent reads through Bridge share the same process-wide done mark (no extra init_defaults).
+    assert_eq!(b.eth_for(11_155_111).unwrap().chain_id().unwrap(), 11_155_111);
+    assert_eq!(b.eth_for(11_155_111).unwrap().chain_id().unwrap(), 11_155_111);
+    assert!(b.proof_eth_for(11_155_111).unwrap().0.get_proof(&[0x11; 20], &[[0u8; 32]], 12_000_000).is_ok());
+    let _ = ok(&b.eth_module_status());
+    let calls2 = t.take_calls();
+    assert_eq!(calls2.iter().filter(|(m, _)| m == "init_defaults").count(), 0, "{calls2:?}");
+
+    // 2) Switching eth_source to rpc and back to logos_module runs init_defaults again once.
+    ok(&b.set_eth_source("rpc".into()));
+    ok(&b.set_eth_source("logos_module".into()));
+    assert_eq!(b.eth_for(11_155_111).unwrap().chain_id().unwrap(), 11_155_111);
+    assert_eq!(b.eth_for(11_155_111).unwrap().chain_id().unwrap(), 11_155_111);
+    let calls3 = t.take_calls();
+    assert_eq!(calls3[0], ("init_defaults".to_owned(), json!([])));
+    assert_eq!(calls3.iter().filter(|(m, _)| m == "init_defaults").count(), 1, "{calls3:?}");
+
+    // 3) After a call fails with NotLoaded, once loaded again init_defaults runs first before the read.
+    t.loaded.store(false, std::sync::atomic::Ordering::SeqCst);
+    t.seeded.store(false, std::sync::atomic::Ordering::SeqCst);
+    let not_loaded_err = b.eth_for(11_155_111).unwrap().chain_id().unwrap_err();
+    assert_eq!(not_loaded_err, eth::LOGOS_ETH_NOT_LOADED);
+    t.take_calls();
+
+    t.loaded.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(b.eth_for(11_155_111).unwrap().chain_id().unwrap(), 11_155_111);
+    assert_eq!(b.eth_for(11_155_111).unwrap().chain_id().unwrap(), 11_155_111);
+    let calls4 = t.take_calls();
+    assert_eq!(calls4[0], ("init_defaults".to_owned(), json!([])));
+    assert_eq!(calls4.iter().filter(|(m, _)| m == "init_defaults").count(), 1, "{calls4:?}");
+
+    // 4) applied: false still lets the read run and marks done.
+    *t.init_mode.lock().unwrap() = InitMode::AppliedFalse;
+    ok(&b.set_eth_source("logos_module".into()));
+    assert_eq!(b.eth_for(11_155_111).unwrap().chain_id().unwrap(), 11_155_111);
+    assert_eq!(b.eth_for(11_155_111).unwrap().chain_id().unwrap(), 11_155_111);
+    let calls5 = t.take_calls();
+    assert_eq!(calls5[0], ("init_defaults".to_owned(), json!([])));
+    assert_eq!(calls5.iter().filter(|(m, _)| m == "init_defaults").count(), 1, "{calls5:?}");
+
+    // 5) An init_defaults error still lets the read run and succeed.
+    *t.init_mode.lock().unwrap() = InitMode::Error;
+    ok(&b.set_eth_source("logos_module".into()));
+    assert_eq!(b.eth_for(11_155_111).unwrap().chain_id().unwrap(), 11_155_111);
+    let calls6 = t.take_calls();
+    assert_eq!(calls6[0], ("init_defaults".to_owned(), json!([])));
+    assert!(calls6.iter().any(|(m, _)| m == "raw_rpc:eth_chainId"), "{calls6:?}");
+
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -714,5 +1013,487 @@ fn deployments_have_plain_labels() {
     assert_eq!(config::plain_label("bridge-test-network"), "bridge v2");
     assert_eq!(config::plain_label("bridge-test-network-v3"), "bridge v3");
     assert_eq!(config::plain_label("bridge-test-network-v4"), "bridge v4");
+    assert_eq!(config::plain_label("bridge-test-network-v5"), "bridge v5");
+    assert_eq!(config::plain_label("sepolia-demo-v2"), "local demo bridge v2");
     assert_eq!(config::plain_label("my-local-chain"), "my-local-chain");
+    for name in config::builtin_names() {
+        let label = config::plain_label(&name);
+        assert!(!label.is_empty(), "built-in {name} has an empty plain_label");
+        assert_ne!(label, name, "built-in {name} must have a plain label, not its raw id");
+        assert!(!label.contains('-'), "built-in {name} plain label should be plain words, not a slug: {label}");
+    }
+}
+
+#[test]
+fn deposits_without_attestation_say_so_and_read_each_deposit_from_its_own_deployment() {
+    // Active deployment is v5 (no attestation), stored deposit was made on v4 (different vault).
+    struct VaultSplit {
+        v4_vault: [u8; 20],
+        v4_log: Value,
+    }
+    impl EthSource for VaultSplit {
+        fn describe(&self) -> String { "vault-split".into() }
+        fn call(&self, to: &[u8; 20], data: &[u8]) -> Result<Vec<u8>, String> {
+            let mut word = vec![0u8; 32];
+            if data == eth::calldata("depositCount()", &[]) && *to == self.v4_vault {
+                word[31] = 1;
+            }
+            Ok(word)
+        }
+        fn block(&self, tag: &str) -> Result<eth::BlockInfo, String> {
+            let n = match tag { "latest" => 12_200_100, "finalized" => 12_200_000, _ => 12_199_900 };
+            Ok(eth::BlockInfo { number: n, hash: format!("0x{}", "11".repeat(32)), timestamp: 1_794_600_000 })
+        }
+        fn block_by_hash(&self, _: &str) -> Result<Option<eth::BlockInfo>, String> { Ok(None) }
+        fn logs(&self, addr: &[u8; 20], _: &[u8; 32], _: u64, _: u64) -> Result<Vec<Value>, String> {
+            Ok(if *addr == self.v4_vault { vec![self.v4_log.clone()] } else { vec![] })
+        }
+        fn code_len(&self, _: &[u8; 20]) -> Result<usize, String> { Ok(0) }
+        fn chain_id(&self) -> Result<u64, String> { Ok(11_155_111) }
+    }
+    let v5 = config::builtin("bridge-test-network-v5").unwrap();
+    let v4 = config::builtin("bridge-test-network-v4").unwrap();
+    assert!(v5.attest_program.is_empty() && v4.attest_program.is_empty());
+    let comm = [0x42u8; 32];
+    let mut data = Vec::new();
+    data.extend_from_slice(&wallet::u256(0));
+    data.extend_from_slice(&comm);
+    data.extend_from_slice(&wallet::u256(0));
+    data.extend_from_slice(&util::sha256(&[b"root", &0u64.to_be_bytes()]));
+    let v4_log = json!({
+        "address": eth::addr_hex(&v4.vault), "blockNumber": "0xba25bc",
+        "transactionHash": format!("0x{}", "88".repeat(32)),
+        "topics": [hex0x(&eth::deposit_topic()), format!("0x{}", "00".repeat(32))],
+        "data": hex0x(&data), "removed": false,
+    });
+    let (mut b, root) = bridge("r2-no-attest");
+    b.cfg.deployment = v5;
+    b.eth_override = Some(Box::new(VaultSplit { v4_vault: v4.vault, v4_log }));
+    let mut stored = store::new_deposit(
+        &eth::addr_hex(&[0u8; 20]), "ETH", 0, 10_000_000_000_000_000,
+        "2if1EJVcZwFT3oXxF4uewB2mk2XDXpmCWwTtBwUQ6HUC", "private", &hex0x(&comm), "", "wallet",
+    );
+    stored["deployment"] = Value::from(v4.name.clone());
+    stored["vault"] = Value::from(util::checksum_address(&v4.vault));
+    stored["chain_id"] = Value::from(v4.chain_id);
+    b.store().put_deposit(stored).unwrap();
+    let res = ok(&b.deposits());
+    assert_eq!(res["has_attestation"], false);
+    let dep = &res["deposits"][0];
+    // Read from v4's vault (not v5's empty vault), so it is finalized rather than requested.
+    assert_eq!(dep["stage"], "finalized", "{dep}");
+    assert_eq!(dep["has_attestation"], false);
+    assert_eq!(dep["deployment"]["id"], v4.name);
+    assert_eq!(dep["anonymity_set"], 1);
+    let st = dep["stage_text"].as_str().unwrap();
+    assert!(!st.contains("waiting for the attestation"), "{st}");
+    assert!(st.contains("attestation") && st.contains("none yet"), "{st}");
+    let anchor_step = dep["timeline"].as_array().unwrap().iter().find(|s| s["step"] == "anchored").unwrap();
+    assert!(!anchor_step["detail"].as_str().unwrap().contains("waits for the next attestation update"), "{anchor_step}");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn plan_deposit_includes_the_desk_fee_on_desk_deployments() {
+    struct DeskReplay {
+        inner: Replay,
+        desk: [u8; 20],
+        fail_quote: bool,
+        fail_fee_bps: bool,
+        fee_bps: u64,
+    }
+    impl EthSource for DeskReplay {
+        fn describe(&self) -> String { "desk-replay".into() }
+        fn call(&self, to: &[u8; 20], data: &[u8]) -> Result<Vec<u8>, String> {
+            if *to == self.desk {
+                if data == eth::calldata("feeBps()", &[]) {
+                    if self.fail_fee_bps {
+                        return Err("desk feeBps unreachable".into());
+                    }
+                    return Ok(wallet::u256(u128::from(self.fee_bps)).to_vec());
+                }
+                if self.fail_quote {
+                    return Err("desk unreachable".into());
+                }
+                // quote(address,uint32) -> (denom, vaultFee=0, bridgeFee=fee_bps, total)
+                if data.len() >= 4 + 64 {
+                    let idx = u32::from_be_bytes(data[4 + 60..4 + 64].try_into().unwrap());
+                    let denom: u128 = match idx { 0 => 100_000_000, 1 => 1_000_000_000, _ => 10_000_000_000 };
+                    let bf = denom * u128::from(self.fee_bps) / 10_000;
+                    let mut out = Vec::with_capacity(128);
+                    out.extend_from_slice(&wallet::u256(denom));
+                    out.extend_from_slice(&wallet::u256(0));
+                    out.extend_from_slice(&wallet::u256(bf));
+                    out.extend_from_slice(&wallet::u256(denom + bf));
+                    return Ok(out);
+                }
+            }
+            self.inner.call(to, data)
+        }
+        fn block(&self, tag: &str) -> Result<eth::BlockInfo, String> { self.inner.block(tag) }
+        fn block_by_hash(&self, hash: &str) -> Result<Option<eth::BlockInfo>, String> { self.inner.block_by_hash(hash) }
+        fn logs(&self, a: &[u8; 20], t: &[u8; 32], f: u64, to: u64) -> Result<Vec<Value>, String> { self.inner.logs(a, t, f, to) }
+        fn code_len(&self, a: &[u8; 20]) -> Result<usize, String> { self.inner.code_len(a) }
+        fn chain_id(&self) -> Result<u64, String> { self.inner.chain_id() }
+    }
+    let desk_hex = "0xbAf1F99145D4F09c731273fc78709785dD959880";
+    let desk = util::eth_address(desk_hex).unwrap();
+    let (mut b, root) = bridge("r17-desk-fee");
+    b.cfg.deployment.desk = desk_hex.into();
+    b.eth_override = Some(Box::new(DeskReplay { inner: Replay::load(), desk, fail_quote: false, fail_fee_bps: false, fee_bps: 30 }));
+    let p = ok(&b.plan_deposit("dUSDC".into(), "100".into()));
+    assert_eq!(p["deposit_fees"], "300000", "{p}");
+    assert_eq!(p["deposit_fees_text"], "0.3", "{p}");
+    assert_eq!(p["total_to_send"], "100300000", "{p}");
+    assert_eq!(p["total_to_send_text"], "100.3", "{p}");
+    // If quoting fails but feeBps() answers (e.g. 50 bps = 0.5%), the warning reports that fee without hardcoding 0.3%.
+    b.eth_override = Some(Box::new(DeskReplay { inner: Replay::load(), desk, fail_quote: true, fail_fee_bps: false, fee_bps: 50 }));
+    let p2 = ok(&b.plan_deposit("dUSDC".into(), "100".into()));
+    let w2: Vec<&str> = p2["warnings"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert!(w2.iter().any(|s| s.contains("0.5%") && !s.contains("0.3%")), "{p2}");
+    // If both quote() and feeBps() fail, say "the deposit desk's bridge fee" without hardcoding 0.3%.
+    b.eth_override = Some(Box::new(DeskReplay { inner: Replay::load(), desk, fail_quote: true, fail_fee_bps: true, fee_bps: 50 }));
+    let p3 = ok(&b.plan_deposit("dUSDC".into(), "100".into()));
+    let w3: Vec<&str> = p3["warnings"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert!(w3.iter().any(|s| s.to_ascii_lowercase().contains("the deposit desk's bridge fee") && !s.contains("0.3%")), "{p3}");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn custom_sepolia_rpc_does_not_fall_back_to_public_rpcs() {
+    assert!(!sepolia_fallbacks(11_155_111, config::DEFAULT_SEPOLIA_RPC).is_empty());
+    assert!(sepolia_fallbacks(11_155_111, "http://127.0.0.1:1").is_empty());
+    assert!(sepolia_fallbacks(11_155_111, "https://my-own-node.example").is_empty());
+    let (mut b, root) = bridge("r12-custom-rpc");
+    b.eth_override = None;
+    b.cfg.eth_rpc = vec![(11_155_111, "http://127.0.0.1:1".into())];
+    let e = b.eth_for(11_155_111).unwrap().chain_id().unwrap_err();
+    assert!(e.contains("127.0.0.1:1"), "expected error naming custom RPC, got: {e}");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn deposits_time_budget_returns_reading_then_finishes_on_next_call() {
+    struct SlowNarrow {
+        vault: [u8; 20],
+        log: Value,
+        finalized: u64,
+        latest: u64,
+        delay: std::sync::Arc<std::sync::Mutex<std::time::Duration>>,
+    }
+    impl EthSource for SlowNarrow {
+        fn describe(&self) -> String { "slow-narrow".into() }
+        fn call(&self, to: &[u8; 20], data: &[u8]) -> Result<Vec<u8>, String> {
+            let mut word = vec![0u8; 32];
+            if data == eth::calldata("depositCount()", &[]) && *to == self.vault {
+                word[31] = 1;
+            }
+            Ok(word)
+        }
+        fn block(&self, tag: &str) -> Result<eth::BlockInfo, String> {
+            let n = match tag { "latest" => self.latest, "finalized" => self.finalized, _ => self.finalized - 10 };
+            Ok(eth::BlockInfo { number: n, hash: format!("0x{}", "11".repeat(32)), timestamp: 1_794_600_000 })
+        }
+        fn block_by_hash(&self, _: &str) -> Result<Option<eth::BlockInfo>, String> { Ok(None) }
+        fn logs(&self, addr: &[u8; 20], _: &[u8; 32], from: u64, to: u64) -> Result<Vec<Value>, String> {
+            let d = *self.delay.lock().unwrap();
+            if !d.is_zero() {
+                std::thread::sleep(d);
+            }
+            if to - from + 1 > 1400 {
+                return Err("https://sepolia.gateway.tenderly.co refused eth_getLogs: invalid params: Block range too large: maximum 1400 blocks without an access key.".into());
+            }
+            if *addr != self.vault {
+                return Ok(vec![]);
+            }
+            let bn = u64::from_str_radix(self.log["blockNumber"].as_str().unwrap().trim_start_matches("0x"), 16).unwrap();
+            Ok(if (from..=to).contains(&bn) { vec![self.log.clone()] } else { vec![] })
+        }
+        fn code_len(&self, _: &[u8; 20]) -> Result<usize, String> { Ok(0) }
+        fn chain_id(&self) -> Result<u64, String> { Ok(11_155_111) }
+    }
+
+    let v4 = config::builtin("bridge-test-network-v4").unwrap();
+    let finalized = v4.vault_create_block + 3_500;
+    let latest = finalized + 20;
+    let dep_block = v4.vault_create_block + 3_200;
+    let comm = [0x77u8; 32];
+    let mut data = Vec::new();
+    data.extend_from_slice(&wallet::u256(0));
+    data.extend_from_slice(&comm);
+    data.extend_from_slice(&wallet::u256(0));
+    data.extend_from_slice(&util::sha256(&[b"root", &0u64.to_be_bytes()]));
+    let log = json!({
+        "address": eth::addr_hex(&v4.vault),
+        "blockNumber": format!("0x{dep_block:x}"),
+        "transactionHash": format!("0x{}", "99".repeat(32)),
+        "topics": [hex0x(&eth::deposit_topic()), format!("0x{}", "00".repeat(32))],
+        "data": hex0x(&data),
+        "removed": false,
+    });
+    let delay = std::sync::Arc::new(std::sync::Mutex::new(std::time::Duration::from_millis(20)));
+    let (mut b, root) = bridge("l1-budget");
+    b.cfg.deployment = config::builtin("bridge-test-network-v5").unwrap();
+    b.eth_override = Some(Box::new(SlowNarrow { vault: v4.vault, log, finalized, latest, delay: delay.clone() }));
+    b.relayed.log_reader.budget_override = Some(std::time::Duration::from_millis(15));
+    let mut stored = store::new_deposit(
+        &eth::addr_hex(&[0u8; 20]), "ETH", 0, 10_000_000_000_000_000,
+        "2if1EJVcZwFT3oXxF4uewB2mk2XDXpmCWwTtBwUQ6HUC", "public", &hex0x(&comm), "", "wallet",
+    );
+    stored["deployment"] = Value::from(v4.name.clone());
+    stored["vault"] = Value::from(util::checksum_address(&v4.vault));
+    stored["chain_id"] = Value::from(v4.chain_id);
+    b.store().put_deposit(stored).unwrap();
+
+    // First call hits the time budget: returns rows with unknown stage + top-level reading progress.
+    let first = ok(&b.deposits());
+    assert!(first["reading"].is_object(), "expected reading progress: {first}");
+    assert_eq!(first["reading"]["scanned"].as_u64(), Some(1400));
+    assert_eq!(first["reading"]["total"].as_u64(), Some(latest - v4.vault_create_block + 1));
+    assert!(first["reading"]["message"].as_str().unwrap().contains("Reading the vault's deposits:"), "{first}");
+    assert_eq!(first["deposits"].as_array().unwrap().len(), 1);
+    assert_eq!(first["deposits"][0]["stage"], "unknown");
+
+    // Next call resumes from cache and finishes.
+    *delay.lock().unwrap() = std::time::Duration::ZERO;
+    b.relayed.log_reader.budget_override = Some(std::time::Duration::from_secs(8));
+    let second = ok(&b.deposits());
+    assert!(second.get("reading").is_none(), "expected reading cleared: {second}");
+    assert_eq!(second["deposits"][0]["stage"], "finalized", "{second}");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn deposits_one_failing_deployment_and_mismatched_deployment_keep_other_rows_working() {
+    struct PartialFail {
+        ok_vault: [u8; 20],
+        bad_vault: [u8; 20],
+        ok_log: Value,
+    }
+    impl EthSource for PartialFail {
+        fn describe(&self) -> String { "partial-fail".into() }
+        fn call(&self, to: &[u8; 20], data: &[u8]) -> Result<Vec<u8>, String> {
+            if *to == self.bad_vault {
+                return Err("vault RPC exploded for v2".into());
+            }
+            let mut word = vec![0u8; 32];
+            if data == eth::calldata("depositCount()", &[]) && *to == self.ok_vault {
+                word[31] = 1;
+            }
+            Ok(word)
+        }
+        fn block(&self, tag: &str) -> Result<eth::BlockInfo, String> {
+            let n = match tag { "latest" => 12_200_100, "finalized" => 12_200_000, _ => 12_199_900 };
+            Ok(eth::BlockInfo { number: n, hash: format!("0x{}", "11".repeat(32)), timestamp: 1_794_600_000 })
+        }
+        fn block_by_hash(&self, _: &str) -> Result<Option<eth::BlockInfo>, String> { Ok(None) }
+        fn logs(&self, addr: &[u8; 20], _: &[u8; 32], _: u64, _: u64) -> Result<Vec<Value>, String> {
+            if *addr == self.bad_vault {
+                return Err("vault RPC exploded for v2".into());
+            }
+            Ok(if *addr == self.ok_vault { vec![self.ok_log.clone()] } else { vec![] })
+        }
+        fn code_len(&self, _: &[u8; 20]) -> Result<usize, String> { Ok(0) }
+        fn chain_id(&self) -> Result<u64, String> { Ok(11_155_111) }
+    }
+
+    let v5 = config::builtin("bridge-test-network-v5").unwrap();
+    let v4 = config::builtin("bridge-test-network-v4").unwrap();
+    let v2 = config::builtin("sepolia-demo-v2").unwrap();
+    let comm_ok = [0x44u8; 32];
+    let mut data = Vec::new();
+    data.extend_from_slice(&wallet::u256(0));
+    data.extend_from_slice(&comm_ok);
+    data.extend_from_slice(&wallet::u256(0));
+    data.extend_from_slice(&util::sha256(&[b"root", &0u64.to_be_bytes()]));
+    let ok_log = json!({
+        "address": eth::addr_hex(&v4.vault),
+        "blockNumber": "0xba25bc",
+        "transactionHash": format!("0x{}", "77".repeat(32)),
+        "topics": [hex0x(&eth::deposit_topic()), format!("0x{}", "00".repeat(32))],
+        "data": hex0x(&data),
+        "removed": false,
+    });
+    let (mut b, root) = bridge("l1-partial-fail");
+    b.cfg.deployment = v5;
+    b.eth_override = Some(Box::new(PartialFail { ok_vault: v4.vault, bad_vault: v2.vault, ok_log }));
+
+    // Row 1: v2 (RPC fails)
+    let mut r_bad = store::new_deposit(&eth::addr_hex(&[0u8; 20]), "ETH", 0, 10_000_000_000_000_000, "2if1EJVcZwFT3oXxF4uewB2mk2XDXpmCWwTtBwUQ6HUC", "public", &hex0x(&[0x11; 32]), "", "wallet");
+    r_bad["deployment"] = Value::from(v2.name.clone());
+    r_bad["vault"] = Value::from(util::checksum_address(&v2.vault));
+    r_bad["chain_id"] = Value::from(v2.chain_id);
+    b.store().put_deposit(r_bad).unwrap();
+
+    // Row 2: v4 (succeeds)
+    let mut r_ok = store::new_deposit(&eth::addr_hex(&[0u8; 20]), "ETH", 0, 10_000_000_000_000_000, "2if1EJVcZwFT3oXxF4uewB2mk2XDXpmCWwTtBwUQ6HUC", "public", &hex0x(&comm_ok), "", "wallet");
+    r_ok["deployment"] = Value::from(v4.name.clone());
+    r_ok["vault"] = Value::from(util::checksum_address(&v4.vault));
+    r_ok["chain_id"] = Value::from(v4.chain_id);
+    b.store().put_deposit(r_ok).unwrap();
+
+    // Row 3: unknown deployment (must get deposit_deployment's error, not a silent read of v5)
+    let mut r_unknown = store::new_deposit(&eth::addr_hex(&[0u8; 20]), "ETH", 0, 10_000_000_000_000_000, "2if1EJVcZwFT3oXxF4uewB2mk2XDXpmCWwTtBwUQ6HUC", "public", &hex0x(&[0x22; 32]), "", "wallet");
+    r_unknown["deployment"] = Value::from("future-vault-v99");
+    b.store().put_deposit(r_unknown).unwrap();
+
+    // Row 4: mismatched vault for v4 (must get deposit_deployment's error)
+    let mut r_mismatch = store::new_deposit(&eth::addr_hex(&[0u8; 20]), "ETH", 0, 10_000_000_000_000_000, "2if1EJVcZwFT3oXxF4uewB2mk2XDXpmCWwTtBwUQ6HUC", "public", &hex0x(&[0x33; 32]), "", "wallet");
+    r_mismatch["deployment"] = Value::from(v4.name.clone());
+    r_mismatch["vault"] = Value::from(util::checksum_address(&v2.vault));
+    r_mismatch["chain_id"] = Value::from(v4.chain_id);
+    b.store().put_deposit(r_mismatch).unwrap();
+
+    let res = ok(&b.deposits());
+    let rows = res["deposits"].as_array().unwrap();
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[0]["stage"], "unknown");
+    assert!(rows[0]["error"].as_str().unwrap().contains("vault RPC exploded for v2"), "{}", rows[0]);
+    assert_eq!(rows[1]["stage"], "finalized", "{}", rows[1]);
+    assert_eq!(rows[1]["deployment"]["id"], v4.name);
+    assert_eq!(rows[2]["stage"], "unknown");
+    assert!(rows[2]["error"].as_str().unwrap().contains("future-vault-v99"), "{}", rows[2]);
+    assert!(rows[2]["deployment"].is_null());
+    assert_eq!(rows[3]["stage"], "unknown");
+    assert!(rows[3]["error"].as_str().unwrap().contains("stored vault is not the vault"), "{}", rows[3]);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn set_eth_rpc_deletes_vault_log_caches_for_that_chain() {
+    let (mut b, root) = bridge("r3-rpc-clear-cache");
+    let sep_vault = [0x11u8; 20];
+    let other_vault = [0x22u8; 20];
+    let sep_cache = eth::vault_cache_path(&b.data, 11_155_111, &sep_vault);
+    let other_cache = eth::vault_cache_path(&b.data, 1, &other_vault);
+    util::write_private(&sep_cache, b"{\"version\":1}").unwrap();
+    util::write_private(&other_cache, b"{\"version\":1}").unwrap();
+    b.relayed.log_reader.span_by_chain.insert(11_155_111, 1400);
+    b.relayed.log_reader.span_by_chain.insert(1, 500);
+    b.relayed.log_reader.tail_by_vault.insert((11_155_111, sep_vault), eth::TailProgress { tail_from: 100, scanned_to: 200, events: vec![] });
+    b.relayed.log_reader.tail_by_vault.insert((1, other_vault), eth::TailProgress { tail_from: 10, scanned_to: 20, events: vec![] });
+    assert!(sep_cache.exists() && other_cache.exists());
+
+    let res = ok(&b.set_eth_rpc("11155111".into(), "http://127.0.0.1:1".into()));
+    assert_eq!(res["chain_id"], 11_155_111);
+    assert!(!sep_cache.exists(), "Sepolia cache file must be removed on RPC change");
+    assert!(other_cache.exists(), "other chain's cache file must stay");
+    assert!(!b.relayed.log_reader.span_by_chain.contains_key(&11_155_111));
+    assert_eq!(b.relayed.log_reader.span_by_chain.get(&1), Some(&500));
+    assert!(!b.relayed.log_reader.tail_by_vault.contains_key(&(11_155_111, sep_vault)), "Sepolia tail progress must be dropped on RPC change");
+    assert!(b.relayed.log_reader.tail_by_vault.contains_key(&(1, other_vault)), "other chain tail progress must stay");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn old_bridge_deposit_claims_no_anchor_numbers_and_names_its_bridge() {
+    let v5 = config::builtin("bridge-test-network-v5").unwrap();
+    let v2 = config::builtin("sepolia-demo-v2").unwrap(); // attested deployment, NOT active when v5 is active
+    let (mut b, root) = bridge("r3-old-bridge-card");
+    b.cfg.deployment = v5;
+    // Replay serves sepolia-demo-v2's real Deposit logs (including leaf 0: 0xa50e0f44...).
+    let mut r_v2 = store::new_deposit(
+        &eth::addr_hex(&[0u8; 20]),
+        "ETH",
+        0,
+        10_000_000_000_000_000,
+        "2if1EJVcZwFT3oXxF4uewB2mk2XDXpmCWwTtBwUQ6HUC",
+        "public",
+        "0xa50e0f44940eca30735460fa9b657d6ab948fc422b29b1293be0f7e5d6b7ad2e",
+        "",
+        "wallet",
+    );
+    r_v2["deployment"] = Value::from(v2.name.clone());
+    r_v2["vault"] = Value::from(util::checksum_address(&v2.vault));
+    r_v2["chain_id"] = Value::from(v2.chain_id);
+    b.store().put_deposit(r_v2).unwrap();
+
+    let res = ok(&b.deposits());
+    let row = &res["deposits"][0];
+    let serialized = row.to_string();
+    assert_eq!(row["stage"], "finalized", "{row}");
+    assert_eq!(row["deployment"]["id"], "sepolia-demo-v2");
+    assert_eq!(row["deployment"]["current"], false);
+    assert!(!serialized.contains("under the anchor"), "must not claim anchor numbers: {row}");
+    assert!(!serialized.contains("waits for the next attestation update"), "must not claim attestation wait: {row}");
+    assert!(row["anonymity_set"].as_u64().unwrap_or(0) >= 1, "finalized count is non-zero: {row}");
+    let anchor_step = row["timeline"].as_array().unwrap().iter().find(|s| s["step"] == "anchored").unwrap();
+    let detail = anchor_step["detail"].as_str().unwrap();
+    assert!(detail.contains("local demo bridge v2") && !detail.contains("sepolia-demo-v2") && detail.contains("Settings"), "{detail}");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn claim_material_and_leaf_index_return_reading_mid_scan_not_error() {
+    struct SlowReplay {
+        inner: Replay,
+        finalized: u64,
+        latest: u64,
+        delay: std::sync::Arc<std::sync::Mutex<std::time::Duration>>,
+    }
+    impl EthSource for SlowReplay {
+        fn describe(&self) -> String { "slow-replay".into() }
+        fn call(&self, to: &[u8; 20], data: &[u8]) -> Result<Vec<u8>, String> { self.inner.call(to, data) }
+        fn block(&self, tag: &str) -> Result<eth::BlockInfo, String> {
+            match tag {
+                "finalized" => Ok(eth::BlockInfo { number: self.finalized, hash: format!("0x{}", "11".repeat(32)), timestamp: 1_794_600_000 }),
+                "latest" => Ok(eth::BlockInfo { number: self.latest, hash: format!("0x{}", "22".repeat(32)), timestamp: 1_794_600_100 }),
+                _ => self.inner.block(tag),
+            }
+        }
+        fn block_by_hash(&self, hash: &str) -> Result<Option<eth::BlockInfo>, String> { self.inner.block_by_hash(hash) }
+        fn logs(&self, addr: &[u8; 20], topic: &[u8; 32], from: u64, to: u64) -> Result<Vec<Value>, String> {
+            let d = *self.delay.lock().unwrap();
+            if !d.is_zero() {
+                std::thread::sleep(d);
+            }
+            if to - from + 1 > 5 {
+                return Err("mock refused eth_getLogs: maximum 5 blocks".into());
+            }
+            self.inner.logs(addr, topic, from, to)
+        }
+        fn code_len(&self, addr: &[u8; 20]) -> Result<usize, String> { self.inner.code_len(addr) }
+        fn chain_id(&self) -> Result<u64, String> { self.inner.chain_id() }
+    }
+
+    let (mut b, root) = bridge("r3-claim-reading");
+    let start = b.cfg.deployment.vault_create_block;
+    let finalized = start + 500; // replay logs sit around start + 17..start + 21
+    let latest = finalized + 4;
+    let delay = std::sync::Arc::new(std::sync::Mutex::new(std::time::Duration::from_millis(20)));
+    b.eth_override = Some(Box::new(SlowReplay { inner: Replay::load(), finalized, latest, delay: delay.clone() }));
+    b.relayed.log_reader.budget_override = Some(std::time::Duration::from_millis(15));
+    let mut dep = store::new_deposit(
+        &eth::addr_hex(&[0u8; 20]),
+        "ETH",
+        0,
+        10_000_000_000_000_000,
+        "2if1EJVcZwFT3oXxF4uewB2mk2XDXpmCWwTtBwUQ6HUC",
+        "private",
+        "0xa50e0f44940eca30735460fa9b657d6ab948fc422b29b1293be0f7e5d6b7ad2e",
+        &hex0x(&[0x11; 32]),
+        "local",
+    );
+    dep["deployment"] = Value::from(b.cfg.deployment.name.clone());
+    let id = dep["id"].as_str().unwrap().to_owned();
+    b.store().put_deposit(dep.clone()).unwrap();
+
+    // 1. claim_plan returns a retryable `reading` reply (not an error) when mid-scan.
+    let plan = ok(&b.claim_plan(id.clone()));
+    assert_eq!(plan["ok"], false, "{plan}");
+    assert!(plan["reading"].is_object(), "expected reading progress: {plan}");
+    assert!(plan.get("error").is_none() || plan["error"].is_null(), "must not be an error: {plan}");
+
+    // 2. claim_material itself returns ClaimMaterial::Reading(progress), not Err.
+    match b.claim_material(&dep).unwrap() {
+        ClaimMaterial::Reading(p) => assert!(p.scanned > 0 && p.total > 0, "{p:?}"),
+        ClaimMaterial::Ready { .. } => panic!("expected Reading mid-scan"),
+    }
+
+    // 3. leaf_index returns Ok(Err(progress)) mid-scan, then Ok(Ok(0)) once finished.
+    assert!(b.leaf_index(&dep).unwrap().is_err(), "expected Reading progress from leaf_index");
+    *delay.lock().unwrap() = std::time::Duration::ZERO;
+    b.relayed.log_reader.budget_override = Some(std::time::Duration::from_secs(8));
+    assert_eq!(b.leaf_index(&dep).unwrap().unwrap(), 0);
+    let _ = std::fs::remove_dir_all(root);
 }

@@ -2,7 +2,7 @@
 
 `src/lib/lns.js` lets the deposit page take an LNS name (bare, `alice`) where a person types the
 LEZ account to be paid. It resolves the name in the browser to the **public account its holder
-published**, straight from the LEZ 0.4 bridge test network's JSON-RPC. Tests: `test/lns.test.mjs`
+published**, straight from our test network's JSON-RPC. Tests: `test/lns.test.mjs`
 (14, offline). Vectors: `test/vectors/lns-v1.json`, made by `tools/lns-vectors.mjs`. Written
 2026-11-14.
 
@@ -165,20 +165,20 @@ LNS page on this chain. The page and this module never send the name itself.
 
 ## 7. Wording for the page
 
-- **Label:** `Your LEZ 0.4 account or LNS name`
+- **Label:** `Your account or LNS name on our test network`
 - **Placeholder:** `Public/… or a name like alice`
-- **Under "Which account, and why":** `An LNS name works only if it is registered on LEZ 0.4 and its holder published a public account; the deposit is bound to that account, not to the name.` and `The page checks the exact name you type. Names cannot be searched or listed. …`
-- **While checking:** `Checking alice on LEZ 0.4…` ("check", never "look up": LNS has no directory; the page can only check the one exact name typed, owner 2026-11-15)
-- **Confirmation** (`confirmationLine`): `alice → Public/27rmGq…24oB on LEZ 0.4. The deposit is bound to this account, not to the name.`
-  With a forward: `brand → alice → Public/27rmGq…24oB on LEZ 0.4. The deposit is bound to this account, not to the name.`
+- **Under "Which account, and why":** `An LNS name works only if it is registered on our test network and its holder published a public account; the deposit is bound to that account, not to the name.` and `The page checks the exact name you type. Names cannot be searched or listed. …`
+- **While checking:** `Checking alice on our test network…` ("check", never "look up": LNS has no directory; the page can only check the one exact name typed, owner 2026-11-15)
+- **Confirmation** (`confirmationLine`): `alice → Public/27rmGq…24oB on our test network. The deposit is bound to this account, not to the name.`
+  With a forward: `brand → alice → Public/27rmGq…24oB on our test network. The deposit is bound to this account, not to the name.`
   It is the holder's **published public account**. Show the full `Public/<id>` on tap or hover,
   and in the review step before signing.
 - **Refusals** (the `message` of each code):
   - `invalid_name` / invalid input: `That is neither an LNS name nor a LEZ account. A name is up to 32 letters, digits or dashes, like alice.`
-  - `not_found`: `No such name on LEZ 0.4.`
+  - `not_found`: `No such name on our test network.`
   - `no_public_account`: `The LNS name alice accepts private payments only, so the bridge can't pay it. Paste a LEZ account instead.` (or `… has no public account set, …`)
   - `expired`: `The LNS name alice has expired. Ask its holder for a LEZ account.`
   - `forward_not_found`: `brand points to alice, which isn't registered. Ask its holder for a LEZ account.`
   - `bad_record`: `The record of alice can't be read (…). Paste the LEZ account instead.`
-  - `rpc_error`: `The LEZ 0.4 network can't be read now: <reason>.` Keep the typed name, offer "Try again", never guess.
-  - `changed` (from `confirmSame`, at deposit time): `The LNS name alice changed since you checked it: it now goes to Public/…. Nothing was sent. Check the name with its holder.` (or `…: the LEZ 0.4 network was reset.`)
+  - `rpc_error`: `Our test network can't be read now: <reason>.` Keep the typed name, offer "Try again", never guess.
+  - `changed` (from `confirmSame`, at deposit time): `The LNS name alice changed since you checked it: it now goes to Public/…. Nothing was sent. Check the name with its holder.` (or `…: our test network was reset.`)

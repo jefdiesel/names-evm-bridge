@@ -134,10 +134,11 @@ fn keys(committee_ssz: &[u8], absent: &[usize]) -> Keys {
 
 fn update_input(cfg: &InstanceConfig, prev: &LcSummary, current: &[u8], u: LcUpdate) -> ReceiveInput {
     assert_eq!(committee_hash(current), prev.current_committee);
+    let receiver = Actor::new(BOB, ATTEST);
     ReceiveInput {
-        receiver: Actor::new(BOB, ATTEST),
+        receiver,
         from: None,
-        is_authorized: true,
+        grants: std::collections::BTreeSet::from([receiver]),
         pre_state: ActorState::empty(),
         message: borsh::to_vec(&Message::Instruction(Instruction::Update {
             config: cfg.clone(),

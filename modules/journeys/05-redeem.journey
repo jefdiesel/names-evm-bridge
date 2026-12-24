@@ -1,0 +1,47 @@
+# 05-redeem: Redeem privacy rail works before planning (R14), default amount valid for ETH (R10), recipient validation, relayer default (no send).
+# size: 1280 800
+
+step open LEZ Bridge and navigate to Redeem
+timeout 60000
+eval backend.loadUiModule('lez_bridge_ui')
+expectvisible bridge.home.heading
+expectgone bridge.home.loading
+click bridge.nav.redeem
+expectvisible bridge.redeem.token.ETH
+
+step verify PrivacyRail shows real state before planning (R14) and expands
+expect bridge.redeem.privacy.word :: this.text === "Private"
+click bridge.redeem.privacy
+expectvisible bridge.redeem.privacy.details
+click bridge.redeem.privacy
+expectgone bridge.redeem.privacy.details
+
+step verify relayer default and self-relay privacy toggle (R14)
+expect bridge.redeem.relayer :: this.selected === true
+scrollto bridge.redeem.selfRelay
+click bridge.redeem.selfRelay
+scrollto bridge.redeem.privacy
+expect bridge.redeem.privacy.word :: this.text === "Less private"
+scrollto bridge.redeem.relayer
+click bridge.redeem.relayer
+scrollto bridge.redeem.privacy
+expect bridge.redeem.privacy.word :: this.text === "Private"
+
+step verify default amount valid for ETH (R10) and recipient validation
+scrollto bridge.redeem.amount
+expect bridge.redeem.amount :: this.text !== "" && this.text !== "100"
+expectgone bridge.redeem.cannotReleaseNote
+set bridge.redeem.recipient 1234
+expectvisible bridge.redeem.recipientProblem
+scrollto bridge.redeem.plan
+expect bridge.redeem.plan :: this.enabledState === false
+scrollto bridge.redeem.recipient
+set bridge.redeem.recipient 0x1234
+expectvisible bridge.redeem.recipientProblem
+set bridge.redeem.recipient 0x37a46E7334Dd061E0C7E2298247EE9278d0d321F
+expectgone bridge.redeem.recipientProblem
+scrollto bridge.redeem.plan
+expect bridge.redeem.plan :: this.enabledState === true
+
+step capture Redeem
+shot redeem

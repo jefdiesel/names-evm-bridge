@@ -4,7 +4,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 /**
- * Where to get the Names Wallet test build for LEZ 0.4. The wallet session is building
+ * Where to get the Names Wallet test build for our test network. The wallet session is building
  * /basecamp/test-build/; until that page is live this points at /basecamp/ (never a dead link).
  * Flip it here, then run tools/chrome.mjs and tools/manifest.mjs.
  */

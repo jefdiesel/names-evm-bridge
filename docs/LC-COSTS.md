@@ -59,31 +59,64 @@ measurement methodology from RFP-020. Numbers must be reproducible from the test
 Gas and fee are logged per transaction. Tx bytes are not read from the chain: they are fee ÷ 8 − gas, so a row at another base fee (block 27,985, base 9) has none. Groups under 20 transactions show their raw values, no percentiles.
 <!-- END GENERATED public-stats -->
 
-**Every other action** (local, synthetic, recorded private runs):
+**Every other action** (local, synthetic, recorded private runs — rc3 beside LEZ v0.4.1 / risc0 3.1.0 executor):
 
 <!-- BEGIN GENERATED actions -->
-| Action | cycles = gas | wire bytes | proof time (s) | label | source |
-|---|---:|---:|---:|---:|---:|
-| Init (instance at a real Sepolia checkpoint), public | 9,105,915 | — | none (public) | local | DESIGN.md §9.0 (rc1, block 1222) |
-| Init on the rc3 handoff image (checkpoint slot 11599840), public | 9,116,553 | 26,286 | none (public) | local | public-demo/prove/public-handoff-20261117/init.log (fee 73,142,712 at base fees 8/8, 26,286 wire bytes) |
-| Finality update, one public transaction, executor at 506/512 | 9,252,369 | — | none (public) | local | DESIGN.md §9.3b (attest_cycles public, Sepolia fixture) |
-| Period update Begin, public (period 1415, 509/512; re-run after review) | 3,193,398 | — | none (public) | local | public-demo/prove/public-handoff-20261117/README.md, section 'Re-run after the review fixes' |
-| Period update Finish, public (period 1415, 509/512; re-run after review) | 9,318,848 | — | none (public) | local | public-demo/prove/public-handoff-20261117/README.md, section 'Re-run after the review fixes' |
-| Rotation (first update by the next committee), public, 506/512 (re-run) | 9,347,926 | — | none (public) | local | public-demo/prove/public-handoff-20261117/README.md, section 'Re-run after the review fixes' |
-| Low participation 427/512: FinalityBegin | 6,549,558 | — | none (public) | synthetic | public-demo/prove/finality-split-20261117/README.md |
-| Low participation 427/512: FinalityFinish | 3,780,392 | — | none (public) | synthetic | public-demo/prove/finality-split-20261117/README.md |
-| Low participation 342/512: FinalityBegin | 7,485,921 | — | none (public) | synthetic | public-demo/prove/finality-split-20261117/README.md |
-| Low participation 342/512: FinalityFinish | 3,780,392 | — | none (public) | synthetic | public-demo/prove/finality-split-20261117/README.md |
-| Statement: receipt log (ERC-20 Transfer), public | 174,001 | — | none (public) | local | public-demo/prove/statements-20261117/README.md |
-| Statement: account field (balance), public | 216,605 | — | none (public) | local | public-demo/prove/statements-20261117/README.md |
-| Statement: storage slot (probe), public | 263,347 | — | none (public) | local | DESIGN.md §9.0 (rc1, block 1223) |
-| Reference consumer: ERC-20 claim, public | 216,310 | 6,379 | none (public) | local | public-demo/prove/statements-20261117/README.md, txlen.log |
-| Reference consumer: ETH claim (WETH9 Deposit), public | 158,267 | 3,321 | none (public) | local | public-demo/prove/statements-20261117/README.md, txlen.log |
-| AssertAnchor (the consumer's public trace), executor | 15,997 | — | none (public) | local | DESIGN.md §9.3 |
-| Finality update, PRIVATE path (unchanged Helios, 37.2M cycles), proved | — (unmetered: proved) | — | 7,283 | local | DESIGN.md §9.0a (rc3 Run 2, Apple M4 (16 GB), 4 threads, CPU prover) |
-| Finality update, PRIVATE path, proved (rc1) | — (unmetered: proved) | — | 7,075 | local | DESIGN.md §9.0 (rc1) |
-| Attested claim in a PRIVATE transaction (storage-slot statement + mint), proved | — (unmetered: proved) | — | 676 | local | DESIGN.md §9.0a (rc3 Run 2) |
+| Action | rc3 cycles = gas | v0.4.1 cycles (executor) | wire bytes | proof time (s) | label | source |
+|---|---:|---:|---:|---:|---:|---:|
+| Init (instance at a real Sepolia checkpoint), public | 9,105,915 | 9,034,951 (fixture) | — | none (public) | local | DESIGN.md §9.0 (rc1, block 1222); v0.4.1 `attest_cycles` (rc3 exec: 9,031,373) |
+| Init on the rc3 handoff image (checkpoint slot 11599840), public | 9,116,553 | 9,034,951 (Sepolia) / 9,145,085 (mainnet) | 26,286 | none (public) | local | public-demo/prove/public-handoff-20261117/init.log; v0.4.1 `attest_cycles` (rc3 exec: 9,031,373 / 9,141,346) |
+| Finality update, one public transaction, executor (Sepolia 509/512 / mainnet 507/512) | 9,256,285 / 9,537,290 | 9,260,063 / 9,541,255 | — | none (public) | local | `public_cycles.rs` (rc3; initial Sepolia 9,252,369); v0.4.1 `attest_cycles public` |
+| Period update Begin, public (Sepolia period 1410 / 1411, 509/512) | 3,194,395 / 3,193,398 | 3,197,828 / 3,196,830 | — | none (public) | local | `public_cycles.rs` (rc3); v0.4.1 `attest_cycles public` |
+| Period update Finish, public (Sepolia period 1410 / 1411, 509/512) | 9,319,158 / 9,319,338 | 9,379,813 / 9,379,993 | — | none (public) | local | `public_cycles.rs` (rc3; late rc3 ~9.38M); v0.4.1 `attest_cycles public` |
+| Rotation (first update by the next committee), public (Sepolia 1411, 509/512) | 9,315,028 | 9,318,777 | — | none (public) | local | `public_cycles.rs` (rc3; rc3 chain 506/512: 9,347,926); v0.4.1 `attest_cycles public` |
+| Low participation 427/512: FinalityBegin | 6,549,558 | 6,517,884 (composed; split ≤ +1% of rc3) | — | none (public) | synthetic | public-demo/prove/finality-split-20261117/README.md; v0.4.1 `cycles-sweep` & `cycles-test` |
+| Low participation 427/512: FinalityFinish | 3,780,392 | 3,642,907 (composed; split ≤ +1% of rc3) | — | none (public) | synthetic | public-demo/prove/finality-split-20261117/README.md; v0.4.1 `cycles-sweep` & `cycles-test` |
+| Low participation 342/512: FinalityBegin | 7,485,921 | 7,454,100 (composed; split ≤ +1% of rc3) | — | none (public) | synthetic | public-demo/prove/finality-split-20261117/README.md; v0.4.1 `cycles-sweep` & `cycles-test` |
+| Low participation 342/512: FinalityFinish | 3,780,392 | 3,642,907 (composed; split ≤ +1% of rc3) | — | none (public) | synthetic | public-demo/prove/finality-split-20261117/README.md; v0.4.1 `cycles-sweep` & `cycles-test` |
+| Statement: receipt log (ERC-20 Transfer), public | 174,001 | — | — | none (public) | local | public-demo/prove/statements-20261117/README.md |
+| Statement: account field (balance / probe fixture), public | 216,605 (183,916 exec) | 186,821 | — | none (public) | local | public-demo/prove/statements-20261117/README.md; v0.4.1 `attest_cycles` |
+| Statement: storage slot (probe), public | 263,347 (264,890 exec) | 267,782 | — | none (public) | local | DESIGN.md §9.0; v0.4.1 `attest_cycles` |
+| Reference consumer: ERC-20 claim, public | 216,310 | — | 6,379 | none (public) | local | public-demo/prove/statements-20261117/README.md, txlen.log |
+| Reference consumer: ETH claim (WETH9 Deposit), public | 158,267 | — | 3,321 | none (public) | local | public-demo/prove/statements-20261117/README.md, txlen.log |
+| AssertAnchor (the consumer's public trace), executor | 16,000 | 17,483 | — | none (public) | local | `run-20261114-rc3.txt` (rc1: 15,997); v0.4.1 `attest_cycles` |
+| Finality update, PRIVATE path (unchanged Helios, Sepolia 509/512), proved | 37,235,368 (exec) | 37,239,856 (exec) | — | 7,283 | local | DESIGN.md §9.0a (rc3); v0.4.1 `attest_cycles` |
+| Finality update, PRIVATE path, proved (rc1) | — (unmetered: proved) | — | — | 7,075 | local | DESIGN.md §9.0 (rc1) |
+| Attested claim in a PRIVATE transaction (storage-slot statement + mint), proved | — (unmetered: proved) | — | — | 676 | local | DESIGN.md §9.0a (rc3 Run 2) |
 <!-- END GENERATED actions -->
+
+### LEZ v0.4.1 (risc0 3.1.0) vs rc3 (risc0 3.0.5) — executor breakdown
+
+LEZ v0.4.1 keeps the 10,000,000-cycle per-transaction and per-block public cap (`MAX_GAS_EXEC = 2 * TARGET_GAS_EXEC`), the fee schedule (`BASE_FEE_EXEC_MIN = BASE_FEE_STOR_MIN = 8`), and `PRIVATE_VERIFY_GAS = 409,764`. What changed in v0.4.1 for the light client:
+- **Guest runtime & `ReceiveInput`:** `risc0-zkvm 3.0.5 → 3.1.0` and `ReceiveInput.is_authorized: bool → grants: BTreeSet<Actor>` + `is_authorized()`, producing `attest_guest_public` image `3bbbdc16…4e37` (1,102,760 bytes ELF vs rc3's 1,047,584 bytes). Each actor call rises by ~1.5K–4.5K user cycles; `Advance` (`39,085 → 41,332`), `RecordAnchor` (`18,258 → 20,720`), and `AssertAnchor` (`16,000 → 17,483`).
+- **Private-transaction fees:** v0.4.1 replaces rc3's flat `223,551 + 512` byte charge with `PROOF_BYTES = 223,047` + actual `charged_bytes()`, and adds public-account fee payment (`attest update --fee-payer <public>`) for private updates.
+- **Wallet gas limit:** `wallet::DEFAULT_GAS_LIMIT` rose from `2,000,000` (rc3) to `MAX_GAS_EXEC` (`10,000,000`).
+
+**Recorded fixture scenarios (`attest_cycles public`, `attest_guest_public`, executor only):**
+
+| Scenario (same fixtures) | rc3 (`public_cycles.rs`) | v0.4.1 (`cycles-public`) | Delta | % of 10M cap | Margin | Within 3% of 10M (≥ 9.7M)? |
+|---|---:|---:|---:|---:|---:|---|
+| Sepolia finality, same period (509/512, 1 anchor) | 9,256,285 | 9,260,063 | +3,778 (+0.04%) | 92.60% | 739,937 | No |
+| Mainnet finality, same period (507/512, 2 anchors) | 9,537,290 | 9,541,255 | +3,965 (+0.04%) | 95.41% | 458,745 | No (4.59% margin) |
+| Period 1410 Begin (509/512) | 3,194,395 | 3,197,828 | +3,433 (+0.11%) | 31.98% | 6,802,172 | No |
+| Period 1410 Finish (509/512) | 9,319,158 | 9,379,813 | +60,655 (+0.65%) | 93.80% | 620,187 | No |
+| Rotation into 1411 (509/512, 1 anchor) | 9,315,028 | 9,318,777 | +3,749 (+0.04%) | 93.19% | 681,223 | No |
+| Period 1411 Begin (509/512) | 3,193,398 | 3,196,830 | +3,432 (+0.11%) | 31.97% | 6,803,170 | No |
+| Period 1411 Finish (509/512) | 9,319,338 | 9,379,993 | +60,655 (+0.65%) | 93.80% | 620,007 | No |
+
+All 7 fixture scenarios fit under 10,000,000 cycles on v0.4.1 and pass `attest_cycles`'s ±1% pinned-count test (`tests/public_cycles.rs`). None of the 7 recorded fixture runs at 507–509/512 is within 3% of the 10M cap (mainnet finality at 507/512 is closest at 95.41%). The +60.7K delta on `PeriodFinish` vs the early rc3 pin (`bf0dc638`) reflects both the late-rc3 `JobState`/weak-subjectivity checks (~9.38M already noted in `finality-split-20261117/README.md`) and v0.4.1's `ReceiveInput.grants` overhead across its 4 actor invocations (`submitter` 316,313 + `AssertCurrent` 28,029 + `job PDA` 8,997,837 + `Advance` 37,634).
+
+**Local LEZ v0.4.1 chain metered gas (`scripts/e2e-ci.sh` step 7b, recorded Sepolia fixtures, `attest_guest_public`):**
+
+| Action (local v0.4.1 sequencer, base 8/8) | Executor (`attest_cycles`) | Chain metered gas | % of 10M cap | Margin | Wire bytes | Fee |
+|---|---:|---:|---:|---:|---:|---:|
+| `Init` (same-period / prev-period 1410) | 9,034,951 (`attest_guest`) | 9,126,247 | 91.26% | 873,753 | 26,331 | 73,220,624 |
+| `UpdatePublic` finality (509/512, 1 anchor) | 9,260,063 | 9,263,815 | 92.64% | 736,185 | 27,523 | 74,330,704 |
+| `PeriodBegin` 1410 (509/512) | 3,197,828 | 3,201,627 | 32.02% | 6,798,373 | 27,477 | 25,832,832 |
+| `PeriodFinish` 1410 (509/512) | 9,379,813 | 9,385,460 | 93.85% | 614,540 | 26,417 | 75,295,016 |
+| `UpdatePublic` rotation into 1411 (509/512) | 9,318,777 | 9,322,559 | 93.23% | 677,441 | 27,555 | 74,800,912 |
+
+Each chain-metered public update adds ~3.8K–5.6K gas over the bare executor count (account/fee-payment overhead on the sequencer), and every fee satisfies `8 × gas + 8 × wire_bytes` exactly. A private `attest update` on the main program with `--fee-payer <public>` charged **5,694,800** to the public payer while leaving a clean private account's native balance unchanged.
 
 **How the fee is made** (checked against every logged fee):
 
@@ -98,14 +131,15 @@ Gas and fee are logged per transaction. Tx bytes are not read from the chain: th
 <!-- END GENERATED fee-model -->
 
 - **Proof size.** The public path makes no proof: the sequencer executes the update, and the "size" is
-  the transaction (tx bytes above, 27–31 KB). The private path's proof is the constant below, not
-  measured from our own receipts.
+  the transaction (tx bytes above, 27–31 KB). The private path's proof is **223,047 bytes, measured** on the
+  official LEZ v0.4.1 testnet: all 285 private transactions there (blocks 3807–28252) carry a proof of exactly that
+  size, LEZ's own `PROOF_BYTES`, whatever the transaction proves; a whole private transaction is 235,661–238,627
+  bytes (22-block sample). Record: `public-demo/prove/private-tx-size-20261224/README.md`.
 - **Reproducible from the test suite?** Partly. The executor counts are pinned by
   `lez-bridge/attest/cycles/tests/public_cycles.rs` (build host). The public-chain numbers are
   measurements, not test outputs. The test suite reproduces every table here from the logged raw
   numbers (`scripts/test_lc_cost_model.py`), not the numbers themselves.
-- **Missing:** `CloseJob` gas, and a private transaction's real size from one of our blocks
-  (`RUN-AFTER-3AM.txt` steps 2 and 6).
+- **Missing:** `CloseJob` gas (`RUN-AFTER-3AM.txt` step 2).
 
 ## P1: one transaction
 
@@ -188,18 +222,34 @@ Tracking cost per attestation = the day's tracking cost ÷ attestations that day
 - Period Finish (lc-handoff, n = 2): one transaction fits down to about 461 signers (from 9,572,075 at 494/512 with the finality slope 10,868; 461 with its own 2-point slope 12,946; too few points for a real fit, an extrapolation).
 - So a committee handoff needs MORE signers than a finality update: the period Finish (a whole signature check plus the committee) stops fitting first, and its split at the pairing seam is not built (`public-demo/prove/finality-split-20261117/README.md`). Below that limit a period update has no public path today, only the private proof; the once-per-period liveness floor of § P3 holds only above it.
 
-| Signers | Finality, one tx, handoff image (model) | Label | Finality, one tx, executor (synthetic) | FinalityBegin + FinalityFinish, executor (synthetic) | Finality path at the 10M cap |
-|---|---:|---:|---:|---:|---:|
-| 512 | 9,237,906 | fit, extrapolated | 9,224,671 | 9,395,452 | one transaction |
-| 506 | 9,303,114 | fit, extrapolated | — | — | one transaction |
-| 492 | 9,455,265 | public-chain fit | — | — | one transaction |
-| 477 | 9,618,285 | public-chain fit | — | — | one transaction |
-| 460 | 9,803,041 | fit, extrapolated | — | — | one transaction |
-| 441 | 10,009,532 | fit, extrapolated | 10,000,427 | 10,171,595 | two steps (Begin + Finish) |
-| 427 | 10,161,684 | fit, extrapolated | 10,158,667 | 10,329,950 | two steps (Begin + Finish) |
-| 400 | 10,455,119 | fit, extrapolated | 10,452,659 | 10,623,491 | two steps (Begin + Finish) |
-| 342 | 11,085,462 | fit, extrapolated | 11,095,486 | 11,266,313 | two steps (Begin + Finish) |
+| Signers | Finality, one tx, handoff image (rc3 model) | Label | Finality, one tx, executor rc3 (synthetic) | Finality, one tx, executor v0.4.1 (synthetic) | FinalityBegin + FinalityFinish, rc3 / v0.4.1 composed (synthetic) | Finality path at the 10M cap |
+|---|---:|---|---:|---:|---:|---|
+| 512 | 9,237,906 | fit, extrapolated | 9,224,671 | 9,226,178 (92.26%) | 9,395,452 / 9,226,178 (5,583,271 + 3,642,907) | one transaction |
+| 506 | 9,303,114 | fit, extrapolated | — | 9,292,576 (92.93%) | — / 5,649,669 + 3,642,907 | one transaction |
+| 492 | 9,455,265 | public-chain fit | — | — | — | one transaction |
+| 480 | — | sweep (v0.4.1) | — | 9,575,247 (95.75%) | — / 5,932,340 + 3,642,907 | one transaction |
+| 477 | 9,618,285 | public-chain fit | — | — | — | one transaction |
+| 469 | — | sweep (v0.4.1) | — | 9,698,185 (96.98%) | — / 6,055,278 + 3,642,907 | one transaction |
+| 460 | 9,803,041 | fit, extrapolated | — | — | — | one transaction (⚠ within 3% of cap) |
+| 450 | — | sweep (v0.4.1) | — | 9,904,654 (99.05%) | — / 6,261,747 + 3,642,907 | one transaction (**⚠ within 3% of 10M cap**) |
+| 445 | — | sweep (v0.4.1) | — | 9,959,080 (99.59%) | — / 6,316,173 + 3,642,907 | one transaction (**⚠ within 3% of 10M cap**) |
+| 443 | — | sweep (v0.4.1) | — | 9,980,814 (99.81%) | — / 6,337,907 + 3,642,907 | one transaction (**⚠ within 3% of 10M cap**) |
+| 442 | — | sweep (v0.4.1) | — | 9,991,593 (99.92%) | — / 6,348,686 + 3,642,907 | one transaction (**⚠ within 3% of 10M cap; margin 8,407 — cutoff**) |
+| 441 | 10,009,532 | fit, extrapolated | 10,000,427 | 10,002,535 (100.03%) | 10,171,595 / 6,359,628 + 3,642,907 | two steps (Begin + Finish; over 10M in 1 tx) |
+| 440 | — | sweep (v0.4.1) | — | 10,013,354 (100.13%) | — / 6,370,447 + 3,642,907 | two steps (Begin + Finish) |
+| 430 | — | sweep (v0.4.1) | — | 10,121,911 (101.22%) | — / 6,479,004 + 3,642,907 | two steps (Begin + Finish) |
+| 427 | 10,161,684 | fit, extrapolated | 10,158,667 | 10,160,791 (101.61%) | 10,329,950 / 6,517,884 + 3,642,907 | two steps (Begin + Finish) |
+| 420 | — | sweep (v0.4.1) | — | 10,236,900 (102.37%) | — / 6,593,993 + 3,642,907 | two steps (Begin + Finish) |
+| 400 | 10,455,119 | fit, extrapolated | 10,452,659 | 10,454,168 (104.54%) | 10,623,491 / 6,811,261 + 3,642,907 | two steps (Begin + Finish) |
+| 342 | 11,085,462 | fit, extrapolated | 11,095,486 | 11,097,007 (110.97%) | 11,266,313 / 7,454,100 + 3,642,907 | two steps (Begin + Finish) |
 <!-- END GENERATED participation -->
+
+**Recomputed participation cutoffs on LEZ v0.4.1 (10,000,000-cycle cap; slope `10,935` cycles/missing signer over 512..442, `11,005` over 512..342):**
+- **`UpdatePublic` (Sepolia finality, 1 tx):** **≥ 442/512 signers** (directly measured in `cycles-sweep`: `442` = `9,991,593`, ⚠ within 3% of cap with 8,407 cycles margin; `441` = `10,002,535`, over cap; unchanged from rc3). Flagged within 3% of 10M (`≥ 9.7M`): **442–468/512** (in the sweep: `450`, `445`, `443`, `442`; `469` is `9,698,185`, 1,815 cycles below 9.7M). For **mainnet finality** (2 anchors, `9,541,255` at 507/512): extrapolated cutoff **≥ 466/512** (within 3% of cap at ≤ ~493/512).
+- **`FinalityBegin` / `FinalityFinish` (2-tx pairing-seam split):** **≥ 342/512 signers** (the full 2/3 protocol floor). In `cycles-sweep` composed: Begin `5,583,271` (512) to `7,454,100` (342), Finish `3,642,907`. In `cycles-test` (`attest_cycles split` actual guest calls, including job PDA writes/reads): all 5 rows (`512, 441, 427, 400, 342`) pass under 10M and within 1% of rc3 (`Begin` ≤ ~7.56M at 342/512, `Finish` ≈ 3.78M–3.82M; > 24% margin at the floor).
+- **Rotation (first finality update by next committee, 1 tx):** Sepolia 509/512 = `9,318,777` (margin `681,223`). Extrapolated at `10,935`/missing signer: max 65 missing signers → **≥ 447/512 signers** (unchanged from rc3's ~447; within 3% of cap at ≤ ~474/512).
+- **`PeriodBegin`:** `3,196,830–3,197,828` (32.0% of cap; does not verify the BLS signature — always fits).
+- **`PeriodFinish`:** Sepolia 509/512 = `9,379,813` (period 1410) / `9,379,993` (period 1411), margin `620,007` (+60,655 over early rc3 pin `9,319,158`). Extrapolated at `10,935`/missing signer: max 59 missing → **≥ 453/512 signers** in the executor (**≥ 462/512** at the 2-point rc3 public-chain Finish slope `12,946`; adding the v0.4.1 overhead to the rc3 public-chain observations places the live cutoff near **~466/512**, confirming `lc-handoff.sh`'s `MIN_SIGNERS = 470` proactive private-fallback cutoff). Within 3% of 10M at ≤ ~480/512 (executor) / ≤ ~483/512 (live). Below the cutoff, a period update must use the private path (`attest update`, optionally with `--fee-payer <public>`).
 
 **The one public committee handoff** (public-chain, n = 1, raw values):
 
@@ -226,7 +276,7 @@ running the attestation in a private transaction."
 | Finality update, PRIVATE path, proved (rc1) | 7,075 | 9,483 | local | DESIGN.md §9.0 (rc1) |
 | Attested claim in a PRIVATE transaction (storage-slot statement + mint), proved | 676 | 9,391 | local | DESIGN.md §9.0a (rc3 Run 2) |
 
-- Proof size on the private path: every private LEZ transaction carries the fixed succinct receipt, 223,551 bytes, padded payload 512 bytes, verified for 409,764 gas (LEZ constants, `market.rs`; not measured by us).
+- Proof size on the private path: every private LEZ transaction carries one succinct receipt of 223,047 bytes (LEZ v0.4.1 `PROOF_BYTES`, `market.rs`), measured on all 285 private transactions of the official testnet (`public-demo/prove/private-tx-size-20261224/`), verified for 409,764 gas (`PRIVATE_VERIFY_GAS`). rc3 charged a flat 223,551 + 512 bytes instead.
 - Modelled, not run: a private update on the public path's cheaper signature check (9.29M cycles instead of 37.23M) would take about 1,816 s (proportional to cycles, no fixed cost) to 2,270 s (a line through the two recorded runs, 676 s at 0.40M and 7,283 s at 37.23M: a fixed cost of about 604 s plus 179.4 s per million cycles). Two single runs of different programs, no variance measured: an estimate, not a measurement.
 <!-- END GENERATED private -->
 
@@ -277,9 +327,12 @@ design requires."
 - **Measured (public chain), time.** The follower's cycle (fetch, native BLS check, dry run, send,
   inclusion) takes 13–31 s per update (P5's "on-chain verification" row). Between cycles it sleeps.
 - **Measured (local), the private path.** About 2 h and 9.5 GB per update (P4).
-- **Missing:** the follower's CPU time and peak RAM. They need one `/usr/bin/time` run on a
-  throwaway local chain (`RUN-AFTER-3AM.txt`). The daemon that replaces the loops is another branch's
-  (`lc-daemon`).
+- **Measured (local), CPU and RAM.** On an Apple M4 with 16 GB, against a local LEZ chain, the follower
+  daemon (`lc-follower run`, `lez-bridge/attest/follower`) had used 4.39 s of CPU in 11 h 56 min and held
+  7,984 KB in memory (one `ps` reading). For each update it runs the CLI (`lez-bridge attest update-public`):
+  13 s, 0.41 s of CPU and up to 79,376 KB in memory (two sends: 79,376 KB and 77,808 KB). The rest of the 13 s
+  is waiting on the beacon API and the chain. The CLI was read with `ps` every 0.1 s, so its CPU and memory
+  figures are lower bounds. Record: `docs/lc-costs-data/p6-resources-20261224.txt`.
 
 ## P7: state growth
 

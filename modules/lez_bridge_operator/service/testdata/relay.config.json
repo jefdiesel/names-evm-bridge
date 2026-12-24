@@ -1,0 +1,32 @@
+{
+  "chain_id": 11155111,
+  "jobs": {
+    "claim_relay": {
+      "interval_s": 15,
+      "autostart": true,
+      "relay": {
+        "listen": "127.0.0.1:3297",
+        "sequencer": "http://127.0.0.1:16760/",
+        "cli": "/opt/lez/lez-bridge",
+        "wallet_config": "/w/send/config",
+        "wallet_storage": "/w/send/st",
+        "bridge": "cGfHiC6Kgg3FpFZvgwGcswsCRtp4aBP2fzuXRQPizuN",
+        "token_program": "YMN9Qj5jPNp7j14VPcML1B6xGgcPWVZUGLFU3Mnyfaf",
+        "payer": "Public/AQYyUrwix4BxvfDPz9x1CzjTeirqcdKc7k3D5mBAjxYJ"
+      }
+    },
+    "noop": {
+      "interval_s": 5
+    },
+    "outbound_prep": {
+      "interval_s": 3600
+    },
+    "outbound_watch": {
+      "interval_s": 10800
+    },
+    "probe": {
+      "interval_s": 30
+    }
+  },
+  "password_file": "/w/pw"
+}

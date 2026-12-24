@@ -1,0 +1,13 @@
+{
+ "journey": "00-open",
+ "ok": true,
+ "ms": 20137,
+ "steps": [
+  {
+   "step": "open the LEZ Bridge mini-app",
+   "ok": true,
+   "ms": 20137
+  }
+ ],
+ "skipped": []
+}

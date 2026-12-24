@@ -18,9 +18,11 @@
   enforcing uniqueness with a nullifier keyed on the statement identifier from Functionality #6, verifying the chain
   binding matches the consumer's expectation, handling each typed error code, and the recommended behaviour when an
   attestation cannot be produced (refuse the action, never fall back to an unverified input)." (§9 below.)
-- It also describes, for consumers, what Functionality #1–#9, #13–#15 deliver. The full developer integration journey
-  (Supportability #3) and the CLI and operator journeys (Supportability #5) are outlined in
-  [OPERATORS.md](OPERATORS.md); the module, daemon and IDL documents are being written on branch `lc-daemon`.
+- It also describes, for consumers, what Functionality #1–#9, #13–#15 deliver. The developer integration journey
+  (Supportability #3) is §7, §9 and §11 (the core module `lez_light_client`); the CLI and operator journeys
+  (Supportability #5) are in [OPERATORS.md](OPERATORS.md) and `docs/OPERATOR.md`.
+- **Verification Security #5:** "User-facing and developer-facing documentation must state the trustless verification
+  model and the liveness-only role of any off-chain participant." (The trust model in short, below.)
 
 ## Status
 
@@ -36,6 +38,17 @@
   both reference consumers (records on `public-update`). Reviewed once by a separate AI agent; not audited.
 - **Not built:** the checkpoint-verification API in the Logos Ethereum core module [ext]; a deliberate multi-period
   stall on a public chain (M3); any LEZ testnet 0.4 run.
+
+## The trust model in short
+
+An attestation needs no trusted party beyond two inputs. The consumer relies on Ethereum's sync committee: an update
+counts only with the signatures of at least two thirds of 512 members (`min_participants`, at least 342), which the
+program checks itself. And it relies on the checkpoint its instance started from, once, which it can check itself
+(§6). No off-chain party is trusted beyond that. Whoever submits updates, and the beacon and execution endpoints they read, can only
+delay an update, never forge one: the program verifies every signature and header in its own execution, and the
+consumer verifies inclusion in its own transaction (§7). No one is obliged to submit updates; liveness rests on
+interested parties choosing to spend the gas ([OPERATORS.md](OPERATORS.md) §1). What a colluding committee could do
+is in [SECURITY-AND-TRUST.md](SECURITY-AND-TRUST.md) §5.3.
 
 ## 1. Objects
 
@@ -56,7 +69,11 @@
 
 `Init { config, bootstrap }`: the program checks `config.validate()`, checks that `bootstrap` (the SSZ of
 `/eth/v1/beacon/light_client/bootstrap/{root}`) hashes to `config.checkpoint`, then writes the config and the first
-store. **Anyone may create an instance**; a second `Init` of the same config is refused. No instruction rewrites a config
+store. **Anyone may create an instance**; a second `Init` of the same config is refused. From the CLI:
+`lez-bridge attest id --program … --checkpoint … --min-participants … --salt …` prints the instance id and PDA
+addresses a config would get (nothing fetched or sent), and `lez-bridge attest init --program … --from …
+--checkpoint … --beacon … [--cross-check …]` creates the instance, a public transaction signed and paid by `--from`
+(`--cross-check`: further beacon APIs that must report the same checkpoint root). No instruction rewrites a config
 or a store other than by a verified update (`effects_only_come_from_the_program_and_config_never_changes`; RFP-021 F9,
 F13). Recovery from a wrong checkpoint is a new instance, never an edit (F13).
 
@@ -158,7 +175,7 @@ same bound with the same E04 text since 2026-11-27 (native tests in `attest/prog
 
 **Replace an instance when:**
 - its store is past the weak-subjectivity deadline (it refuses every update; the follower stops itself at a margin
-  before it, `lc-follower` README on branch `lc-daemon`);
+  before it, `lez-bridge/attest/follower/README.md`);
 - Ethereum has scheduled a fork its config does not name (§5);
 - its checkpoint fails the procedure above;
 - a committee capture is suspected (one false period update captures the instance for good; `DESIGN.md` §9.8).
@@ -176,6 +193,10 @@ transaction (RFP-021 F7):
 - **Predicate:** `Eq` or `Ne` against a 32-byte value (F4; ordering comparisons are not built, see the index).
 - **Finality:** `AssertAnchor(instance, chain id, anchor)` to the attestation program: refused unless that instance
   recorded that anchor for that chain id (E01, E07). Without it the statement means nothing.
+- **The instance itself:** `AssertInstance(instance, chain id)`: refused unless that instance exists under this
+  program (E13 "no such instance") and is for that chain id (E07); for example once, when the consumer is configured.
+  Both queries also refuse the wrong account (E12) and an account that does not decode (E08). A consumer builds them
+  with `eth_attest_core::assert_anchor` and `eth_attest_core::assert_instance` (`lez-bridge/attest/core/src/lib.rs`).
 - **Statement id** (F6): `SHA256(tag ‖ u64be(chain id) ‖ instance id ‖ the fact's fields ‖ predicate ‖ anchor kind ‖
   anchor)`, tags `RFP021/statement/storage/v1`, `.../account/v1`, `.../log/v1`. Storage statements also have
   `fact_id` (tag `RFP021/fact/storage/v1`), which leaves out the anchor and the instance but not the chain or the fact
@@ -186,6 +207,12 @@ transaction (RFP-021 F7):
   contract, and native ETH to a contract proved through its `Deposit(address,uint256)` event (WETH9). A plain ETH
   transfer to a contract that emits no event is not provable this way (not built). Each keys a nullifier on (its
   deployment, statement id). RUN on a local chain, each refusing a replay (statements record).
+- **From the CLI**, through the reference consumers (public transactions from `--from`):
+  `lez-bridge attest prove-slot --probe … --program … --instance … --from … --contract … --slot …` (a storage slot),
+  `lez-bridge attest prove-account --probe … --program … --instance … --from … --address … --field …` (nonce, balance,
+  storage root or code hash) and
+  `lez-bridge attest prove-log --probe … --program … --instance … --from … --eth-rpc … --anchor-block-hash …
+  --tx-index … --log-index …` (a receipt log). With `--fetch-only` each checks natively and sends nothing.
 
 ## 8. Moving consumers to a new instance or a new program (F10, VS3)
 
@@ -231,7 +258,7 @@ transaction (RFP-021 F7):
    | E10 not newer | the update brings nothing new | nothing |
    | E11 participation below policy | too few signers | wait for a better update |
    | E12 not permitted | an effect from another program | refuse |
-   | E13 witness mismatch | committee witness not the store's | operators: re-read the store |
+   | E13 witness mismatch | committee witness not the store's; from `AssertInstance`, no such instance | operators: re-read the store; a consumer: the instance it was given does not exist under this program, so do not bind to it |
 
 6. **When an attestation cannot be produced, refuse the action.** Never fall back to an unverified input, an operator's
    word or a cached result. A delay is the failure mode, not a loss.
@@ -247,12 +274,64 @@ transaction (RFP-021 F7):
 - A committee capture: false anchors; only the consumer's caps, freeze and delay bound the loss.
 - A receipt-log consumer that needs plain ETH transfers to a contract with no event: not provable today.
 
+## 11. The core module `lez_light_client` (Supportability #3)
+
+`modules/lez_light_client` (version 0.2.0, interface `rust-lib/lez_light_client.lidl`) is the Logos core module for
+clients of the light client. It reads an instance, makes attestations through the reference consumers, and runs the
+follower job. It depends on `beacon_api_module`, and on `lez_core` (an optional dependency) for LEZ reads and sends.
+Built and tested headless on the build host; the follower job made a real finality send (`docs/OPERATOR.md`,
+status). A consuming LEZ program does not call the module: it verifies inclusion in its own transaction and sends
+`AssertAnchor` (§7). A wallet or app working for such a program uses the module to learn when a fact can be attested,
+and to make a statement.
+
+**The integration journey of a consuming LEZ program:**
+1. Pick an instance, check it once (§6), and bind the attestation program id, the instance id and the chain id in
+   write-once state (§9, item 1). `AssertInstance` confirms that the instance exists for that chain (§7).
+2. In each transaction that acts on an Ethereum fact: verify inclusion with `eth_attest_core::inclusion` under the
+   anchored header's roots, evaluate the predicate, send `AssertAnchor` (built by `eth_attest_core::assert_anchor`),
+   and spend a nullifier keyed on the statement id (§7, §9).
+3. Off chain, wait until the instance has recorded an anchor that covers the fact (`head()`, `is_recorded()` below,
+   or `lez-bridge attest show --json`; a receipt log must be in the anchored block itself), then build the proof
+   against that anchor. `attest_storage()`,
+   `attest_account()` and `attest_log()` run the whole path through the reference consumers.
+4. Handle each typed code, and refuse the action when no attestation can be produced (§9).
+5. Move to a new instance when §6 says one must be replaced (§8).
+
+**Every call of the module:**
+
+| Call | What it does |
+|---|---|
+| `config()` | the settings and what is ready: sequencer, program, instance, Ethereum source, beacon, follower, CLI, features, build |
+| `set_instance(program, instance)` | the instance to read: the attestation program (base58) and the instance id (0x + 64 hex) |
+| `set_sequencer(url)` | the LEZ JSON-RPC endpoint |
+| `set_eth_source(source, beacon_url)` | `auto` (the Logos beacon module when it answers, else the beacon API), `logos_module` or `rpc`; and the beacon API (also the CLI's `--beacon`) |
+| `set_follower(status_location)` | where `lc-follower` reports: its `status.json` path, or its loopback `http://127.0.0.1:<port>/status` |
+| `set_cli(program, wallet_dir, operator_account, probe)` | the `lez-bridge` CLI, the wallet folder it signs with, the public account that signs and pays, and the probe consumer for storage attestations (may be empty) |
+| `instance()` | the instance's configuration (chain, checkpoint, forks, participation policy, weak subjectivity), read from its config PDA; the instance id is recomputed from it |
+| `head()` | the latest verified Ethereum head (finalized slot, epoch, period, execution block hash, committees, updates), the weak-subjectivity deadline, and Ethereum's own finality and the lag when readable |
+| `is_recorded(value, kind)` | whether this instance recorded an execution block hash (or a state root, with `kind` = `"state_root"`) as finalized: `recorded` with the record, or `unknown`; never "not finalized", because an instance records only the headers it advanced to |
+| `follower()` | the follower's status (its file or loopback endpoint), with how old it is |
+| `submit_update(kind, confirm)` | submits the update the instance needs (`finality` or `period`; a period update is Begin then Finish, run as one job); a dry run unless `confirm` is `"true"`; returns a job |
+| `attest_storage(request_json, confirm)` | a storage-slot attestation through the probe consumer; without `confirm` = `"true"` it is verified natively and nothing is sent; returns a job |
+| `attest_account(request_json, confirm)` | an account-field attestation (nonce, balance, storage root or code hash), checked natively unless confirmed |
+| `attest_log(request_json, confirm)` | a receipt-log attestation (anchor block hash, transaction index, log index), checked natively unless confirmed |
+| `job(id)` | a job's state, `running` or `done`, with the block, the transaction, the statement id, or the refusal's code |
+| `follower_start(binary, config_path, confirm)` | runs `lc-follower run --config <config_path>` as a job of this module; it sends from its own configured wallet and starts only with `confirm` = `"true"` |
+| `follower_stop(id)` | stops a follower job (SIGTERM: it finishes a running send, then exits) |
+| `lc_configure(json)` | the in-module follower job's settings, as one JSON object (fields: `docs/OPERATOR.md`); refused while the job runs; the answer never carries the password |
+| `lc_start()` | starts the follower job on its own thread; refused while `dry_run` is on |
+| `lc_stop()` | asks the job to stop: it finishes the step it is in (a send in flight is never cut) |
+| `lc_status()` | the job's state, last cycle, last step, alarm and plan, as its `status.json` holds them |
+| `lc_run_once()` | one cycle: with `dry_run` on, the planned step verified natively and simulated, nothing sent; with it off, one engine cycle |
+| `lc_plan()` | what the job would do now (store, Ethereum's finality, open jobs, the planned step, the alarm level), read only |
+| `lc_state(state)`, `lc_step(json)`, `lc_alarm(level, message)` | events: the job's state, each step's result (and a plan), an alarm with its level |
+
 ## Sources
 
 `DESIGN.md` §9 (all subsections), §11; `lez-bridge/attest/core/src/lib.rs` and `inclusion.rs`,
 `lez-bridge/attest/program/src/lc.rs` and `tests/` (on `main` and on `public-update`); `docs/ERROR-CODES.md` and the
 records `catchup-20261117`, `cli-ws-20261117`, `error-codes-20261117`, `public-handoff-20261117`,
 `statements-20261117` (branch `public-update`); `public-demo/prove/v6-lc-20261118/README.md` (branch `v6-lc`);
-`docs/EVIDENCE.md` rows `lc-public`, `lc-handoff`; `lez-bridge/attest/follower/README.md` (branch `lc-daemon`).
+`docs/EVIDENCE.md` rows `lc-public`, `lc-handoff`; `lez-bridge/attest/follower/README.md`.
 Operator reward: `docs/LC-INCENTIVE.md` (branch `lc-incentive`: payout rules unit-tested, program written, not
 deployed); update costs: `docs/LC-COSTS.md` (same branch, not written when this was).

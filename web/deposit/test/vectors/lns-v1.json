@@ -218,7 +218,7 @@
    "result": {
     "ok": false,
     "code": "not_found",
-    "message": "No such name on LEZ 0.4.",
+    "message": "No such name on our test network.",
     "channel": "2da7f7dfb6e51a28c942ea80391aa518253ec515e98d28cb4d83cc9e16ff5374",
     "block": 6232,
     "blockTime": 1794705966048

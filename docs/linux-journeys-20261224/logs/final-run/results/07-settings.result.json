@@ -1,0 +1,38 @@
+{
+ "journey": "07-settings",
+ "ok": true,
+ "ms": 24687,
+ "steps": [
+  {
+   "step": "open LEZ Bridge and navigate to Settings",
+   "ok": true,
+   "ms": 12482
+  },
+  {
+   "step": "verify Names Wallet mode default and Bridged tokens status (R8)",
+   "ok": true,
+   "ms": 917
+  },
+  {
+   "step": "verify invalid Ethereum RPC returns an actionable error",
+   "ok": true,
+   "ms": 7904
+  },
+  {
+   "step": "verify custom unreachable Sepolia RPC fails without falling back to public RPCs (R12)",
+   "ok": true,
+   "ms": 1685
+  },
+  {
+   "step": "restore default Sepolia RPC and verify chain 11155111 answers",
+   "ok": true,
+   "ms": 1574
+  },
+  {
+   "step": "capture Settings",
+   "ok": true,
+   "ms": 124
+  }
+ ],
+ "skipped": []
+}

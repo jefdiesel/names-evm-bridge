@@ -1,0 +1,23 @@
+{
+ "journey": "09-layout",
+ "ok": true,
+ "ms": 19722,
+ "steps": [
+  {
+   "step": "open LEZ Bridge at 1280x800",
+   "ok": true,
+   "ms": 9601
+  },
+  {
+   "step": "check screens fit at 1280x800",
+   "ok": true,
+   "ms": 7810
+  },
+  {
+   "step": "resize to 900x800 and verify screens stay usable",
+   "ok": true,
+   "ms": 2310
+  }
+ ],
+ "skipped": []
+}

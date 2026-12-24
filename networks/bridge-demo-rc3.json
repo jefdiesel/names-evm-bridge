@@ -1,0 +1,15 @@
+{
+  "_about": "The team's public demo chain (LEZ v0.4.0-rc3, operator-attested): the v2-v5 deployments. A v0.4.1 lez-bridge refuses this profile (another LEZ release); rc3 builds and the Python services (LEZ_PROTOCOL=v0.4.0-rc3, their default) use it. rc3 signs no zone. Several bridge deployments live on this chain (v2-v5), so programs stays empty here: each registry entry (modules/lez_bridge/rust-lib/deployments.json, web/deposit/src/lib/deployments.js) names this profile by lez_network and carries its own program ids.",
+  "name": "bridge-demo-rc3",
+  "lez_protocol": "v0.4.0-rc3",
+  "lez_rpc": "https://lez.nameswallet.app/",
+  "lez_rpc_forward": "",
+  "channel_id": "0x2da7f7dfb6e51a28c942ea80391aa518253ec515e98d28cb4d83cc9e16ff5374",
+  "lez_zone_id": "",
+  "programs": {
+    "bridge": "",
+    "token": "",
+    "attest": "",
+    "attest_probe": ""
+  }
+}

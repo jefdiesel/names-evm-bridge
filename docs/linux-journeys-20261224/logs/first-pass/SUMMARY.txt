@@ -1,0 +1,13 @@
+PASS  00-open  20.1s
+PASS  01-overview  20.7s
+PASS  02-registry  18.7s
+PASS  03-deposit  23.6s
+PASS  04-claimfile  20.0s
+PASS  05-redeem  37.5s
+PASS  06-holdings-exits-recovery  19.3s
+PASS  07-settings  29.0s
+PASS  08-admin  22.7s
+PASS  09-layout  26.5s
+PASS  10-r2-stored  20.0s
+PASS  11-redeem-blocks  78.5s
+PASS  12-eth-module  45.0s

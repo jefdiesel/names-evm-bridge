@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! G4 tests, executor only. The vault-side refusals (replay, redirect, unknown root, wrong final
+//! G4 tests, executor only (the prove gate's refusals are tested; nothing proves). The vault-side refusals (replay, redirect, unknown root, wrong final
 //! state, before wind-down) are in vault/test/failsafe/; here: what the guest itself proves or
 //! refuses, and that every field the vault pays from is bound into the journal.
 
@@ -167,4 +167,53 @@ fn fixture_is_current() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../vault/test/fixtures/ReclaimVector.sol");
     let on_disk = std::fs::read_to_string(path).unwrap_or_default();
     assert_eq!(on_disk, f.sol, "regenerate: reclaim_host vector --write <dir>, copy ReclaimVector.sol to vault/test/fixtures/");
+}
+
+// ------------------------------------------------------------------- the prove gate (no proving here)
+
+fn env_of(pairs: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
+    move |k| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| (*v).to_string())
+}
+
+/// The same cases as outbound_host's gate test: the two copies must refuse alike.
+#[test]
+fn the_prove_gate_admits_only_the_local_cpu_prover() {
+    let none = vec![std::path::PathBuf::from("/nonexistent/r0vm")];
+    let ok: &'static [(&str, &str)] = &[("RISC0_PROVER", "local"), ("RAYON_NUM_THREADS", "4")];
+    prove_gate(env_of(ok), &none).unwrap();
+    for (pairs, want) in [
+        (&[("RAYON_NUM_THREADS", "4")][..], "RISC0_PROVER"),
+        (&[("RISC0_PROVER", "ipc"), ("RAYON_NUM_THREADS", "4")][..], "RISC0_PROVER"),
+        (&[("RISC0_PROVER", "local")][..], "RAYON_NUM_THREADS"),
+        (&[("RISC0_PROVER", "local"), ("RAYON_NUM_THREADS", "8")][..], "RAYON_NUM_THREADS"),
+        (&[("RISC0_PROVER", "local"), ("RAYON_NUM_THREADS", "4"), ("RISC0_DEV_MODE", "1")][..], "RISC0_DEV_MODE"),
+        (&[("RISC0_PROVER", "local"), ("RAYON_NUM_THREADS", "4"), ("RISC0_SERVER_PATH", "/x/r0vm")][..], "RISC0_SERVER_PATH"),
+        (&[("RISC0_PROVER", "local"), ("RAYON_NUM_THREADS", "4"), ("BONSAI_API_KEY", "k")][..], "BONSAI_API_KEY"),
+    ] {
+        let pairs: &'static [(&'static str, &'static str)] = Box::leak(pairs.to_vec().into_boxed_slice());
+        let e = prove_gate(env_of(pairs), &none).unwrap_err().to_string();
+        assert!(e.contains(want), "{pairs:?}: {e}");
+    }
+    let dir = std::env::temp_dir().join(format!("r0vm-gate-reclaim-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join(".risc0/extensions/v3.0.5-cargo-risczero")).unwrap();
+    std::fs::write(dir.join(".risc0/extensions/v3.0.5-cargo-risczero/r0vm"), b"").unwrap();
+    let c = r0vm_candidates(Some("/usr/bin:/bin"), Some(dir.to_str().unwrap()));
+    let e = prove_gate(env_of(ok), &c).unwrap_err().to_string();
+    assert!(e.contains("an r0vm exists"), "{e}");
+    std::fs::remove_dir_all(&dir).unwrap();
+    // and the prove call itself goes through the gate: without RISC0_PROVER=local it is refused before
+    // any proving (skipped when this shell is set up to prove, so the test never starts a proof)
+    if std::env::var("RISC0_PROVER").ok().as_deref() != Some("local") {
+        let s = scenario();
+        let input = fixture_input(&s, 0, 0).unwrap();
+        let e = prove_elf(RECLAIM_GUEST_ELF, image_id(), &input, &[]).err().expect("refused").to_string();
+        assert!(e.contains("RISC0_PROVER"), "{e}");
+    }
+}
+
+#[test]
+fn the_fixture_runs_the_same_with_the_guest_given_explicitly() {
+    let a = fixture(1_000_000).unwrap();
+    let b = fixture_with(1_000_000, Some((RECLAIM_GUEST_ELF, image_id()))).unwrap();
+    assert_eq!(a.json, b.json);
 }

@@ -62,6 +62,7 @@ LEAF1 = 'root.deposits.deposits.filter(function(d) { return d.leaf_index === 1 }
 LEAF0 = 'root.deposits.deposits.filter(function(d) { return d.leaf_index === 0 })[0]'
 
 NAMES = {"config": "config__names", "accounts": "accounts__names", "wallet_status": "wallet_status"}
+V8 = {"config": "config__v8"}
 
 # name: (scenario JS, mock overrides, height)
 SCENARIOS = {
@@ -86,9 +87,29 @@ SCENARIOS = {
     "registry-v3": ("root.go('registry')", {"registry": "registry__v3"}, 2050),
     "redeem-v3": ("root.go('redeem'); root.rdmTo = '0x37a46E7334Dd061E0C7E2298247EE9278d0d321F'; root.planRedeem()", {"registry": "registry__v3", "plan_redeem": "plan_redeem__v3"}, 1650),
     "exits-v3": ("root.go('exits')", {"registry": "registry__v3", "exits": "exits__v3"}, 950),
+    # v8 fixture stages: committee-route exits (waiting, in update, finalizable, dispute, halted)
+    # and light-client deposit waiting (checked head vs. missing light-client store).
+    "exits-v8-pending": ("root.go('exits')", dict(V8, registry="registry__v8", exits="exits__v8_pending"), 1150),
+    "exits-v8-dispute": ("root.go('exits')", dict(V8, registry="registry__v8", exits="exits__v8_dispute"), 950),
+    "exits-v8-halted": ("root.go('exits')", dict(V8, registry="registry__v8", exits="exits__v8_halted"), 950),
+    "pending-v8-lc": ("root.go('pending')", dict(V8, registry="registry__v8", deposits="deposits__v8_lc"), 1550),
+    "home-v8-lc": ("root.go('home')", dict(V8, registry="registry__v8", deposits="deposits__v8_lc"), 1000),
+    "pending-v8-no-store": ("root.go('pending')", dict(V8, registry="registry__v8_no_store", deposits="deposits__v8_no_store"), 1150),
+    "home-v8-no-store": ("root.go('home')", dict(V8, registry="registry__v8_no_store", deposits="deposits__v8_no_store"), 1050),
     "recover": ("root.go('recover'); root.recAccount = '2if1EJVcZwFT3oXxF4uewB2mk2XDXpmCWwTtBwUQ6HUC'; root.recover()", {}, 1100),
     "settings": ("root.go('settings')", {}, 1500),
-    "admin": ("root.go('admin')", {}, 2000),
+    "settings-eth-module": ("root.go('settings')", {"config": "config__eth_module", "eth_module_status": "eth_module_status"}, 1650),
+    "settings-eth-module-not-loaded": ("root.go('settings')", {"config": "config__eth_module", "eth_module_status": "eth_module_status__not_loaded"}, 1650),
+    "settings-eth-module-unconfigured": ("root.go('settings')", {"config": "config__eth_module", "eth_module_status": "eth_module_status__unconfigured"}, 1650),
+    "admin": ("root.go('admin')", {}, 3400),
+    "admin-eth-instant": ("root.go('admin'); root.selectEthAdminGroup('limits'); root.admEthToken = 'dUSDC'; root.admEthDepCap = '25,000'; root.admEthRelCap = '25,000'; root.planEthAdmin()", {"admin_eth_plan": "admin_eth_plan__instant"}, 3200),
+    "admin-eth-scheduled": ("root.go('admin'); root.selectEthAdminGroup('limits'); root.admEthToken = 'dUSDC'; root.admEthDepCap = '100,000'; root.admEthRelCap = '50,000'; root.planEthAdmin()", {"admin_eth_plan": "admin_eth_plan__scheduled"}, 3500),
+    "admin-eth-error": ("root.go('admin'); root.selectEthAdminGroup('limits'); root.selectEthAdminOp('set_release_delay'); root.admEthToken = 'dUSDC'; root.admEthDelay = '10'; root.planEthAdmin()", {"admin_eth_plan": "admin_eth_plan__error"}, 3000),
+    "admin-eth-no-timelock": ("root.go('admin')", {"admin_eth_pending": "admin_eth_pending__no_timelock", "admin_status": "admin_status__no_timelock"}, 3400),
+    "admin-eth-no-timelock-roles": ("root.go('admin'); root.selectEthAdminGroup('roles')", {"admin_eth_pending": "admin_eth_pending__no_timelock", "admin_status": "admin_status__no_timelock"}, 3400),
+    "admin-eth-freezes": ("root.go('admin'); root.selectEthAdminGroup('freezes')", {}, 3000),
+    "admin-eth-roles": ("root.go('admin'); root.selectEthAdminGroup('roles')", {}, 3000),
+    "admin-eth-fees": ("root.go('admin'); root.selectEthAdminGroup('fees')", {}, 3000),
     "loading": ("root.go('registry')", {"registry": "never", "deposits": "never", "holdings": "never"}, 700),
     "error": ("root.go('registry')", {"registry": {"success": False, "value": None, "error": "the Ethereum RPC https://ethereum-sepolia-rpc.publicnode.com did not answer in time; try again, or choose another in Settings"}}, 700),
     "empty": ("root.go('pending')", {"deposits": {"success": True, "value": {"deposits": [], "as_of": 0}, "error": None}}, 700),

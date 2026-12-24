@@ -92,14 +92,44 @@ FEE_PAID_TOPIC = "0x2fe535c5fd3b340521910740117c9de5d7485f5881b3b63c47bf695b1d8d
 # web/deposit/src/lib/vault.js (test_fee_grants.py checks the two agree).
 DEPOSIT_TOPIC = "0x7c6270dc673eb588f0d459a71fcc44183d7b70b659eb552028fa91fadbe8ea69"
 NATIVE_PROGRAM = "11111111111111111111111111111111"
-PUBLIC_PREFIX = b"/LEE/v0.3/AccountId/Public/" + b"\0" * 5        # 32 bytes, rc1 and rc3
-PDA_PREFIX = b"/LEE/v0.2/AccountId/PDA/" + b"\0" * 8              # 32 bytes
 CONFIG_SEED = b"/RFP022/bridge/config/v1/000000/"
 SECP_P = 2**256 - 2**32 - 977
 B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 TOKEN_NAMES = {"0x0000000000000000000000000000000000000000": ("Sepolia ETH", 18),
                "0xac207b9bfebf3ef7c26297ea6abadeeccc4aa71e": ("dUSDC", 6)}
 DRY = E("DRY_RUN", "0") == "1"
+
+# The LEZ protocol this service speaks (LEZ_PROTOCOL; default the live rc3 demo chain) and the fields
+# of networks/lez-protocols.json it uses, copied here so the file stays standalone (the live copy runs
+# alone); networks/test_lez_protocols.py pins this copy to the table and its golden vectors.
+LEZ_PROTOCOLS = {
+    "v0.4.0-rc3": {"public_account_id": "pk", "public_prefix": "/LEE/v0.3/AccountId/Public/", "initial_key_prefix": None,
+                   "key_commitment_prefix": None, "pda_prefix": "/LEE/v0.2/AccountId/PDA/"},
+    "v0.4.0": {"public_account_id": "initial-key", "public_prefix": "/LEE/v0.3/AccountId/Public/",
+               "initial_key_prefix": "/LEE/v0.3/AccountId/Public/Schn/", "key_commitment_prefix": "/LEE/v0.3/KeyCommitment/Schnorr/",
+               "pda_prefix": "/LEE/v0.2/AccountId/PDA/"},
+    "v0.4.1": {"public_account_id": "initial-key", "public_prefix": "/LEE/v0.3/AccountId/Public/",
+               "initial_key_prefix": "/LEE/v0.3/AccountId/Public/Schn/", "key_commitment_prefix": "/LEE/v0.3/KeyCommitment/Schnorr/",
+               "pda_prefix": "/LEE/v0.2/AccountId/PDA/"},
+}
+LEZ_PROTOCOL = E("LEZ_PROTOCOL", "v0.4.0-rc3")
+if LEZ_PROTOCOL not in LEZ_PROTOCOLS:
+    raise SystemExit("LEZ_PROTOCOL %r: not one of %s (networks/lez-protocols.json)" % (LEZ_PROTOCOL, ", ".join(LEZ_PROTOCOLS)))
+
+
+def _p32(text):
+    return text.encode() + b"\0" * (32 - len(text))
+
+
+def public_account_raw(pk, protocol=None):
+    """A public account's id from its (nonce-0) public key, as the protocol derives it."""
+    p = LEZ_PROTOCOLS[protocol or LEZ_PROTOCOL]
+    if p["public_account_id"] == "pk":
+        return hashlib.sha256(_p32(p["public_prefix"]) + pk).digest()
+    commitment = hashlib.sha256(_p32(p["key_commitment_prefix"]) + pk).digest()
+    inner = hashlib.sha256(_p32(p["initial_key_prefix"]) + commitment).digest()
+    return hashlib.sha256(_p32(p["public_prefix"]) + inner).digest()
+PDA_PREFIX = _p32(LEZ_PROTOCOLS[LEZ_PROTOCOL]["pda_prefix"])
 
 
 # ---------------------------------------------------------------- pure helpers (unit-tested)
@@ -137,7 +167,7 @@ def valid_public_key(pk):
 
 
 def account_id(pk):
-    return b58encode(hashlib.sha256(PUBLIC_PREFIX + pk).digest())
+    return b58encode(public_account_raw(pk))
 
 
 def config_pda(bridge):

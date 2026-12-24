@@ -13,8 +13,8 @@ license = "MIT OR Apache-2.0"
 [dependencies]
 eth_attest = { path = "../../attest/program", features = ["cycle-marks"] }
 lcbench_common = { path = "../../attest/lcbench/common" }
-lee_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.0-rc3" }
-risc0-zkvm = { version = "=3.0.5", default-features = false, features = ["std", "unstable"] }
+lee_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
+risc0-zkvm = { version = "=3.1.0", default-features = false, features = ["std", "unstable"] }
 borsh = "1.5.7"
 # Same versions Helios 0.12.0 uses.
 bls12_381 = { version = "0.8.0", features = ["experimental"] }

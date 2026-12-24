@@ -1,4 +1,4 @@
-# RFP-022 LEZ side: the wrapped-token program and the bridge program, on LEZ v0.4.0-rc3 (bafd07be).
+# RFP-022 LEZ side: the wrapped-token program and the bridge program, on LEZ v0.4.0.
 # RFP-021: the Ethereum state attestation program (attest/), which the bridge can consume.
 [workspace]
 resolver = "3"
@@ -14,10 +14,11 @@ members = [
     "attest/program",
     "attest/probe",
     "attest/methods",
+    "attest/consumer",
 ]
 # The attestation guests and the cycle-count host are separate workspaces with their own
 # [patch] sections (RISC Zero BLS/SHA forks), so nothing here is rebuilt against those patches.
-exclude = ["methods/attest_guest", "methods/attest_probe_guest", "attest/cycles", "methods/release_guest", "release", "attest/lcbench", "methods/lc_bench_zk", "methods/lc_bench_blst", "methods/lc_bench_fast", "attest/vendor/helios-consensus-core"]
+exclude = ["methods/attest_guest", "methods/attest_guest_public", "methods/eth_consumer_guest", "methods/attest_guest_synthetic", "methods/attest_probe_guest", "attest/cycles", "methods/release_guest", "release", "attest/lcbench", "methods/lc_bench_zk", "methods/lc_bench_blst", "methods/lc_bench_fast", "attest/vendor/helios-consensus-core", "l1sig", "methods/outbound_guest_l1sig", "methods/l1sig_aux_guest", "outbound-l1sig"]
 
 [workspace.package]
 version = "0.1.0"
@@ -29,20 +30,34 @@ bridge_token_core = { path = "token" }
 bridge_core = { path = "bridge" }
 eth_attest_core = { path = "attest/core" }
 eth_attest = { path = "attest/program" }
-lee_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.0-rc3" }
+lee_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
 # Caret, not "=": bridge_core and bridge_token_core are also path dependencies of the release and
-# outbound workspaces, whose provers are on 3.1.0 (an "=" here made their resolution impossible,
-# CI 2026-11-15). This workspace's lock resolves 3.0.5 because the CLI pins it exactly
-# (cli/Cargo.toml, LEZ rc3's risc0; VERSIONS.toml role lez_host).
-risc0-zkvm = { version = "3.0.5", default-features = false, features = ["std"] }
+# outbound workspaces. LEZ v0.4.0 moves to risc0-zkvm 3.1.0 (recursion 4.1.0, groth16 3.0.6),
+# matching the outbound/release provers (cli/Cargo.toml pins LEZ v0.4.0's exact versions).
+risc0-zkvm = { version = "3.1.0", default-features = false, features = ["std"] }
 borsh = "1.5.7"
 
-# Same keccak patch LEZ applies, so the guests match what the zone builds.
+# Same patches LEZ v0.4.0 applies, so the guests match what the zone builds.
 [patch.crates-io]
 keccak = { git = "https://github.com/logos-blockchain/sponges", rev = "3a56e99771beedf04946eab21a4a62adc2951377" }
+curve25519-dalek = { git = "https://github.com/risc0/curve25519-dalek", rev = "385adda1fa3b66d9aaa8b8fcc99ddc324d33ba32" }
+crypto-bigint = { git = "https://github.com/risc0/RustCrypto-crypto-bigint", rev = "3ab63a6f1048833f7047d5a50532e4a4cc789384" }
+
+# Helios 0.12.0 (2af9b41) with one function added, `verify_generic_update_with` (the signature
+# check as a hook; attest/vendor/helios-consensus-core/SPIKE-PATCH.diff), which the attestation
+# program's `public-update` feature uses, and patch 2: `is_next_committee_proof_valid` roots the next
+# committee by direct SHA-256 (`sync_committee_root`, equal to `tree_hash_root`, tested). Every
+# other function is Helios's, unchanged.
+[patch."https://github.com/a16z/helios"]
+helios-consensus-core = { path = "attest/vendor/helios-consensus-core" }
 
 # Helios's BLS12-381 verification is slow unoptimised; the attest tests run real Sepolia and
 # mainnet updates natively, so optimise the curve and hashing crates even in the test profile.
+# Argon2 and blake2 match LEZ v0.4.0's profile so encrypted wallet storage is fast in dev/test.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
 [profile.dev.package.bls12_381]
 opt-level = 3
 [profile.dev.package.sha2]

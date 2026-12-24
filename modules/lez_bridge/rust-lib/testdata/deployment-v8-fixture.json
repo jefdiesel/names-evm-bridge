@@ -1,0 +1,64 @@
+{
+  "name": "v8-fixture-testnet",
+  "label": "Sepolia v8 fixture (L1SigGate + RFP-021 light client) → Logos LEZ testnet (v0.4.1)",
+  "network": "LEZ 0.4.1 · Logos testnet",
+  "chain_id": 11155111,
+  "vault": "0x8888888888888888888888888888888888888801",
+  "vault_create_block": 12200000,
+  "desk": "0x8888888888888888888888888888888888888802",
+  "cfg_id": "0x8888888888888888888888888888888888888888888888888888888888880008",
+  "bridge_program": "11111111111111111111111111111112",
+  "token_program": "11111111111111111111111111111113",
+  "lez_rpc": "https://testnet.lez.logos.co",
+  "lez_network": "logos-testnet-v0.4.1",
+  "lez_protocol": "v0.4.1",
+  "lez_zone_id": "0x52a0e23100000000000000000000000000000000000000000000000000001bcb",
+  "relay": "rpc",
+  "attest_program": "11111111111111111111111111111116",
+  "attest_instance": "0x8888888888888888888888888888888888888888888888888888888888888888",
+  "tokens": [
+    {
+      "eth_token": "0x0000000000000000000000000000000000000000",
+      "symbol": "ETH",
+      "decimals": 18,
+      "definition": "11111111111111111111111111111114",
+      "denoms": [
+        "10000000000000000",
+        "100000000000000000",
+        "1000000000000000000"
+      ]
+    },
+    {
+      "eth_token": "0x8888888888888888888888888888888888888804",
+      "symbol": "dUSDC",
+      "decimals": 6,
+      "definition": "11111111111111111111111111111115",
+      "denoms": [
+        "100000000",
+        "1000000000",
+        "10000000000"
+      ]
+    }
+  ],
+  "notes": [
+    "TEST FIXTURE ONLY: all contract addresses, program IDs, cfg_id, attestation instance, and zone_id middle bytes are obviously fake placeholder values (v8 is not deployed yet).",
+    "Deposits are claimed against an RFP-021 Ethereum light client on LEZ (updated about every 4 h); claim eth_getProof calls use an archive RPC (thirdweb by default).",
+    "Withdrawals use an L1SigGate committee route (updates about once a day, then a 24 h contest window before the bridge operator finalizes it on Ethereum)."
+  ],
+  "release": "proof",
+  "release_note": "Withdrawals back to Ethereum are checked through the committee gate and proof on Ethereum.",
+  "release_detail": "How: committee updates submit to L1SigGate and finalize after its contest window; release proofs are checked by RISC Zero's verifier on Sepolia.",
+  "bridge": {
+    "label": "v8 fixture",
+    "gate": "0x8888888888888888888888888888888888888803",
+    "config_account": "11111111111111111111111111111117",
+    "min_release_delay": 0,
+    "genesis_lez_block": 1000,
+    "genesis_g2_state": "0x8888888888888888888888888888888888888888888888888888888888880001",
+    "lez_chain_id": "0x8888888888888888888888888888888888888888888888888888888888880002",
+    "zone_id": "0x52a0e23100000000000000000000000000000000000000000000000000001bcb",
+    "update_image": "0x8888888888888888888888888888888888888888888888888888888888880003",
+    "release_image": "0x8888888888888888888888888888888888888888888888888888888888880004",
+    "settle": false
+  }
+}

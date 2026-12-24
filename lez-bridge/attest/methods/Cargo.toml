@@ -10,7 +10,7 @@ license.workspace = true
 # risc0-build builds each in that workspace, exactly as attest/cycles does. Kept apart from
 # bridge_methods so building the bridge guests never builds BLS for RISC-V.
 [build-dependencies]
-risc0-build = "3.0.5"
+risc0-build = "3.0.7"
 
 [package.metadata.risc0]
 methods = ["../../methods/attest_guest", "../../methods/attest_probe_guest"]

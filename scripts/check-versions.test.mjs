@@ -53,6 +53,21 @@ test('the aligned tree passes (no FAIL, no WARN; private sources print SKIP)', a
   assert.ok(r.res.findings.some((f) => f.level === 'SKIP' && /private, not in this copy/.test(f.msg)), r.text);
 });
 
+test('a build_only workspace may lack risc0-zkvm, but not risc0-build', async () => {
+  const lock = 'version = 4\n\n[[package]]\nname = "builder"\nversion = "0.1.0"\n\n[[package]]\nname = "risc0-build"\nversion = "3.0.7"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\n';
+  const add = (flag) => ({
+    'VERSIONS.toml': [['', `\n[deployments.next.roles.lez_guests]\nrisc0_zkvm = { v = "3.1.0", src = "fixture" }\nrisc0_build = { v = "3.0.7", src = "fixture" }\n\n[[workspace]]\npath = "ws/builder"\nroles = ["lez_guests"]\n${flag}`]],
+    'ws/builder/Cargo.toml': [['', '[package]\nname = "builder"\nversion = "0.1.0"\n\n[workspace]\n\n[build-dependencies]\nrisc0-build = "=3.0.7"\n']],
+    'ws/builder/Cargo.lock': [['', lock]],
+  });
+  const ok = await run(add('build_only = true\n'));
+  assert.ok(!ok.fails.some((f) => /ws\/builder/.test(f.msg)), ok.text);
+  failsWith(await run(add('')), 'lock', /ws\/builder \[lez_guests\]: the lock has no risc0-zkvm/);
+  const bare = add('build_only = true\n');
+  bare['ws/builder/Cargo.lock'] = [['', 'version = 4\n\n[[package]]\nname = "builder"\nversion = "0.1.0"\n']];
+  failsWith(await run(bare), 'lock', /ws\/builder \[lez_guests\]: build_only, but the lock has no risc0-build/);
+});
+
 test('a lock version that differs from the role fails', async () => {
   const r = await run({ 'ws/guest/Cargo.lock': [['version = "3.1.0"', 'version = "3.1.1"']] });
   failsWith(r, 'lock', /ws\/guest \[eth_guests\]: risc0-zkvm 3\.1\.1 in Cargo\.lock, next declares 3\.1\.0/);
@@ -171,7 +186,10 @@ test('--deployment <planned>: a missing genesis G2 state and missing image ids f
 
 // --- on chain, against a stand-in JSON-RPC
 const SEL = { '0xffa1ad74': 'VERSION', '0x053c238d': 'SELECTOR', '0x9181e4b1': 'CR0', '0x8989fa2e': 'CR1', '0x258038e2': 'BN', '0x522d9a28': 'upd', '0x7b4d5f9a': 'rel', '0xfd64db0a': 'g2', '0xed9305e3': 'cfg', '0x2b7ac3f3': 'ver', '0x98812da8': 'pid',
-  '0x08c84e70': 'gver', '0x872109a5': 'gupd', '0xf28a6123': 'gsub', '0xc872da3c': 'gkind' };
+  '0x08c84e70': 'gver', '0x872109a5': 'gupd', '0xf28a6123': 'gsub', '0xc872da3c': 'gkind',
+  '0x411557d1': 'gvault', '0x58d4e3c1': 'gcfg', '0xb0c0c514': 'gchan', '0xc74b7461': 'gaux', '0xadfc5ee2': 'grel', '0x4aa2968e': 'grcl',
+  '0x73bb8935': 'gtest', '0x9ae40c48': 'vrcl', '0x795b176d': 'vdelay',
+  '0x5f3ad709': 'gquorum', '0x7fd704b8': 'gbound', '0x3cb39682': 'gwin' };
 const word = (h) => `0x${h.replace(/^0x/, '').padEnd(64, '0')}`;
 const abiStr = (s) => `0x${'20'.padStart(64, '0')}${s.length.toString(16).padStart(64, '0')}${Buffer.from(s).toString('hex').padEnd(64, '0')}`;
 function fakeChain(over = {}) {
@@ -251,4 +269,80 @@ test('--onchain with a gate: the vault names the gate, the gate the verifier, th
   failsWith(bare, 'onchain', /v1: vault .*verifier\(\)/);
   const img = await run(gateEdit, { onchain: true, rpc: 'http://stand-in', fetchImpl: behindGate({ gupd: word('ab') }) });
   failsWith(img, 'onchain', /v1: gate .*UPDATE_IMAGE_ID\(\)/);
+});
+
+// --- the accredited-committee route: the vault names an L1SigGate bound to it, with four images and the channel
+const L1G = '0x1111111111111111111111111111111111111111';
+const AUX = `0x${'a1'.repeat(32)}`;
+const RCL = `0x${'c3'.repeat(32)}`;
+const CHAN = `0x${'04'.repeat(32)}`;
+const l1Edit = { 'VERSIONS.toml': [
+  ['genesis_g2_state = { v = "0xc3fb14d6', `reclaim_image = { v = "${RCL}", elf_sha256 = "", src = "fixture" }\nadmin_delay = { v = 3600, src = "fixture" }\ngenesis_g2_state = { v = "0xc3fb14d6`],
+  ['', `\n[deployments.v1.gate]\nkind = "l1sig"\naddress = { v = "${L1G}", src = "fixture" }\naux_image = { v = "${AUX}", elf_sha256 = "", src = "fixture" }\nchannel_id = { v = "${CHAN}", src = "fixture" }\n`],
+] };
+const behindL1 = (over = {}) => fakeChain({
+  ver: `0x${'0'.repeat(24)}${L1G.slice(2)}`, gver: '0x0000000000000000000000008c915b5071206c6e328bc18529586c513408ab3b',
+  gvault: '0x00000000000000000000000026af59855b99a8af199361289a5ed6088729e60e',
+  gupd: '0x098f5a1ab0900f06552cca2538999e17954114ad72ac98c7c085c2d1917e3017', grel: '0x6bcbd714ca182de91cfb698216662531ae8243fa579bd31b8e48b514df0672a4',
+  grcl: RCL, gaux: AUX, gchan: CHAN, gcfg: '0x9a37708a79334bbce6946e4dab4d9f6530538e867fcec10083b05b7d19f20d15', gtest: word('0'),
+  vrcl: RCL, vdelay: `0x${(3600).toString(16).padStart(64, '0')}`,
+  gquorum: `0x${(3).toString(16).padStart(64, '0')}`, gbound: `0x${(64800).toString(16).padStart(64, '0')}`, gwin: `0x${(86400).toString(16).padStart(64, '0')}`, ...over,
+});
+
+test('--onchain with an L1SigGate: bound to the vault, the verifier, four images, the channel and the cfgId; never a test gate', async () => {
+  const ok = await run(l1Edit, { onchain: true, rpc: 'http://stand-in', fetchImpl: behindL1() });
+  assert.deepEqual(ok.fails, [], ok.text);
+  assert.ok(ok.res.findings.some((f) => f.level === 'OK' && /v1: L1SigGate 0x111111.* bound to vault/i.test(f.msg)), ok.text);
+  for (const [over, re] of [
+    [{ gvault: word('0'.repeat(24) + '22'.repeat(20)) }, /VAULT\(\)/],
+    [{ gaux: word('ab') }, /AUX_IMAGE_ID\(\)/],
+    [{ grcl: word('ab') }, /RECLAIM_IMAGE_ID\(\)/],
+    [{ grel: word('ab') }, /RELEASE_IMAGE_ID\(\)/],
+    [{ gchan: word('05') }, /CHANNEL_ID\(\)/],
+    [{ gcfg: word('ab') }, /CFG_ID\(\)/],
+    [{ gtest: `0x${'0'.repeat(63)}1` }, /TEST_ONLY_SHORT_WINDOW\(\) is true/],
+  ]) {
+    failsWith(await run(l1Edit, { onchain: true, rpc: 'http://stand-in', fetchImpl: behindL1(over) }), 'onchain', re);
+  }
+  // the vault's own reclaim image and admin delay
+  failsWith(await run(l1Edit, { onchain: true, rpc: 'http://stand-in', fetchImpl: behindL1({ vrcl: word('ab') }) }), 'onchain', /v1: vault .*reclaimImageId\(\)/);
+  failsWith(await run(l1Edit, { onchain: true, rpc: 'http://stand-in', fetchImpl: behindL1({ vdelay: word('0') }) }), 'onchain', /v1: vault .*adminDelay\(\) 0 ≠ 3600/);
+});
+
+test('a planned accredited-route deployment must declare its reclaim image, aux image and channel before the deploy', async () => {
+  const bare = { 'VERSIONS.toml': [['', '\n[deployments.next.gate]\nkind = "l1sig"\n']] };
+  const r = await run(bare, { deployment: 'next' });
+  failsWith(r, 'schema', /next: reclaim_image, gate\.aux_image, gate\.channel_id, gate\.min_quorum, gate\.l1_finality_bound, gate\.contest_window not declared \(the accredited route's gate pins them\)/);
+  const full = { 'VERSIONS.toml': [
+    ['vault = { v = "", src = "not deployed" }', `vault = { v = "", src = "not deployed" }\nreclaim_image = { v = "${RCL}", elf_sha256 = "${'5e'.repeat(32)}", src = "fixture" }`],
+    ['', `\n[deployments.next.gate]\nkind = "l1sig"\naux_image = { v = "${AUX}", elf_sha256 = "${'2f'.repeat(32)}", src = "fixture" }\nchannel_id = { v = "${CHAN}", src = "fixture" }\nmin_quorum = { v = 3, src = "fixture" }\nl1_finality_bound = { v = 64800, src = "fixture" }\ncontest_window = { v = 86400, src = "fixture" }\n`],
+  ] };
+  const ok = await run(full, { deployment: 'next' });
+  assert.ok(!ok.fails.some((f) => f.check === 'schema' && /accredited route/.test(f.msg)), ok.text);
+});
+
+test('--onchain with an L1SigGate: the declared MIN_QUORUM, L1_FINALITY_BOUND and CONTEST_WINDOW', async () => {
+  const fixed = { 'VERSIONS.toml': [...l1Edit['VERSIONS.toml'], ['channel_id = { v = "', 'min_quorum = { v = 3, src = "fixture" }\nl1_finality_bound = { v = 64800, src = "fixture" }\ncontest_window = { v = 86400, src = "fixture" }\nchannel_id = { v = "']] };
+  const ok = await run(fixed, { onchain: true, rpc: 'http://stand-in', fetchImpl: behindL1() });
+  assert.deepEqual(ok.fails, [], ok.text);
+  assert.ok(ok.res.findings.some((f) => f.level === 'OK' && /MIN_QUORUM 3, L1_FINALITY_BOUND 64800 s, CONTEST_WINDOW 86400 s/.test(f.msg)), ok.text);
+  const w = (n) => `0x${n.toString(16).padStart(64, '0')}`;
+  for (const [over, re] of [
+    [{ gquorum: w(2) }, /MIN_QUORUM\(\) 2 ≠ gate\.min_quorum 3/],
+    [{ gbound: w(3600) }, /L1_FINALITY_BOUND\(\) 3600 ≠ gate\.l1_finality_bound 64800/],
+    [{ gwin: w(25200) }, /CONTEST_WINDOW\(\) 25200 ≠ gate\.contest_window 86400/],
+  ]) {
+    failsWith(await run(fixed, { onchain: true, rpc: 'http://stand-in', fetchImpl: behindL1(over) }), 'onchain', re);
+  }
+});
+
+test('--onchain with an L1SigGate: the declared KIND text (several words long), VERIFIER and UPDATE_IMAGE_ID', async () => {
+  const text = "l1sig: RISC Zero verifies every proof; an update needs the threshold of the channel's accredited L1 committee";
+  const withKind = { 'VERSIONS.toml': [...l1Edit['VERSIONS.toml'], ['channel_id = { v = "', `kind_text = { v = "${text}", src = "fixture" }\nchannel_id = { v = "`]] };
+  const ok = await run(withKind, { onchain: true, rpc: 'http://stand-in', fetchImpl: behindL1({ gkind: abiStr(text) }) });
+  assert.deepEqual(ok.fails, [], ok.text);
+  assert.ok(ok.res.findings.some((f) => f.level === 'OK' && /L1SigGate/.test(f.msg)), ok.text);
+  failsWith(await run(withKind, { onchain: true, rpc: 'http://stand-in', fetchImpl: behindL1({ gkind: abiStr(`${text}.`) }) }), 'onchain', /KIND\(\) "l1sig: RISC Zero/);
+  failsWith(await run(l1Edit, { onchain: true, rpc: 'http://stand-in', fetchImpl: behindL1({ gver: word('0'.repeat(24) + '33'.repeat(20)) }) }), 'onchain', /gate 0x1111.*VERIFIER\(\)/);
+  failsWith(await run(l1Edit, { onchain: true, rpc: 'http://stand-in', fetchImpl: behindL1({ gupd: word('ab') }) }), 'onchain', /UPDATE_IMAGE_ID\(\) .* ≠ update_image/);
 });

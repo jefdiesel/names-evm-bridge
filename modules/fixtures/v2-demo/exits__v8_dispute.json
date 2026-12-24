@@ -1,0 +1,68 @@
+{
+  "_about": "Hand-made for the mini-app renders: v8 committee-route exits while a gate dispute is active (calm notice, not an error box). Not a recording.",
+  "error": null,
+  "success": true,
+  "value": {
+    "gate": {
+      "address": "0x8888888888888888888888888888888888888803",
+      "checkpoint_tip_id": 4900,
+      "committee": true,
+      "contest_window_s": 86400,
+      "contest_window_text": "24 h",
+      "dispute": {
+        "at": 1794575000,
+        "block_id": 5050,
+        "kind": "1",
+        "pending_hash": "0x1111111111111111111111111111111111111111111111111111111111111111"
+      },
+      "halted": false,
+      "notice": "Bridge updates are paused while a dispute is checked.",
+      "pending": {
+        "accepted_at": 1794555000,
+        "block_id": 5050,
+        "can_finalize": false,
+        "epoch": 42,
+        "era_change": false,
+        "finalize_at": 1794641400,
+        "remaining_s": 64800,
+        "signers": 7
+      },
+      "usable": false
+    },
+    "exits": [
+      {
+        "burn_block": 5020,
+        "denom_text": "1,000",
+        "eth_to": "0x37a46E7334Dd061E0C7E2298247EE9278d0d321F",
+        "exit_commitment": "0x7377e35f33146310cbc31f458191178ee56f95bec46ba2204aa24ac49b16543b",
+        "gate_notice": "Bridge updates are paused while a dispute is checked.",
+        "id": "rdm-v8-disp-0",
+        "plan": "rdm-v8-disp",
+        "receive_text": "995",
+        "relay_fee_text": "5",
+        "release": {
+          "available": false,
+          "reason": "Withdrawals back to Ethereum are checked through the committee gate and proof on Ethereum.",
+          "vault_note": "Withdrawals back to Ethereum are checked through the committee gate and proof on Ethereum."
+        },
+        "stage": "burned",
+        "symbol": "dUSDC",
+        "update_status": {
+          "accepted_at": 1794555000,
+          "can_finalize": false,
+          "checkpoint_tip_id": 4900,
+          "contest_window_s": 86400,
+          "contest_window_text": "24 h",
+          "dispute": true,
+          "finalize_at": 1794641400,
+          "gate_notice": "Bridge updates are paused while a dispute is checked.",
+          "halted": false,
+          "pending_block_id": 5050,
+          "remaining_s": 64800,
+          "stage": "pending",
+          "text": "In a bridge update; final on Ethereum in 18 h."
+        }
+      }
+    ]
+  }
+}

@@ -310,7 +310,7 @@ fn cmd_scan(a: &Args) -> Result<()> {
         prev = Some(BlockRef { id, hash: p.hash });
         txs += p.txs.len();
         private += p.txs.iter().filter(|t| matches!(t, wire::ParsedTx::Private { .. })).count();
-        reverted += p.reverted.len();
+        reverted += p.receipts.iter().filter(|r| !r.success).count();
         bytes += raw.len();
         max = max.max(raw.len());
     }

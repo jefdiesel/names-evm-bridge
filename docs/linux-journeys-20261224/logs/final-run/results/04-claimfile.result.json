@@ -1,0 +1,43 @@
+{
+ "journey": "04-claimfile",
+ "ok": true,
+ "ms": 19276,
+ "steps": [
+  {
+   "step": "open LEZ Bridge and navigate to Claim a deposit",
+   "ok": true,
+   "ms": 9622
+  },
+  {
+   "step": "verify network chip and empty state",
+   "ok": true,
+   "ms": 147
+  },
+  {
+   "step": "verify inline validation for non-JSON and non-bridge JSON",
+   "ok": true,
+   "ms": 381
+  },
+  {
+   "step": "verify missing file path refusal",
+   "ok": true,
+   "ms": 7843
+  },
+  {
+   "step": "verify wrong-chain refusal (no secret)",
+   "ok": true,
+   "ms": 596
+  },
+  {
+   "step": "verify private-account refusal (no secret)",
+   "ok": true,
+   "ms": 518
+  },
+  {
+   "step": "capture Claim a deposit refusal",
+   "ok": true,
+   "ms": 168
+  }
+ ],
+ "skipped": []
+}

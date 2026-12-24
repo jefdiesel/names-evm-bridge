@@ -96,8 +96,8 @@ pub struct AccountRoot {
 }
 
 impl AccountRoot {
-    /// `account_secret` is the account's 32-byte secret: for a public account its signing key
-    /// (`UserKeyChain::pub_account_signing_key`), for a private account its authorization secret
+    /// `account_secret` is the account's 32-byte secret: for a public account its signing secret
+    /// (`UserKeyChain::pub_account_secret`), for a private account its authorization secret
     /// key `ask` (`KeyChain.private_key_holder.authorization_secret_key`). Both are re-derived by
     /// the wallet from the seed phrase, so restoring the phrase restores every bridge secret.
     #[must_use]

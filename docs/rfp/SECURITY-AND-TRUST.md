@@ -41,7 +41,10 @@ technical model they summarise.
   privacy measurement (`privacy-test-20261117/`), the failsafe's Ethereum half (`failsafe-20261117/`), all on `main`;
   the open relay (record on branch `open-relay`).
 - **TESTED:** the vault suite (`vault/test/`), the LEZ program suites (`lez-bridge/**/tests/`), named below.
-- **DESIGNED, not built:** the accredited-committee route (`proposal/SEQUENCER-SIGNATURES-STUDY.md` §8 (b1)), the
+- **TESTED, not deployed:** the accredited-committee route as v8 (`vault/src/L1SigGate.sol`, deployed by
+  `vault/script/L1SigDeploy.s.sol`; suites `vault/test/L1SigGate.t.sol`, `L1SigGateWindDown.t.sol`, `L1SigRealSeal.t.sol`,
+  `L1SigRunHash.t.sol`, `L1SigDeployScript.t.sol`; design `proposal/SEQUENCER-SIGNATURES-STUDY.md` §8 (b1)).
+- **DESIGNED, not built:** the
   participation floor of 427, a minimum anchor age, a LEZ-side claim cap, the failsafe's LEZ half.
 - **NOT DONE:** any independent audit; any run on a Logos network.
 
@@ -110,7 +113,7 @@ Common to every version:
 | v5 (the page's and the wallet's default) | our attester key | the same submitter key | 0 (test-network choice, `vault/DEPLOYMENTS.md` v5) | RUN, public and private; unattended updates (`v5-private-round-trip`, `v5-unattended`) |
 | v6 | **the RFP-021 light client**: a claim proves `isDepositRoot[root]` under an anchor the instance finalized; the attester's `AttestRoot` was refused on chain (LEZ block 23349) | one submitter key, as v5 | 0 | RUN (`v6`, `v6-round-trips`, `v6-wallet-claim`); no standing updater (its one update ran by hand) |
 | v7 | the light client, as v6 | **2 of 3 fixed signer keys** in `SeqSigGate`; anyone submits, contests and finalizes; today's signers check neither privacy receipts nor public execution yet, so with our stand-in keys on our one sequencer v7 trusts us | contest window 600 s (test flag; the gate's minimum is otherwise 6 h, `SeqSigGate.sol` `MIN_CONTEST_WINDOW`) | RUN (`v7`, `v7-equivocation`); the three keys are ours |
-| Accredited-committee route, as proposed (M2/M6) | the light client | **a quorum of the channel's accredited committee**, bounded by the caps and the contest window; not by stake today (each public-testnet key holds the minimum stake, and LEZ slashing is a two-thirds vote with no evidence check; issue #1130) | the contest window, sized at M2 | DESIGNED (`proposal/SEQUENCER-SIGNATURES-STUDY.md` §8 (b1), a private study not in this branch's tree); needs an LEZ 0.4 chain anchored to the Logos Blockchain with several independent accredited keys, which does not exist yet. The study also finds the gate's 6 h minimum window below Logos Blockchain finality as it runs today (about 10 h at k = 1000) and recommends raising it |
+| v8, the accredited-committee route (`L1SigGate`, TESTED, not deployed) | the light client | **a quorum of the channel's accredited committee**, bounded by the caps and the contest window; not by stake today (each public-testnet key holds the minimum stake, and LEZ slashing is a two-thirds vote with no evidence check; issue #1130) | the contest window, sized at M2 | DESIGNED (`proposal/SEQUENCER-SIGNATURES-STUDY.md` §8 (b1), a private study not in this branch's tree); needs an LEZ 0.4 chain anchored to the Logos Blockchain with several independent accredited keys, which does not exist yet. The study also finds the gate's 6 h minimum window below Logos Blockchain finality as it runs today (about 10 h at k = 1000) and recommends raising it |
 
 What no version trusts: a relayer, a release relayer, the settlement service or the wrap runner for safety (they can
 stop, not redirect; §4), and the light-client update submitter (the program checks every update).

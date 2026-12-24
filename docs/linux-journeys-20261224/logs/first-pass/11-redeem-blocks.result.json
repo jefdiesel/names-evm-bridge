@@ -1,0 +1,28 @@
+{
+ "journey": "11-redeem-blocks",
+ "ok": true,
+ "ms": 78457,
+ "steps": [
+  {
+   "step": "open LEZ Bridge and go to Redeem",
+   "ok": true,
+   "ms": 20771
+  },
+  {
+   "step": "the Redeem screen asks for the bridge's block cache status",
+   "ok": true,
+   "ms": 13852
+  },
+  {
+   "step": "live reading starts within two minutes (the first ranges after the seeded cache come back)",
+   "ok": true,
+   "ms": 6057
+  },
+  {
+   "step": "the newest blocks after the seeded cache are read live, with no error",
+   "ok": true,
+   "ms": 37777
+  }
+ ],
+ "skipped": []
+}

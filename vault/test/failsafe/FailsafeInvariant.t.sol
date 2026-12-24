@@ -5,7 +5,7 @@ import {Test} from "forge-std/Test.sol";
 import {CommonBase} from "forge-std/Base.sol";
 import {StdCheats} from "forge-std/StdCheats.sol";
 import {StdUtils} from "forge-std/StdUtils.sol";
-import {BridgeVaultFailsafe as V} from "../../src/failsafe/BridgeVaultFailsafe.sol";
+import {BridgeVault as V} from "../../src/BridgeVault.sol";
 import {MockVerifier, TestToken} from "../mocks/Mocks.sol";
 
 /// Drives the failsafe vault through every phase (active, wound down, final) with FORGED proofs:
@@ -89,7 +89,7 @@ contract FailsafeHandler is CommonBase, StdCheats, StdUtils {
         address[] memory wd = new address[](carryStop ? 1 : 0);
         if (carryStop) wd[0] = address(type(uint160).max);
         bytes memory j = abi.encode(
-            V.UpdateJournal(v.cfgId(), v.g2State(), keccak256(abi.encode("s", ++nonce)), new bytes32[](0), cl, ex, bytes32(0), 0, wd, stopBlock)
+            V.UpdateJournalV2(v.cfgId(), v.g2State(), keccak256(abi.encode("s", ++nonce)), new bytes32[](0), cl, ex, bytes32(0), 0, wd, stopBlock)
         );
         try v.update(j, mv.sealFor(G2, sha256(j))) {
             updatesOk++;
@@ -138,6 +138,17 @@ contract FailsafeHandler is CommonBase, StdCheats, StdUtils {
         } catch {}
     }
 
+    function _tryTimelocked(V.Action action, bytes memory params) internal {
+        bytes32 id = v.actionId(action, params);
+        uint64 eta = v.scheduledEta(id);
+        vm.prank(admin);
+        if (eta == 0) {
+            try v.schedule(action, params) {} catch {}
+        } else {
+            try v.execute(action, params) {} catch {}
+        }
+    }
+
     /// Admin and freezer actions that exist on every vault: none may move principal.
     function privileged(uint256 seed) external {
         uint256 a = seed % 9;
@@ -146,17 +157,19 @@ contract FailsafeHandler is CommonBase, StdCheats, StdUtils {
             vm.prank(freezer);
             try v.freezeAll(true, true) {} catch {}
         } else if (a == 1) {
-            vm.prank(admin);
-            try v.unfreezeAll(true, true) {} catch {}
+            _tryTimelocked(V.Action.UnfreezeAll, abi.encode(true, true));
         } else if (a == 2) {
             vm.prank(freezer);
             try v.freezeReclaims() {} catch {}
         } else if (a == 3) {
-            vm.prank(admin);
-            try v.unfreezeReclaims() {} catch {}
+            _tryTimelocked(V.Action.UnfreezeReclaims, "");
         } else if (a == 4) {
+            uint64 w = uint64(bound(seed >> 16, 0, 2 days));
+            uint256 rc = bound(seed >> 40, 0, 5000e6);
             vm.prank(admin);
-            try v.setCaps(t, uint64(bound(seed >> 16, 0, 2 days)), type(uint256).max, bound(seed >> 40, 0, 5000e6)) {} catch {}
+            try v.setCaps(t, w, type(uint256).max, rc) {} catch {
+                _tryTimelocked(V.Action.SetCaps, abi.encode(t, w, type(uint256).max, rc));
+            }
         } else if (a == 5) {
             vm.prank(admin);
             try v.withdrawFees(t) {} catch {}
@@ -164,8 +177,7 @@ contract FailsafeHandler is CommonBase, StdCheats, StdUtils {
             vm.prank(admin);
             try v.deregisterToken(t) {} catch {}
         } else if (a == 7) {
-            vm.prank(admin);
-            try v.setFeeRecipient(admin) {} catch {}
+            _tryTimelocked(V.Action.SetFeeRecipient, abi.encode(admin));
         } else {
             vm.warp(block.timestamp + bound(seed >> 16, 1, 3 days));
         }
@@ -183,7 +195,7 @@ contract FailsafeInvariantTest is Test {
     function setUp() public {
         mv = new MockVerifier();
         v = new V(mv, keccak256("g2"), keccak256("g3"), keccak256("g4"), keccak256("lez"), keccak256("zone"), keccak256("prog"),
-            keccak256("state0"), 0, admin, freezer, makeAddr("feeTo"));
+            keccak256("state0"), 0, admin, freezer, makeAddr("feeTo"), 1 hours);
         usdc = new TestToken("USDC", 6);
         uint256[] memory d = new uint256[](2);
         (d[0], d[1]) = (100e6, 1000e6);
@@ -286,7 +298,7 @@ contract FailsafeFuzzTest is Test {
         MockVerifier mv = new MockVerifier();
         address admin = address(0xA);
         V v = new V(mv, keccak256("g2"), keccak256("g3"), keccak256("g4"), keccak256("lez"), keccak256("zone"), keccak256("prog"),
-            keccak256("s0"), 0, admin, admin, address(0xFEE));
+            keccak256("s0"), 0, admin, admin, address(0xFEE), 1 hours);
         TestToken usdc = new TestToken("USDC", 6);
         uint256[] memory d = new uint256[](1);
         d[0] = 100e6;
@@ -303,7 +315,7 @@ contract FailsafeFuzzTest is Test {
         address[] memory wd = new address[](1);
         wd[0] = address(type(uint160).max);
         bytes memory j = abi.encode(
-            V.UpdateJournal(v.cfgId(), v.g2State(), keccak256("final"), new bytes32[](0), cl, new V.Exit[](0), bytes32(0), 0, wd, 100)
+            V.UpdateJournalV2(v.cfgId(), v.g2State(), keccak256("final"), new bytes32[](0), cl, new V.Exit[](0), bytes32(0), 0, wd, 100)
         );
         v.update(j, mv.sealFor(keccak256("g2"), sha256(j)));
         bytes32 root = v.depositRoot();

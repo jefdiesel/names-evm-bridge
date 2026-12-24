@@ -11,10 +11,9 @@ license = "MIT OR Apache-2.0"
 claim_acc = { path = "../claim-acc" }
 bridge_core = { path = "../../bridge" }
 bridge_token_core = { path = "../../token" }
-lee_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.0-rc3" }
-# Caret, not "=": the guests pin =3.0.5 in their own locks; the provers (outbound/release hosts) resolve
-# 3.1.0 (RISC Zero advisory GHSA-g6qg-9j8p-7j87: receipts for the 3.1.0 verifier need risc0-zkvm 3.1.0).
-risc0-zkvm = { version = "3.0.5", default-features = false, features = ["std"] }
+lee_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
+# Caret, not "=": LEZ v0.4.0 and the outbound/release provers are all on risc0-zkvm 3.1.0.
+risc0-zkvm = { version = "3.1.0", default-features = false, features = ["std"] }
 borsh = { version = "1.5.7", features = ["derive"] }
 
 [features]

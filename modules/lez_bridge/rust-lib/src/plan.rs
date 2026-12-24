@@ -3,10 +3,10 @@
 //! The bridge moves fixed denominations only (amount privacy, DESIGN §3.1). An amount is cut
 //! into the fewest pieces, largest first; whatever no denomination fits stays with the person.
 //! Pieces are spread over time (timing privacy): the suggestion puts hours between deposits,
-//! with a random part so two people following the advice don't move in step, and advises
-//! claiming each piece no sooner than a day after it, once more deposits of the same amount
-//! have arrived.
+//! with a random part so two people following the advice don't move in step, and each deposit
+//! gets a random claim delay between 1 h and 24 h once claimable (`delay.rs`, RFP-022 U5).
 
+use crate::delay::{CLAIM_DELAY_MAX_S, CLAIM_DELAY_MIN_S, CLAIM_DELAY_WHY};
 use crate::util::{duration_text, format_amount};
 use serde_json::{json, Value};
 
@@ -14,8 +14,6 @@ pub const MAX_PIECES: u32 = 24;
 /// Between two deposits of one plan: 6 h plus up to 4 h at random.
 pub const GAP_S: u64 = 6 * 3600;
 pub const JITTER_S: u64 = 4 * 3600;
-/// Claim a piece no sooner than this after its deposit.
-pub const CLAIM_WAIT_S: u64 = 24 * 3600;
 /// Below this many deposits of the same amount, the indicator warns that a claim is easy to match.
 pub const SMALL_SET: u64 = 10;
 
@@ -92,7 +90,12 @@ pub fn deposit_plan(symbol: &str, decimals: u8, amount: u128, denoms: &[u128], f
         let fee = fees.get(*i).copied().unwrap_or(0);
         fee_total += fee * *count as u128;
         let set = deposits_so_far.get(*i).copied().unwrap_or(0);
-        if set < SMALL_SET {
+        if set == 0 {
+            warnings.push(format!(
+                "No deposits of {} {symbol} yet. A claim of this amount is easy to match while few others exist: wait for more before claiming.",
+                format_amount(denoms[*i], decimals)
+            ));
+        } else if set < SMALL_SET {
             warnings.push(format!(
                 "Only {} of {} {symbol} so far. A claim of this amount is easy to match while few others exist: wait for more before claiming.",
                 crate::util::count(set, "deposit", "deposits"),
@@ -107,7 +110,7 @@ pub fn deposit_plan(symbol: &str, decimals: u8, amount: u128, denoms: &[u128], f
                 "deposit_fee": fee.to_string(),
                 "send_after_s": offsets[k],
                 "send_after_text": if offsets[k] == 0 { "now".to_owned() } else { format!("in about {}", duration_text(offsets[k])) },
-                "claim_after_s": offsets[k] + CLAIM_WAIT_S,
+                "claim_delay_text": format!("{}–{}", duration_text(CLAIM_DELAY_MIN_S), duration_text(CLAIM_DELAY_MAX_S)),
                 "anonymity_set": set,
             }));
             k += 1;
@@ -137,7 +140,11 @@ pub fn deposit_plan(symbol: &str, decimals: u8, amount: u128, denoms: &[u128], f
         "total_to_send_text": format_amount(bridged + fee_total, decimals),
         "spread_s": span,
         "spread_text": if n == 1 { "one deposit".to_owned() } else { format!("{n} deposits over about {}", duration_text(span)) },
-        "claim_advice": format!("Claim each piece no sooner than {} after its deposit, and later still while few deposits of the same amount exist.", duration_text(CLAIM_WAIT_S)),
+        "claim_advice": format!(
+            "Each deposit waits a random privacy delay between {} and {} after it becomes claimable. {CLAIM_DELAY_WHY} Wait longer while few deposits of the same amount exist.",
+            duration_text(CLAIM_DELAY_MIN_S),
+            duration_text(CLAIM_DELAY_MAX_S)
+        ),
         "lez_fee": "The claim's LEZ fee is paid from the bridge's float (sponsored), so nothing has to fund your private account first.",
         "warnings": warnings,
     }))
@@ -185,7 +192,13 @@ mod tests {
         assert_eq!(p["remainder_text"], "50");
         assert_eq!(p["pieces"][0]["denom_text"], "1,000");
         assert_eq!(p["pieces"][0]["send_after_text"], "now");
-        assert_eq!(p["pieces"][1]["claim_after_s"].as_u64().unwrap(), p["pieces"][1]["send_after_s"].as_u64().unwrap() + CLAIM_WAIT_S);
+        assert!(p["pieces"][0].get("claim_after_s").is_none(), "plan must not emit an unenforced claim_after_s");
+        assert!(p["pieces"][1].get("claim_after_s").is_none(), "plan must not emit an unenforced claim_after_s");
+        assert_eq!(
+            p["pieces"][1]["claim_delay_text"],
+            format!("{}–{}", duration_text(CLAIM_DELAY_MIN_S), duration_text(CLAIM_DELAY_MAX_S))
+        );
+        assert!(p["claim_advice"].as_str().unwrap().contains(CLAIM_DELAY_WHY));
         let w: Vec<&str> = p["warnings"].as_array().unwrap().iter().map(|x| x.as_str().unwrap()).collect();
         assert!(w.iter().any(|x| x.contains("Only 1 deposit of 1,000")));
         assert!(w.iter().any(|x| x.contains("50 dUSDC does not fit")));
@@ -200,5 +213,13 @@ mod tests {
         let e = deposit_plan("dUSDC", 6, 5_000_000, &USDC, &[0, 0, 0], &[0, 0, 0], &[]).unwrap_err();
         assert!(e.contains("smallest amount the bridge moves is 100 dUSDC"));
         assert!(deposit_plan("dUSDC", 6, 0, &USDC, &[0, 0, 0], &[0, 0, 0], &[]).is_err());
+    }
+
+    #[test]
+    fn zero_deposits_warning_says_no_deposits_yet() {
+        let p = deposit_plan("dUSDC", 6, 1_000_000_000, &USDC, &[0, 0, 0], &[0, 0, 0], &[0.5]).unwrap();
+        let w: Vec<&str> = p["warnings"].as_array().unwrap().iter().map(|x| x.as_str().unwrap()).collect();
+        assert!(w.iter().any(|x| x.starts_with("No deposits of 1,000 dUSDC yet.")), "{w:?}");
+        assert!(!w.iter().any(|x| x.contains("Only 0 deposits")), "{w:?}");
     }
 }

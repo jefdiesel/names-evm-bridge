@@ -1,0 +1,49 @@
+{
+  "_about": "Hand-made for the mini-app renders: v8 committee-route exits when the gate is halted (calm notice, not an error box). Not a recording.",
+  "error": null,
+  "success": true,
+  "value": {
+    "gate": {
+      "address": "0x8888888888888888888888888888888888888803",
+      "checkpoint_tip_id": 4900,
+      "committee": true,
+      "contest_window_s": 86400,
+      "contest_window_text": "24 h",
+      "dispute": null,
+      "halted": true,
+      "notice": "Bridge updates have stopped on Ethereum.",
+      "pending": null,
+      "usable": false
+    },
+    "exits": [
+      {
+        "burn_block": 5120,
+        "denom_text": "100",
+        "eth_to": "0x37a46E7334Dd061E0C7E2298247EE9278d0d321F",
+        "exit_commitment": "0x6266d24f2203520fbab20f347080067dd45e84adb35a911f399139b38a05432a",
+        "gate_notice": "Bridge updates have stopped on Ethereum.",
+        "id": "rdm-v8-halt-0",
+        "plan": "rdm-v8-halt",
+        "receive_text": "99.5",
+        "relay_fee_text": "0.5",
+        "release": {
+          "available": false,
+          "reason": "Withdrawals back to Ethereum are checked through the committee gate and proof on Ethereum.",
+          "vault_note": "Withdrawals back to Ethereum are checked through the committee gate and proof on Ethereum."
+        },
+        "stage": "burned",
+        "symbol": "dUSDC",
+        "update_status": {
+          "checkpoint_tip_id": 4900,
+          "contest_window_s": 86400,
+          "contest_window_text": "24 h",
+          "dispute": false,
+          "gate_notice": "Bridge updates have stopped on Ethereum.",
+          "halted": true,
+          "stage": "waiting",
+          "text": "Waiting for the next bridge update (they run about once a day, then wait 24 h)."
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,13 @@
+module lez_bridge_operator {
+  version "0.1.0"
+  description "Headless Logos Core operator module for the LEZ bridge"
+  method configure(json: tstr) -> tstr
+  method start(job: tstr) -> tstr
+  method stop(job: tstr) -> tstr
+  method status() -> tstr
+  method run_once(job: tstr) -> tstr
+  method plan(job: tstr) -> tstr
+  event job_state(job: tstr, state: tstr)
+  event step_done(job: tstr, detail: tstr)
+  event alarm(job: tstr, level: tstr, message: tstr)
+}

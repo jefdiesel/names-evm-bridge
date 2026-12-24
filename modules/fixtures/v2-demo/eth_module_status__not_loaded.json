@@ -1,0 +1,18 @@
+{
+  "_provenance": "Shape from eth::probe_eth_module_status when eth_rpc_module is not loaded in Basecamp.",
+  "error": null,
+  "success": true,
+  "value": {
+    "chain_id": 11155111,
+    "loaded": false,
+    "chain_configured": false,
+    "verified_proxy": null,
+    "verified_proxy_mode": null,
+    "verified_proxy_usable": false,
+    "head_block": null,
+    "status": "not_loaded",
+    "summary": "Not loaded in Basecamp",
+    "detail": "The Logos Ethereum module isn't loaded in Basecamp: install and load eth_rpc_module, or choose JSON-RPC in Settings",
+    "error": "The Logos Ethereum module isn't loaded in Basecamp: install and load eth_rpc_module, or choose JSON-RPC in Settings"
+  }
+}

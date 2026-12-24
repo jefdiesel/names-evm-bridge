@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The seq-sig guests in RISC Zero's executor (never proves), on the recorded LEZ blocks of run
-//! `public9` (`lez-bridge/outbound/fixtures/public9`, the batch `outbound/host/tests/outbound.rs`
-//! and `vault/test/OutboundVector.t.sol` use). The signer keys are test keys (stand-ins).
+//! The seq-sig guests in RISC Zero's executor (never proves), on the recorded LEZ v0.4.0 blocks
+//! `lez-bridge/outbound/fixtures/v040` 20..42 (the batch `outbound/host/tests/outbound.rs` uses;
+//! recorded by `public-demo/v040/record-fixtures.sh`). The signer keys are test keys (stand-ins).
 //!
 //! A refusal means the guest panicked: no journal, so no proof could exist.
 
@@ -11,27 +11,27 @@ use seqsig_core::{Checkpoint, Evidence, Sig, TAIL_LEN, Witness, check, journal_t
 use seqsig_host::{SEQSIG_EVIDENCE_GUEST_ELF, evidence_image, execute_update, run_guest};
 use std::path::PathBuf;
 
-const P9_BRIDGE: &str = "GR5ngdsJ1WC49YqShQ6JCAK4JmQ9QoRcVMobxTmXaV8u";
-const P9_FIRST: u64 = 2893;
-const P9_LAST: u64 = 2904;
+const V4_BRIDGE: &str = "DZAu3oVeAtBSEBDHcYetD7f5uiiSAFbfVvEW1UW7V5Tm";
+const V4_FIRST: u64 = 20;
+const V4_LAST: u64 = 42;
 
 fn block(id: u64) -> Vec<u8> {
-    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../outbound/fixtures/public9").join(format!("block-{id}.bin"));
+    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../outbound/fixtures/v040").join(format!("block-{id}.bin"));
     std::fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
 }
 
 fn setup() -> (HostState, Prepared, Checkpoint) {
-    let first_raw = block(P9_FIRST);
+    let first_raw = block(V4_FIRST);
     let first = wire::parse_block(&first_raw).unwrap();
-    let state = HostState::genesis(parse_account(P9_BRIDGE).unwrap(), BlockRef { id: P9_FIRST - 1, hash: first.header.prev_block_hash });
-    let p = prepare(&state, (P9_FIRST..=P9_LAST).map(block).collect()).unwrap();
-    let last_raw = block(P9_LAST);
+    let state = HostState::genesis(parse_account(V4_BRIDGE).unwrap(), BlockRef { id: V4_FIRST - 1, hash: first.header.prev_block_hash });
+    let p = prepare(&state, (V4_FIRST..=V4_LAST).map(block).collect()).unwrap();
+    let last_raw = block(V4_LAST);
     let last = wire::parse_block(&last_raw).unwrap();
     let cp = Checkpoint {
         cfg_id: p.out.journal.cfg_id,
         prev_id: state.g2.tip.id,
         prev_hash: state.g2.tip.hash,
-        block_id: P9_LAST,
+        block_id: V4_LAST,
         block_hash: last.hash,
     };
     (state, p, cp)

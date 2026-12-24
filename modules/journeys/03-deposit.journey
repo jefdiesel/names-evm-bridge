@@ -1,0 +1,57 @@
+# 03-deposit: Deposit planning, privacy rail, v5 no-attestation note (R2), valid ETH default (R10), desk fee in plan (R17), request card QR/code/compare/fee (R3), and Deposits & claims v5 note (R2).
+# size: 1280 800
+
+step open LEZ Bridge and navigate to Deposit
+timeout 60000
+eval backend.loadUiModule('lez_bridge_ui')
+expectvisible bridge.home.heading
+expectgone bridge.home.loading
+click bridge.nav.deposit
+expectvisible bridge.deposit.token.ETH
+
+step check PrivacyRail default and expand details
+expect bridge.deposit.privacy.word :: this.text === "Private"
+click bridge.deposit.privacy
+expectvisible bridge.deposit.privacy.details
+click bridge.deposit.privacy
+expectgone bridge.deposit.privacy.details
+
+step check v5 no-attestation note on Deposit (R2)
+expectvisible bridge.deposit.noAttestationNote
+
+step check default amount is valid for ETH (R10) and plan includes desk fee (R17)
+expect bridge.deposit.amount :: this.text !== "" && this.text !== "100"
+expect bridge.deposit.plan :: this.enabledState === true
+click bridge.deposit.plan
+scrollto bridge.deposit.planCard
+expectvisible bridge.deposit.planSpread
+expectgone bridge.deposit.error
+expect bridge.root :: this.depPlan !== null && this.depPlan.symbol === "ETH" && this.depPlan.deposit_fees !== "0"
+
+step check invalid amount shows inline error and disables Plan
+scrollto bridge.deposit.amount
+set bridge.deposit.amount abc
+expectvisible bridge.deposit.amountProblem
+expect bridge.deposit.plan :: this.enabledState === false
+
+step plan 1,250 dUSDC and verify desk fee (R17)
+click bridge.deposit.token.dUSDC
+set bridge.deposit.amount 1,250
+expectgone bridge.deposit.amountProblem
+click bridge.deposit.plan
+scrollto bridge.deposit.planCard
+expect bridge.root :: this.depPlan !== null && this.depPlan.symbol === "dUSDC" && this.depPlan.pieces.length === 3 && this.depPlan.deposit_fees !== "0" && this.depPlan.total_to_send_text !== "1,250"
+
+step verify desk request card renders request_qr, deposit code, compare words and bridge fee (R3)
+on bridge.root :: (function(r){ var rows = []; for (var i = 0; i < 21; i++) rows.push(i % 2 === 0 ? "101010101010101010101" : "010101010101010101010"); var req = { symbol: "dUSDC", denom_text: "1,000", vault: "0xAFbDF192434E9888Bb23DAE6f2D15Eea6246eD10", commitment: "0x0000000000000000000000000000000000000000000000000000000000000000", request: "logosdep1samplepublicdepositcode", request_url: "https://nameswallet.app/bridge/#logosdep1samplepublicdepositcode", request_qr: { size: 21, rows: rows }, qr: null, compare: { words: ["abandon", "ability", "able", "about"], words_text: "abandon · ability · able · about" }, bridge_fee: { text: "Bridge fee 3 dUSDC (0.3% of 1,000 dUSDC); you send 1,003 dUSDC in all." }, steps: [{ text: "Deposit 1,000 dUSDC through the deposit desk", to: "0xbAf1F99145D4F09c731273fc78709785dD959880", value: "0", data: "0x00000000" }], export_text: "sample", send_in_basecamp: { available: false, reason: "Sending from Basecamp comes with the Logos Ethereum module." }, privacy: r.depPrivacy }; r.depMade = { 0: req }; r.depShown = 0 })(this)
+scrollto bridge.deposit.requestCard
+expect bridge.deposit.qr :: this.qr !== null && this.qr.size === 21
+expect bridge.deposit.requestCode :: this.v === "logosdep1samplepublicdepositcode"
+expect bridge.deposit.requestCompare :: this.v === "abandon · ability · able · about"
+expect bridge.deposit.requestFee :: this.v.indexOf("0.3%") >= 0
+shot deposit-request
+
+step check Deposits and claims shows the v5 no-attestation note (R2)
+click bridge.nav.pending
+expectvisible bridge.pending.noAttestationNote
+shot deposit

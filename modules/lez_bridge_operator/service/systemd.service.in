@@ -1,0 +1,21 @@
+# written by install-service.sh: the lez_bridge_operator @ROLE@ role's daemon (docs/OPERATOR.md "As a service"). No secret in it.
+[Unit]
+Description=LEZ bridge operator daemon, role @ROLE@ (@LABEL@)
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/bin/bash @RUN@ @CONF@
+Environment=@ENV_HOME@
+Environment=@ENV_TMPDIR@
+Environment=PATH=/usr/bin:/bin:/usr/sbin:/sbin
+WorkingDirectory=@CONFIG_DIR@
+Restart=on-failure
+RestartSec=@THROTTLE@
+KillMode=mixed
+TimeoutStopSec=@STOP_TIMEOUT@
+StandardOutput=append:@CONSOLE@
+StandardError=append:@CONSOLE@
+
+[Install]
+WantedBy=default.target

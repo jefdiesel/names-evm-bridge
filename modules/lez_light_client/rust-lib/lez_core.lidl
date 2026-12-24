@@ -1,0 +1,11 @@
+module lez_core {
+  version "0.8.1"
+  description "The lez_core 0.8.1 methods lez_light_client calls (reads, the wallet open, the public send, the wallet accounts): this module's contract for lez_core (dependency_overrides). lez_core 55c5bda9 publishes one derived from its header; this subset is the one the module is built and tested against"
+  method open(config_path: tstr, storage_path: tstr, password: tstr, force_rpc: bool) -> int
+  method get_current_block_height() -> int
+  method get_account_public(account_id_hex: tstr) -> tstr
+  method get_balance(account_id_hex: tstr, is_public: bool) -> tstr
+  method send_generic_public_transaction(account_ids: [tstr], root_mention: uint, signing_requirements: [bool], message: bstr, payer_account_id_hex: tstr, actor_state_program_account_ids_hex: [tstr], fee_params_json: tstr, dry_run: bool) -> tstr
+  method poll_transaction_status(tx_hash_hex: tstr) -> bool
+  method list_accounts() -> any
+}

@@ -175,7 +175,7 @@ impl LezRpc for Net {
         let s = self.0.lock().unwrap();
         match method {
             "getAccount" => Ok(s.accounts.get(params[0].as_str().unwrap()).cloned().unwrap_or(Value::Null)),
-            _ => Err(Problem { code: "refused", message: format!("not served: {method}"), retry_after: None }),
+            _ => Err(Problem::new("refused", format!("not served: {method}"))),
         }
     }
 }
@@ -278,7 +278,7 @@ fn a_new_bridge_is_checked_on_both_chains_added_and_chosen_for_new_receives_only
     assert!(r["error"].as_str().unwrap().contains("Choose another one first"), "{r}");
     ok(&w.b.bridge_use(v5.name.clone()));
     let store = w.b.store();
-    let mut all = store.load();
+    let mut all = store.load().unwrap();
     all["deposits"] = json!([{ "id": "dep-6", "deployment": id }]);
     store.save(&all).unwrap();
     let r: Value = serde_json::from_str(&w.b.bridge_remove(id.clone())).unwrap();
@@ -387,4 +387,47 @@ fn an_added_bridge_s_claim_file_and_deposit_are_read_on_it() {
     // A deposit kept with another vault than the bridge it names is not guessed.
     let row = json!({ "id": "dep-7", "deployment": c.added_name(), "vault": util::checksum_address(&[1; 20]), "chain_id": 11_155_111 });
     assert!(w.b.deposit_deployment(&row).is_err());
+}
+
+#[test]
+fn committee_gate_is_detected_from_contest_window_cached_and_passes_bridge_check() {
+    let c = v6();
+    let mut w = served("l1sig-gate", &c);
+    // Serve CONTEST_WINDOW() = 86400 s on c.gate (identifies L1SigGate without any new config field).
+    w.eth.lock().unwrap().put(&c.gate, "CONTEST_WINDOW()", &[], eth::word_u64(86_400).to_vec());
+
+    // 1. bridge_check passes (verifier == gate, UPDATE_IMAGE_ID() matches) and notes the committee gate.
+    let check = ok(&w.b.bridge_check(c.encode().unwrap()));
+    assert_eq!(check["ok"], true, "{check}");
+    let gate_chk = check["checks"].as_array().unwrap().iter().find(|x| x["key"] == "gate").unwrap();
+    assert_eq!(gate_chk["ok"], true);
+    assert!(gate_chk["text"].as_str().unwrap().contains("committee gate") && gate_chk["text"].as_str().unwrap().contains("24 h"), "{gate_chk}");
+
+    // 2. committee_gate(&d) was cached by bridge_check (0 new RPC calls) and returns the L1SigGate.
+    let d = c.to_deployment();
+    w.eth.lock().unwrap().seen.clear();
+    let got = w.b.committee_gate(&d).unwrap().expect("expected L1SigGate");
+    assert_eq!(got.address, c.gate);
+    assert_eq!(got.contest_window_s, 86_400);
+    assert!(w.eth.lock().unwrap().seen.is_empty(), "cached gate probe must not hit RPC again");
+
+    // 3. Clearing the cache probes the chain once, then caches again.
+    w.b.clear_gate_caches_for_chain(d.chain_id);
+    let got2 = w.b.committee_gate(&d).unwrap().expect("expected L1SigGate after fresh probe");
+    assert_eq!(got2, got);
+    let calls_first = w.eth.lock().unwrap().seen.len();
+    assert_eq!(calls_first, 2, "verifier() on vault + CONTEST_WINDOW() on gate");
+    let _ = w.b.committee_gate(&d).unwrap();
+    assert_eq!(w.eth.lock().unwrap().seen.len(), calls_first, "second call uses cache");
+
+    // 4. A v5-style gate (CONTEST_WINDOW() reverts) caches None without failing.
+    let v5_code = vector("v5");
+    let v5 = config::builtin("bridge-test-network-v5").unwrap();
+    w.eth.lock().unwrap().serve(&v5_code);
+    w.eth.lock().unwrap().seen.clear();
+    assert_eq!(w.b.committee_gate(&v5).unwrap(), None);
+    let v5_calls = w.eth.lock().unwrap().seen.len();
+    assert_eq!(v5_calls, 2);
+    assert_eq!(w.b.committee_gate(&v5).unwrap(), None);
+    assert_eq!(w.eth.lock().unwrap().seen.len(), v5_calls, "v5 None result is cached too");
 }

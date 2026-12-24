@@ -47,6 +47,7 @@ contract SeqSigDeploy is Script {
             IRiscZeroVerifier(address(gate)),
             vm.envBytes32("UPDATE_IMAGE_ID"),
             vm.envBytes32("RELEASE_IMAGE_ID"),
+            vm.envOr("RECLAIM_IMAGE_ID", bytes32(0)),
             vm.envBytes32("LEZ_CHAIN_ID"),
             vm.envBytes32("ZONE_ID"),
             vm.envBytes32("PROGRAM_ID"),

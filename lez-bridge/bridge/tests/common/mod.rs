@@ -205,7 +205,7 @@ impl World {
         let input = ReceiveInput {
             receiver,
             from,
-            is_authorized: signer == Some(receiver.account_id) || granted,
+            grants: (signer == Some(receiver.account_id) || granted).then_some(receiver).into_iter().collect(),
             pre_state: ActorState::from(self.state(receiver.account_id, receiver.program_account_id)),
             message,
         };

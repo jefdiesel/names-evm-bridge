@@ -8,6 +8,28 @@
   "network": "LEZ 0.4 · bridge test network",
   "wording": "The wallet signs the claim; the bridge's relay sends it and pays the fee.",
   "privacy": "A public claim publishes the claim secret and links the Sepolia deposit to this account.",
+  "privacy_report": {
+   "flow": "claim",
+   "level": "reduced",
+   "privacy_delay": {
+    "active": true,
+    "status": "on",
+    "text": "Random claim delay (1–24 h) is on. Waiting a random time hides which deposit is yours among others of the same amount."
+   },
+   "always_public": [],
+   "stays_private": [],
+   "weakened_by": [],
+   "confirmation_required": true
+  },
+  "claim_after": 1791454800,
+  "claim_early": true,
+  "claim_delay": {
+   "override_recorded": false,
+   "ready_at": 1791454800,
+   "remaining_s": 21600,
+   "waiting": true,
+   "why": "Waiting a random time hides which deposit is yours among others of the same amount."
+  },
   "deposit": {
    "amount_text": "0.01 ETH",
    "symbol": "ETH",

@@ -1,15 +1,15 @@
 //! LEZ 0.4 block and transaction wire formats, and the guest's parser.
 //!
 //! The wrapper types live in LEZ crates that do not build for a guest (`common`, `lee`); they are
-//! mirrored here field for field from v0.4.0-rc1, unchanged in v0.4.0-rc3 bafd07be (`lez/common/src/block.rs`,
+//! mirrored here field for field from LEZ v0.4.0 (`lez/common/src/block.rs`,
 //! `lez/common/src/transaction.rs`, `lee/state_machine/src/{public,privacy_preserving}_transaction`,
 //! `lee/state_machine/src/transaction_message.rs`, `fees.rs`, `signature/`). The inner types
-//! (`PublicExecutionContext`, `RootCall`, `ProvenExecution`, ...) are `lee_core`'s own. The host
-//! checks the mirror on every block of the local chain: strict decode, byte-identical re-encode,
-//! recomputed hash equal to the stored one.
+//! (`PublicExecutionContext`, `RootCall`, `ProvenExecution`, `SigningKeyState`, ...) are
+//! `lee_core`'s own. The host checks the mirror on every block of the local chain: strict decode,
+//! byte-identical re-encode, recomputed hash equal to the stored one.
 //!
 //! The block hash is `SHA256(PREFIX | borsh(HashableBlockData))` where `HashableBlockData =
-//! {block_id, prev_block_hash, timestamp, transactions, reverted}`: the header without its own
+//! {block_id, prev_block_hash, timestamp, transactions, receipts}`: the header without its own
 //! `hash`, the body, and not `bedrock_status`. In the borsh bytes of a `Block` those are the
 //! slices `[0..40] | [72..80] | [80..len - 1]`, so the hash is computed over the bytes as served,
 //! with no re-serialisation.
@@ -20,6 +20,7 @@ use lee_core::{
     account::{AccountId, Nonce},
     execution_state::PublicExecutionContext,
     program::PdaSeed,
+    signing_key::SigningKeyState,
 };
 use risc0_zkvm::sha::rust_crypto::{Digest as _, Sha256};
 use std::collections::BTreeMap;
@@ -39,8 +40,7 @@ pub struct FeeDeclaration {
 
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub enum PublicAccountEvidence {
-    /// `lee::PublicKey`, 32 bytes.
-    Key([u8; 32]),
+    Key(SigningKeyState),
     Pda { program: AccountId, seed: PdaSeed },
 }
 
@@ -49,26 +49,30 @@ pub struct TransactionMessage<P> {
     pub public_context: PublicExecutionContext,
     pub execution: P,
     pub nonces: BTreeMap<AccountId, Nonce>,
+    pub fee: Option<FeeDeclaration>,
     pub admission_evidence: Vec<PublicAccountEvidence>,
 }
 
 #[derive(BorshSerialize, BorshDeserialize)]
 pub struct PublicExecution {
     pub root: RootCall,
-    pub fee: Option<FeeDeclaration>,
 }
 
-/// `(lee::Signature { value: [u8; 64] }, lee::PublicKey([u8; 32]))`.
-pub type SignatureAndKey = ([u8; 64], [u8; 32]);
+/// Mirror of `lee::public_transaction::WitnessEntry`.
+#[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct WitnessEntry {
+    pub auth_data: Vec<u8>,
+    pub next: SigningKeyState,
+}
 
 #[derive(BorshSerialize, BorshDeserialize)]
 pub struct PublicWitnessSet {
-    pub signatures_and_public_keys: Vec<SignatureAndKey>,
+    pub entries: Vec<WitnessEntry>,
 }
 
 #[derive(BorshSerialize, BorshDeserialize)]
 pub struct PrivateWitnessSet {
-    pub signatures_and_public_keys: Vec<SignatureAndKey>,
+    pub entries: Vec<WitnessEntry>,
     /// `Proof(borsh(risc0 InnerReceipt))`, a succinct receipt of the privacy circuit.
     pub proof: Vec<u8>,
 }
@@ -99,11 +103,28 @@ pub struct BlockHeader {
     pub timestamp: u64,
 }
 
+/// Mirror of `common::block::FeeReceipt` (`lez/common/src/block.rs`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct FeeReceipt {
+    pub gas_exec: u64,
+    pub gas_stor: u64,
+    pub fee_base: u128,
+    pub tip: u128,
+    pub refund: u128,
+}
+
+/// Mirror of `common::block::TransactionReceipt` (`lez/common/src/block.rs`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct TransactionReceipt {
+    pub success: bool,
+    pub fee: FeeReceipt,
+}
+
 #[derive(BorshSerialize, BorshDeserialize)]
 pub struct BlockBody {
     pub transactions: Vec<LeeTransaction>,
-    /// Indices of the charged transactions whose action reverted, ascending.
-    pub reverted: Vec<u64>,
+    /// One per user transaction, parallel to `transactions`; trailing fee/clock txs have none.
+    pub receipts: Vec<TransactionReceipt>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
@@ -140,13 +161,15 @@ pub struct ParsedBlock<'a> {
     /// `SHA256(PREFIX | borsh(HashableBlockData))`, recomputed from the bytes.
     pub hash: [u8; 32],
     pub txs: Vec<ParsedTx<'a>>,
-    pub reverted: Vec<u64>,
+    pub receipts: Vec<TransactionReceipt>,
 }
 
 impl ParsedBlock<'_> {
+    /// Matches `common::block::BlockBody::is_reverted`: trailing fee/clock txs have no receipt and
+    /// are not reverted.
     #[must_use]
     pub fn is_reverted(&self, i: usize) -> bool {
-        self.reverted.contains(&(i as u64))
+        self.receipts.get(i).is_some_and(|r| !r.success)
     }
 }
 
@@ -206,9 +229,9 @@ pub fn parse_block(raw: &[u8]) -> Result<ParsedBlock<'_>, DecodeError> {
                 let execution: ProvenExecution = de(&mut cur, "private execution")?;
                 let journal_payload = &start[..start.len() - cur.len()];
                 let _nonces: BTreeMap<AccountId, Nonce> = de(&mut cur, "private nonces")?;
+                let _fee: Option<FeeDeclaration> = de(&mut cur, "private fee")?;
                 let _evidence: Vec<PublicAccountEvidence> = de(&mut cur, "private admission evidence")?;
-                let sigs = len_u32(&mut cur, "private signature count")?;
-                take(&mut cur, sigs.checked_mul(96).ok_or(DecodeError("signature count"))?, "private signatures")?;
+                let _entries: Vec<WitnessEntry> = de(&mut cur, "private witness entries")?;
                 let proof_len = len_u32(&mut cur, "proof length")?;
                 let proof = take(&mut cur, proof_len, "proof")?;
                 txs.push(ParsedTx::Private { execution, journal_payload, proof });
@@ -216,9 +239,9 @@ pub fn parse_block(raw: &[u8]) -> Result<ParsedBlock<'_>, DecodeError> {
             _ => return Err(DecodeError("unknown transaction kind")),
         }
     }
-    let reverted: Vec<u64> = de(&mut cur, "reverted")?;
-    if reverted.windows(2).any(|w| w[0] >= w[1]) || reverted.iter().any(|&i| i >= n as u64) {
-        return Err(DecodeError("reverted indices not ascending or out of range"));
+    let receipts: Vec<TransactionReceipt> = de(&mut cur, "receipts")?;
+    if receipts.len() > n {
+        return Err(DecodeError("more receipts than transactions"));
     }
     let status = take(&mut cur, 1, "bedrock status")?[0];
     if status > 2 {
@@ -228,7 +251,7 @@ pub fn parse_block(raw: &[u8]) -> Result<ParsedBlock<'_>, DecodeError> {
         return Err(DecodeError("trailing bytes after the block"));
     }
     let hash = block_hash(raw)?;
-    Ok(ParsedBlock { header, hash, txs, reverted })
+    Ok(ParsedBlock { header, hash, txs, receipts })
 }
 
 /// The receipt journal of a private transaction: `to_borsh_frame(&(public_context, execution))`,

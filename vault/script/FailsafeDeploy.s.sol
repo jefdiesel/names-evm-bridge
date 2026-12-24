@@ -2,27 +2,30 @@
 pragma solidity ^0.8.24;
 
 import {Script, console} from "forge-std/Script.sol";
-import {BridgeVaultFailsafe} from "../src/failsafe/BridgeVaultFailsafe.sol";
+import {BridgeVault} from "../src/BridgeVault.sol";
 import {IRiscZeroVerifier} from "../src/IRiscZeroVerifier.sol";
 import {MockVerifier, TestToken} from "../test/mocks/Mocks.sol";
 
-/// Local failsafe demo only (anvil, lez-bridge/scripts/e2e-failsafe.sh): the failsafe vault
-/// variant with the TEST MockVerifier (accepts a seal equal to abi.encodePacked(imageId,
-/// sha256(journal))); `updateImageId` is the G2-lite TrustedTip guest, `releaseImageId` the G3
-/// guest and `reclaimImageId` the G4 reclaim guest, all real image ids from their hosts.
-/// "mock-verified: proofs executed, not proved; LEZ finality trusted for the test."
+/// Local failsafe demo only (anvil, lez-bridge/scripts/e2e-failsafe.sh): the merged vault (M4
+/// admin timelock + M6 failsafe wind-down) with the TEST MockVerifier (accepts a seal equal to
+/// abi.encodePacked(imageId, sha256(journal))); `updateImageId` is the G2-lite failsafe guest,
+/// `releaseImageId` the G3 guest and `reclaimImageId` the G4 reclaim guest, all real image ids
+/// from their hosts. "mock-verified: proofs executed, not proved; LEZ finality trusted for the test."
 ///
 /// One token: a 6-decimal test USDC (100 / 1000) with 1% deposit fees, 0.5% withdraw fees, relay
 /// fees 0.5% and 1% on the menu, release delay 0. The broadcaster is admin and freezer.
 ///
 /// Env: PROGRAM_ID, UPDATE_IMAGE_ID, RELEASE_IMAGE_ID, RECLAIM_IMAGE_ID, G2_STATE, LEZ_CHAIN_ID,
-/// ZONE_ID (bytes32, required). Prints VAULT=, USDC=, MOCK=, CFG_ID=, G2_STATE=.
+/// ZONE_ID (bytes32, required); ADMIN_DELAY_SECONDS (optional, default 1 hour).
+/// Prints VAULT=, USDC=, MOCK=, CFG_ID=, G2_STATE=.
 contract FailsafeDeploy is Script {
     function run() external {
+        // Local anvil default: MIN_ADMIN_DELAY. Any real deploy's adminDelay is immutable: ask the owner before deploy.
+        uint64 adminDelay = uint64(vm.envOr("ADMIN_DELAY_SECONDS", uint256(1 hours)));
         vm.startBroadcast();
         MockVerifier mv = new MockVerifier();
         TestToken usdc = new TestToken("USDC", 6);
-        BridgeVaultFailsafe v = new BridgeVaultFailsafe(
+        BridgeVault v = new BridgeVault(
             IRiscZeroVerifier(address(mv)),
             vm.envBytes32("UPDATE_IMAGE_ID"),
             vm.envBytes32("RELEASE_IMAGE_ID"),
@@ -34,7 +37,8 @@ contract FailsafeDeploy is Script {
             0,
             msg.sender,
             msg.sender,
-            msg.sender
+            msg.sender,
+            adminDelay
         );
         uint256[] memory d = new uint256[](2);
         uint256[] memory df = new uint256[](2);

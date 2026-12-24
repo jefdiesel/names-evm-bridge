@@ -9,11 +9,20 @@ export function shortId(text) {
 }
 
 export function durationText(secs) {
-    var s = Math.max(0, Math.floor(Number(secs) || 0))
+    var n = Number(secs)
+    if (!n || n <= 0) return "none"
+    var s = Math.floor(n)
     if (s < 90) return Math.max(1, s) + " s"
     if (s < 5400) return Math.round(s / 60) + " min"
     if (s < 172800) return Math.round(s / 3600) + " h"
     return Math.round(s / 86400) + " days"
+}
+
+// Elapsed time or age ("Read 1 s ago", "running for 1 s"): never returns "none" for 0 or
+// slightly negative clock skew between the 1 s UI timer and a fresh module timestamp.
+export function elapsedText(secs) {
+    var s = Math.max(1, Math.floor(Number(secs) || 0))
+    return durationText(s)
 }
 
 export function clockText(secs) {
@@ -31,16 +40,18 @@ export function privacyLook(level) {
     return { tone: "muted", word: "Checking privacy…", glyph: "shield-half" }
 }
 
-export const STAGES = ["requested", "included", "finalized", "anchored", "claimable", "claimed"]
+export const STAGES = ["requested", "included", "finalized", "waiting", "claimable", "claimed"]
 
 export function stageLook(stage) {
     switch (stage) {
     case "requested": return { tone: "muted", word: "Not sent yet" }
     case "included": return { tone: "ink", word: "On Ethereum" }
     case "finalized": return { tone: "ink", word: "Final on Ethereum" }
-    case "anchored": return { tone: "ink", word: "Claimable, best later" }
+    case "waiting":
+    case "anchored": return { tone: "ink", word: "Waiting privacy delay" }
     case "claimable": return { tone: "solid", word: "Ready to claim" }
     case "claimed": return { tone: "muted", word: "Claimed" }
+    case "unknown": return { tone: "muted", word: "Status unknown" }
     }
     return { tone: "muted", word: String(stage || "unknown") }
 }
@@ -160,6 +171,7 @@ export function errorTitle(code) {
         root_not_attested: "Not final enough yet",
         anchor_not_finalized: "Not final enough yet",
         already_claimed: "Already claimed",
+        already_burned: "Already burned",
         float_empty: "The bridge's fee float is empty",
         not_loopback: "Sequencer not allowed",
         wallet_missing: "No wallet",
@@ -210,7 +222,10 @@ export function amountProblem(text, decimals) {
 // The privacy_report choice object for a set of chosen overrides.
 export function choices(flow, chosen, confirmed) {
     var c = { flow: flow }
-    for (var k in chosen) if (chosen[k]) c[k] = true
+    for (var k in chosen) {
+        if (k === "anonymity_set" && typeof chosen[k] === "number") c[k] = chosen[k]
+        else if (chosen[k]) c[k] = true
+    }
     if (confirmed) c.confirm_weaker = true
     return c
 }
@@ -283,15 +298,60 @@ export function gb(mb) {
     return (n / 1000).toFixed(1) + " GB"
 }
 
+export const CLAIM_DELAY_WHY = "Waiting a random time hides which deposit is yours among others of the same amount."
+export const RELEASE_DELAY_WHY = "Waiting a random time hides which exit is yours among others of the same amount."
+
 // What causes each privacy override, and what undoes it, for the indicator's headline.
 export const CAUSES = {
     reveal_recipient: ["you mint to your own account by name", "choose the one-time address", "minting to my own account by name"],
-    claim_early: ["you claim before the suggested time", "choose Wait", "claiming before the suggested time"],
+    claim_early: ["you skip the random privacy delay (timing links the claim to the deposit)", "choose Wait", "skipping the random privacy delay (timing links the claim to the deposit)"],
     public_account: ["the LEZ account is public", "choose a private account", "using a public account"],
     all_at_once: ["every piece goes at once", "spread the pieces out", "sending every piece at once"],
     odd_amount: ["you keep an amount that is not a denomination", "bridge whole denominations", "keeping an odd amount"],
     self_relay: ["you submit the release yourself", "choose a relayer", "submitting the release myself"],
     known_recipient: ["the recipient address is linked to you", "use a fresh address", "a recipient linked to me"]
+}
+
+export function privacyDelayText(report) {
+    if (!report || !report.privacy_delay || !report.privacy_delay.text) return ""
+    return String(report.privacy_delay.text)
+}
+
+export function claimReadyAt(plan) {
+    if (!plan) return 0
+    if (plan.claim_after) return Number(plan.claim_after) || 0
+    if (plan.claim_delay && plan.claim_delay.ready_at) return Number(plan.claim_delay.ready_at) || 0
+    if (plan.deposit && plan.deposit.claim_after) return Number(plan.deposit.claim_after) || 0
+    return 0
+}
+
+export function claimDelayWaitDetail(plan, nowSecs) {
+    var ready = claimReadyAt(plan)
+    var why = (plan && plan.claim_delay && plan.claim_delay.why) ? String(plan.claim_delay.why) : CLAIM_DELAY_WHY
+    var when = ""
+    if (ready > 0) {
+        if (nowSecs !== undefined && nowSecs !== null && Number(nowSecs) > 0) {
+            when = capitalized(untilText(ready, nowSecs)) + " (" + dateText(ready) + "). "
+        } else {
+            when = "Ready at " + dateText(ready) + ". "
+        }
+    }
+    return when + why
+}
+
+export function claimEarlyConfirmText() {
+    return "I accept that skipping the random privacy delay leaks timing that links this claim to my deposit."
+}
+
+export function relayedClaimOptions(check, claimEarlyNow, confirmed, afterUncertain) {
+    var opts = {}
+    if (afterUncertain) opts.after_uncertain = true
+    var waiting = !!(check && check.ok && check.claim_early && !(check.claim_delay && check.claim_delay.override_recorded))
+    if (waiting && claimEarlyNow && confirmed) {
+        opts.claim_early = true
+        opts.confirm_weaker = true
+    }
+    return opts
 }
 
 // "I accept that …": the chosen overrides as noun phrases.
@@ -321,6 +381,7 @@ export function privacyHeadline(report) {
 export function errorAdvice(code) {
     var t = {
         already_claimed: "This deposit was claimed already. Nothing was sent.",
+        already_burned: "This exit commitment was already burned. Nothing was proposed.",
         anchor_not_finalized: "The attestation on LEZ has not reached this deposit yet. It becomes claimable after the next attestation update.",
         root_not_attested: "The deposit is not attested on LEZ yet. Try again after the next attestation update.",
         minting_frozen: "The bridge's admin has paused claims for every token. Your deposit stays claimable; try again once claims reopen.",
@@ -427,10 +488,760 @@ export function networkLabel(text) {
 
 // Reads the app may send again by itself when the module host was restarting (never anything that
 // proposes, signs or sends).
-export const RETRY_SAFE = ["config", "registry", "deposits", "holdings", "jobs", "job", "accounts", "exits", "admin_status", "wallet_status",
-    "wallet_request", "privacy_report", "relayed_claim_check", "relayed_claim_check_with", "relayed_claim_status", "relayed_claims", "claim_plan", "plan_deposit", "plan_redeem"]
+export const RETRY_SAFE = ["config", "registry", "deposits", "holdings", "jobs", "job", "accounts", "exits", "admin_status", "admin_eth_plan", "admin_eth_pending", "wallet_status",
+    "wallet_request", "wallet_request_now", "privacy_report", "relayed_claim_check", "relayed_claim_check_with", "relayed_claim_status", "relayed_claims", "claim_plan", "plan_deposit", "plan_redeem", "lez_blocks_status", "eth_module_status"]
+
+// Module call used to check a pending Names Wallet request: the 2.5 s timer poll keeps any
+// unreachable cooldown intact, while the person's "Check now" button clears it and asks again.
+export function walletRequestMethod(manual) {
+    return manual ? "wallet_request_now" : "wallet_request"
+}
 
 // An Ethereum RPC that rate-limits (HTTP 429) is a wait, not an error.
 export function isBusy(text) {
     return /\b429\b|too many requests|rate.?limit|is busy/i.test(String(text || ""))
+}
+
+// Pick the QR matrix and summary fields from a deposit request reply (desk deployments set
+// `qr: null` and put the scannable link in `request_qr`).
+export function depositRequestView(req) {
+    if (!req) return { qr: null, code: "", compare: "", fee: "" }
+    return {
+        qr: req.qr || req.request_qr || null,
+        code: req.request ? String(req.request) : "",
+        compare: req.compare && req.compare.words_text ? String(req.compare.words_text) : "",
+        fee: req.bridge_fee ? String(req.bridge_fee.text || req.bridge_fee.error || "") : ""
+    }
+}
+
+// Plain status of the Names Wallet bridged-token source for Settings (never says "Waiting for
+// your approval" unless a request was actually proposed).
+export function tokenSourceStatus(ws) {
+    if (!ws) return "Asking…"
+    if (ws.problem) return "Not checked (Names Wallet unavailable)"
+    if (!ws.connected) return "Not proposed yet (connect your Names Wallet first)"
+    var ts = ws.token_source
+    if (!ts) return "Not proposed yet"
+    if (ts.accepted) return "Listed in your wallet"
+    if (ts.problem) return "Could not propose: " + ts.problem
+    if (ts.request && ts.request.request) return "Waiting for your approval in the Names app"
+    return "Not proposed yet"
+}
+
+// Heading for the Exits and release screen, chosen from the vault's release kind and capability.
+export function exitsHeading(vault) {
+    if (!vault) return "Releasing on Ethereum is not possible yet"
+    if (vault.release_kind === "operator") return "Releases on this vault are signed by the bridge operator"
+    if (vault.exits_possible) return vault.release_kind === "proof" ? "Releases are checked by proof on Ethereum" : "Releases are enabled on Ethereum"
+    if (vault.release_note) return "This deployment cannot release on Ethereum"
+    return "Releasing on Ethereum is not possible yet"
+}
+
+// Default amount for Deposit / Redeem: the token's smallest denomination.
+export function defaultAmountFor(token) {
+    if (!token || !token.denoms || !token.denoms.length) return ""
+    return String(token.denoms[0].text || "")
+}
+
+// Whether Holdings should show the "No wrapped tokens in this wallet" empty state.
+// Never in Names Wallet mode (tokens live in the Names app) and never while reading.
+export function showHoldingsEmpty(holdings) {
+    if (!holdings || holdings.reading || holdings.wallet === "names") return false
+    return Array.isArray(holdings.accounts) && holdings.accounts.length === 0
+}
+
+// Return the newest running relayed-claim job from `relayed_claims()`, or null.
+export function newestRunningRelayedClaim(list) {
+    var jobs = Array.isArray(list) ? list : (list && Array.isArray(list.jobs) ? list.jobs : [])
+    for (var i = 0; i < jobs.length; i++) {
+        if (jobs[i] && jobs[i].state === "running") return jobs[i]
+    }
+    return null
+}
+
+// Headline for a finished relayed claim; never prints "block null".
+export function relayedClaimResultHeading(result, net) {
+    if (!result) return ""
+    if (result.block !== null && result.block !== undefined && result.block !== "") {
+        return "✓  Claimed in block " + result.block + " on " + net
+    }
+    return "✓  Claimed on " + net + " (transaction not known)"
+}
+
+// Progress line while the module is scanning a vault's Deposit logs across calls.
+export function depositsReadingText(reading) {
+    if (!reading) return ""
+    if (typeof reading.scanned === "number" && typeof reading.total === "number") {
+        return "Reading the vault's deposits: " + group(reading.scanned) + " of " + group(reading.total) + " blocks"
+    }
+    return String(reading.message || "Reading the vault's deposits…")
+}
+
+// Progress line while the module is syncing the bridge's LEZ blocks for a redemption.
+export function redeemReadingText(reading) {
+    if (!reading) return ""
+    if (reading.waiting && reading.waiting.reason === "rate_limited") {
+        var secs = Math.max(1, Math.ceil(Number(reading.waiting.seconds) || 0))
+        return "The chain asked us to slow down. Reading again in " + secs + " s."
+    }
+    if (reading.waiting && reading.waiting.reason === "retrying") {
+        if (reading.waiting.note) return String(reading.waiting.note)
+        var rsecs = Math.max(1, Math.ceil(Number(reading.waiting.seconds) || 0))
+        return "The LEZ endpoint is slow; trying again in " + rsecs + " s"
+    }
+    if (reading.note) return String(reading.note)
+    if (reading.message) return String(reading.message)
+    if (typeof reading.scanned === "number" && typeof reading.total === "number") {
+        return "Reading the bridge's LEZ blocks: " + group(reading.scanned) + " of " + group(reading.total) + " blocks"
+    }
+    return "Reading the bridge's LEZ blocks…"
+}
+
+// Background LEZ bridge-blocks scan status (`lez_blocks_status()`) on the Redeem screen.
+export function shouldPollBlocks(status) {
+    return !!(status && status.state === "reading")
+}
+
+export function showBlocksBox(status) {
+    return !!(status && (status.state === "reading" || status.state === "error"))
+}
+
+export function blocksStatusTitle(status) {
+    if (!status) return ""
+    if (status.state === "error") return "Could not read the bridge's LEZ blocks"
+    if (status.state === "reading") return "Reading the bridge's LEZ blocks"
+    return ""
+}
+
+export function blocksStatusMessage(status) {
+    if (!status) return ""
+    if (status.state === "reading") {
+        if (status.note && (!status.progress || !status.progress.waiting || status.progress.waiting.reason !== "rate_limited")) {
+            return String(status.note)
+        }
+        return redeemReadingText(status.progress)
+    }
+    if (status.state === "error") return String(status.error || "Could not read the bridge's LEZ blocks.")
+    return ""
+}
+
+// Extract vault-log scan progress from any module reply that paused mid-scan.
+// Never treats a mid-scan reply as a failure or refusal.
+export function readingProgress(reply) {
+    if (!reply || typeof reply !== "object" || !reply.reading || typeof reply.reading !== "object") return null
+    return reply.reading
+}
+
+export function claimPlanError(plan) {
+    if (!plan || plan.ok || readingProgress(plan)) return null
+    return plan.error || null
+}
+
+export function relayedCheckError(check) {
+    if (!check || check.ok || readingProgress(check)) return null
+    return check.error || null
+}
+
+// Whether Holdings should issue a poll call (never overlaps an in-flight call).
+export function canStartHoldingsPoll(inFlight) {
+    return !inFlight
+}
+
+// Whether a stored deposit belongs to a bridge deployment other than the active one.
+export function isOtherBridgeDeposit(d) {
+    return !!(d && d.deployment && d.deployment.current === false)
+}
+
+export function otherBridgeReason(d) {
+    if (!isOtherBridgeDeposit(d)) return ""
+    var label = d.deployment.label || d.deployment.id || "another bridge"
+    return "made on " + label + "; can be claimed after switching to " + label + " in Settings"
+}
+
+export function depositCardSubtitle(d) {
+    if (!d) return ""
+    var base = "To " + shortId(d.account) + ", a " + d.account_kind + " account."
+    if (isOtherBridgeDeposit(d)) {
+        return base + " " + capitalized(otherBridgeReason(d)) + "."
+    }
+    if (d.light_client && d.light_client.checked === false) {
+        return base + " Light client head not checked (" + (d.light_client.reason || "the light client could not be read") + ")."
+    }
+    if (d.light_client && d.light_client.checked === true && d.light_client.waiting_for_block) {
+        return base + " Light client is at Ethereum block " + group(d.light_client.anchor_block) + "; waiting to pass block " + group(d.light_client.waiting_for_block) + "."
+    }
+    if (d.leaf_index !== undefined && d.leaf_index !== null) {
+        var scope = d.has_attestation === false ? " of this amount finalized, yours included." : " of this amount under the anchor, yours included."
+        return base + " " + capitalized(plural(d.anonymity_set, "deposit", "deposits")) + scope
+    }
+    return base
+}
+
+export function depositPlanClaimWhy(d) {
+    if (!d) return "not final enough yet"
+    if (d.stage === "claimed") return "already claimed"
+    if (isOtherBridgeDeposit(d)) return otherBridgeReason(d)
+    if (d.stage === "requested") return "send the deposit on Ethereum first"
+    if (d.has_attestation === false) return "private claims need a bridge with an Ethereum attestation"
+    if (d.light_client && d.light_client.waiting_for_block) {
+        if (d.light_client.checked) {
+            return "waiting for the light client to pass Ethereum block " + group(d.light_client.waiting_for_block) + " (now at block " + group(d.light_client.anchor_block) + "; it updates about every 4 h)"
+        }
+        return "waiting for the light client to pass Ethereum block " + group(d.light_client.waiting_for_block) + " (it updates about every 4 h; " + (d.light_client.reason || "the light client could not be read") + ")"
+    }
+    return "not final enough yet"
+}
+
+export function depositOverviewSub(d) {
+    if (!d) return ""
+    if (d.stage === "waiting" || d.stage === "anchored") return d.claim_after ? "Waiting random privacy delay until " + dateText(d.claim_after) : "Waiting random privacy delay"
+    if (d.stage === "requested") return "Send it from an Ethereum wallet"
+    if (d.stage === "claimed") return "In your holdings"
+    if (d.stage === "claimable") return "The random privacy delay has passed"
+    if (d.stage === "finalized" && d.light_client && d.stage_text) {
+        return capitalized(String(d.stage_text).replace(/^Final on Ethereum;\s*/i, ""))
+    }
+    if (d.stage === "unknown") return String(d.error || d.stage_text || "")
+    return ""
+}
+
+export function attestationTile(registry) {
+    if (registry && registry.attestation) {
+        var updater = registry.attestation.updater || "Newer ones wait for the next update."
+        return {
+            t: "Ethereum attestation",
+            big: registry.attestation.anchor_age_text ? String(registry.attestation.anchor_age_text) : "—",
+            unit: "old",
+            sub: "Covers deposits up to block " + group(registry.attestation.anchor_block) + ". " + updater
+        }
+    }
+    if (registry && registry.attestation_status && registry.attestation_status.checked === false) {
+        var why = registry.attestation_status.reason || "the light client could not be read"
+        return {
+            t: "Ethereum light client",
+            big: "—",
+            unit: "",
+            sub: capitalized(why) + ". It updates about every 4 h."
+        }
+    }
+    return { t: "Ethereum attestation", big: "—", unit: "old", sub: "Not read" }
+}
+
+export function showDepositTimeline(d) {
+    return !!(d && !isOtherBridgeDeposit(d) && d.timeline && d.timeline.length > 0)
+}
+
+// Withdrawal stage chip on the Exits screen. Committee-route (`L1SigGate`) exits carry
+// `update_status`; v2–v5 exits (and recorded committee exits) keep the exact existing words.
+export function exitStageLook(exit, nowSecs) {
+    if (!exit) return { tone: "muted", word: "Planned" }
+    var u = exit.update_status
+    if (exit.stage === "burned" && u && u.stage && u.stage !== "recorded") {
+        if (u.stage === "finalizable") return { tone: "ink", word: "Wait over" }
+        if (u.stage === "pending") {
+            if (nowSecs !== undefined && nowSecs !== null && Number(nowSecs) > 0 && u.finalize_at && Number(nowSecs) >= Number(u.finalize_at))
+                return { tone: "ink", word: "Wait over" }
+            return { tone: "ink", word: "In a bridge update" }
+        }
+        if (u.stage === "waiting") return { tone: "muted", word: "Waiting for update" }
+    }
+    if (exit.stage === "burned") return { tone: "solid", word: "Burned" }
+    if (exit.stage === "simulated") return { tone: "muted", word: "Dry run only" }
+    if (exit.stage === "proposed") return { tone: "accent", word: "Waiting in your wallet" }
+    return { tone: "muted", word: "Planned" }
+}
+
+// Withdrawal status line on an Exit card. For v2–v5 (no `update_status`) or recorded exits
+// (`checkpointTipId >= burn_block`), this keeps today's release note unchanged.
+export function exitStatusText(exit, nowSecs) {
+    if (!exit) return ""
+    var u = exit.update_status
+    if (exit.stage === "burned" && u && u.stage && u.stage !== "recorded") {
+        if (u.stage === "pending" && nowSecs !== undefined && nowSecs !== null && Number(nowSecs) > 0 && u.finalize_at) {
+            var rem = Number(u.finalize_at) - Number(nowSecs)
+            if (rem <= 0) return "In a bridge update; its wait is over, and it applies when the bridge operator finalizes it on Ethereum."
+            return "In a bridge update; final on Ethereum in " + durationText(rem) + "."
+        }
+        if (u.text) return String(u.text)
+    }
+    if (exit.release_delay && exit.release_delay.waiting && !exit.release_delay.override_recorded && exit.release_delay.ready_at) {
+        var atText = dateText(exit.release_delay.ready_at)
+        var inText = (nowSecs !== undefined && nowSecs !== null && Number(nowSecs) > 0) ? " (" + untilText(exit.release_delay.ready_at, nowSecs) + ")" : ""
+        return "Waiting random privacy delay until " + atText + inText + ". " + (exit.release_delay.why || RELEASE_DELAY_WHY)
+    }
+    if (!exit.release) return ""
+    return exit.release.vault_note ? String(exit.release.vault_note) : String(exit.release.reason || "")
+}
+
+// Calm heading for a committee-route gate dispute/halt notice (never an error box).
+export function committeeGateNoticeTitle(gate) {
+    if (!gate || !gate.notice) return ""
+    if (gate.halted) return "Bridge updates have stopped"
+    if (gate.dispute) return "Bridge updates are paused"
+    return "Bridge updates"
+}
+
+// One-time recipient description on the Claim card: shows the shortened blinded address when
+// present, and keeps a null fallback for older plans that lack `recipient`.
+export function claimOneTimeDetail(claimPlan, claimFor) {
+    var rec = claimPlan && claimPlan.recipient ? shortId(claimPlan.recipient) : ""
+    var target = rec !== "" ? rec : "a one-time address"
+    var acct = claimFor && claimFor.account ? shortId(claimFor.account) : ""
+    return "The mint goes to " + target + ", used once and never again. Your account " + acct + " receives the tokens inside the proof without being named."
+}
+
+// Top-level claim error code: CLI mode uses "cli_error"; Names Wallet mode builds claims natively
+// and never attributes errors to the developer CLI program.
+export function claimErrorCode(namesWallet) {
+    return namesWallet ? "" : "cli_error"
+}
+
+// Automatic retry schedule for a partial registry answer whose problems are all transient
+// (e.g. Cloudflare 530 or a timeout): 10 s first, then 30 s, at most 5 times in a row.
+// Given the registry answer and how many automatic retries have run so far, returns the
+// wait in milliseconds, or null to stop / not retry.
+export const REGISTRY_PARTIAL_MAX_RETRIES = 5
+export function registryPartialRetryMs(registry, count) {
+    if (!registry || registry.partial !== true || registry.problems_transient !== true) return null
+    var n = Math.floor(Number(count) || 0)
+    if (n < 0) n = 0
+    if (n >= REGISTRY_PARTIAL_MAX_RETRIES) return null
+    return n === 0 ? 10000 : 30000
+}
+
+// Lines shown inside the Overview's partial-registry banner (`bridge.home.partial`):
+// on a transient network outage with a plain `status_note`, show that plain note instead of raw
+// transport/HTTP error strings; otherwise show the registry's `problems` list.
+export function registryPartialLines(registry) {
+    if (!registry) return []
+    if (registry.problems_transient === true && registry.status_note) {
+        return [String(registry.status_note)]
+    }
+    return Array.isArray(registry.problems) ? registry.problems : []
+}
+
+// Methods re-read after Settings switches the Ethereum source ("rpc" <-> "logos_module") so
+// Overview, Deposits, Exits, and Admin immediately show registry, vault, and gate data from the
+// newly selected source.
+export function ethSourceReloadMethods(source, adminOpen) {
+    var methods = ["config"]
+    if (source === "logos_module") methods.push("eth_module_status")
+    methods.push("registry", "deposits", "exits")
+    if (adminOpen) methods.push("admin_status", "admin_eth_pending")
+    return methods
+}
+
+// Extra status line for the Overview's partial-registry banner while a transient failure is
+// being retried automatically ("Trying again in N s." / "Trying again…"), or "" otherwise.
+export function registryPartialRetryText(registry, loading, retryAtMs, nowMs) {
+    if (!registry || registry.partial !== true || registry.problems_transient !== true) return ""
+    if (loading) return "Trying again…"
+    var at = Number(retryAtMs) || 0
+    if (at <= 0) return ""
+    var secs = Math.max(1, Math.ceil((at - (Number(nowMs) || 0)) / 1000))
+    return "Trying again in " + secs + " s."
+}
+
+// ── Ethereum vault admin (admin_eth_plan & admin_eth_pending) ───────────
+
+export const ETH_ADMIN_GROUPS = [
+    {
+        key: "registry",
+        title: "Token registry",
+        ops: [
+            { op: "register_token", title: "Register token", from: "admin" },
+            { op: "deregister_token", title: "Delist token", from: "admin" },
+            { op: "add_denomination", title: "Add amount", from: "admin" },
+            { op: "set_fees", title: "Fees", from: "admin" },
+            { op: "set_relay_menu", title: "Relay menu", from: "admin" }
+        ]
+    },
+    {
+        key: "limits",
+        title: "Limits",
+        ops: [
+            { op: "set_caps", title: "Token caps", from: "admin" },
+            { op: "set_global_caps", title: "Global caps", from: "admin" },
+            { op: "set_cap_weight", title: "Cap weight", from: "admin" },
+            { op: "set_release_delay", title: "Release delay", from: "admin" }
+        ]
+    },
+    {
+        key: "freezes",
+        title: "Freezes",
+        ops: [
+            { op: "freeze", title: "Freeze token", from: "freezer or admin" },
+            { op: "freeze_all", title: "Freeze all", from: "freezer or admin" },
+            { op: "freeze_reclaims", title: "Freeze reclaims", from: "freezer or admin" },
+            { op: "unfreeze", title: "Unfreeze token", from: "admin" },
+            { op: "unfreeze_all", title: "Unfreeze all", from: "admin" },
+            { op: "unfreeze_reclaims", title: "Unfreeze reclaims", from: "admin" }
+        ]
+    },
+    {
+        key: "roles",
+        title: "Roles",
+        ops: [
+            { op: "set_freezer", title: "Set freezer", from: "admin" },
+            { op: "propose_admin", title: "Propose admin", from: "admin" },
+            { op: "accept_admin", title: "Accept admin", from: "pending_admin" },
+            { op: "set_fee_recipient", title: "Fee recipient", from: "admin" },
+            { op: "cancel", title: "Cancel action", from: "freezer or admin" }
+        ]
+    },
+    {
+        key: "fees",
+        title: "Fees",
+        ops: [
+            { op: "withdraw_fees", title: "Withdraw fees", from: "anyone" }
+        ]
+    }
+]
+
+export function ethAdminGroup(key) {
+    for (var i = 0; i < ETH_ADMIN_GROUPS.length; i++) {
+        if (ETH_ADMIN_GROUPS[i].key === key) return ETH_ADMIN_GROUPS[i]
+    }
+    return ETH_ADMIN_GROUPS[0]
+}
+
+export function splitCsv(text) {
+    var parts = String(text || "").split(",")
+    var out = []
+    for (var i = 0; i < parts.length; i++) {
+        var s = parts[i].trim()
+        if (s !== "") out.push(s)
+    }
+    return out
+}
+
+export function parseRelayMenuText(text) {
+    var rows = String(text || "").split(/[;\n]/)
+    var out = []
+    for (var i = 0; i < rows.length; i++) {
+        var r = rows[i].trim()
+        if (r === "") continue
+        out.push(splitCsv(r))
+    }
+    return out
+}
+
+// Builds the JSON payload for `admin_eth_plan` from the Admin screen's form values.
+// Returns `{ ok: true, payload }` or `{ ok: false, error }` with clear, actionable wording.
+export function buildEthAdminPayload(op, form) {
+    var f = form || {}
+    var tok = String(f.token || "").trim()
+    function needToken() {
+        if (tok === "") return "Choose a token or enter its Ethereum address."
+        return ""
+    }
+    switch (op) {
+    case "register_token": {
+        if (tok === "") return { ok: false, error: "Enter ETH or the ERC-20 token address to register." }
+        var denoms = splitCsv(f.denoms)
+        var df = splitCsv(f.deposit_fees)
+        var wf = splitCsv(f.withdraw_fees)
+        if (denoms.length === 0) return { ok: false, error: "Enter at least one denomination (comma-separated)." }
+        if (df.length !== denoms.length || wf.length !== denoms.length)
+            return { ok: false, error: "Enter one deposit fee and one withdraw fee for each denomination." }
+        var dec = String(f.decimals === undefined || f.decimals === null ? "" : f.decimals).trim()
+        if (dec === "" && tok.toUpperCase() !== "ETH")
+            return { ok: false, error: "Enter the token's decimals (for example, 6 for USDC or 18 for ETH)." }
+        var delay = String(f.release_delay === undefined || f.release_delay === null ? "" : f.release_delay).trim()
+        if (delay === "") return { ok: false, error: "Enter the release delay in seconds." }
+        var payload = { op: op, token: tok, denoms: denoms, deposit_fees: df, withdraw_fees: wf, release_delay: delay }
+        if (dec !== "") payload.decimals = dec
+        return { ok: true, payload: payload }
+    }
+    case "deregister_token": {
+        var err = needToken()
+        if (err) return { ok: false, error: err }
+        return { ok: true, payload: { op: op, token: tok } }
+    }
+    case "add_denomination": {
+        var err = needToken()
+        if (err) return { ok: false, error: err }
+        var denom = String(f.denom || "").trim()
+        if (denom === "") return { ok: false, error: "Enter the new denomination amount." }
+        return {
+            ok: true,
+            payload: {
+                op: op,
+                token: tok,
+                denom: denom,
+                deposit_fee: String(f.deposit_fee || "0").trim() || "0",
+                withdraw_fee: String(f.withdraw_fee || "0").trim() || "0"
+            }
+        }
+    }
+    case "set_fees": {
+        var err = needToken()
+        if (err) return { ok: false, error: err }
+        var df2 = splitCsv(f.deposit_fees)
+        var wf2 = splitCsv(f.withdraw_fees)
+        if (df2.length === 0 || wf2.length === 0) return { ok: false, error: "Enter comma-separated deposit and withdraw fees (one per denomination)." }
+        if (df2.length !== wf2.length) return { ok: false, error: "Deposit fees and withdraw fees must have the same number of entries." }
+        return { ok: true, payload: { op: op, token: tok, deposit_fees: df2, withdraw_fees: wf2 } }
+    }
+    case "set_relay_menu": {
+        var err = needToken()
+        if (err) return { ok: false, error: err }
+        var menus = parseRelayMenuText(f.menus)
+        if (menus.length === 0) return { ok: false, error: "Enter one menu per denomination, separated by semicolons or new lines (for example: 0.5, 1; 5, 10)." }
+        return { ok: true, payload: { op: op, token: tok, menus: menus } }
+    }
+    case "set_caps": {
+        var err = needToken()
+        if (err) return { ok: false, error: err }
+        var win = String(f.window === undefined || f.window === null ? "" : f.window).trim()
+        var dc = String(f.deposit_cap || "").trim()
+        var rc = String(f.release_cap || "").trim()
+        if (win === "") return { ok: false, error: "Enter the cap window in seconds (0 turns caps off)." }
+        if (dc === "" || rc === "") return { ok: false, error: "Enter both a deposit cap and a release cap." }
+        return { ok: true, payload: { op: op, token: tok, window: win, deposit_cap: dc, release_cap: rc } }
+    }
+    case "set_global_caps": {
+        var gwin = String(f.window === undefined || f.window === null ? "" : f.window).trim()
+        var gdc = String(f.deposit_cap || "").trim()
+        var grc = String(f.release_cap || "").trim()
+        if (gwin === "") return { ok: false, error: "Enter the global cap window in seconds (0 turns caps off)." }
+        if (gdc === "" || grc === "") return { ok: false, error: "Enter both a global deposit cap and a global release cap in USD." }
+        return { ok: true, payload: { op: op, window: gwin, deposit_cap: gdc, release_cap: grc } }
+    }
+    case "set_cap_weight": {
+        var err = needToken()
+        if (err) return { ok: false, error: err }
+        if (f.weight_mode === "raw") {
+            var w = String(f.weight || "").trim()
+            if (w === "") return { ok: false, error: "Enter the raw cap weight (whole number)." }
+            return { ok: true, payload: { op: op, token: tok, weight: w } }
+        }
+        var u = String(f.usd_per_token || "").trim()
+        if (u === "") return { ok: false, error: "Enter the USD value per token (for example, 1 or 3000)." }
+        return { ok: true, payload: { op: op, token: tok, usd_per_token: u } }
+    }
+    case "set_release_delay": {
+        var err = needToken()
+        if (err) return { ok: false, error: err }
+        var d = String(f.delay === undefined || f.delay === null ? "" : f.delay).trim()
+        if (d === "") return { ok: false, error: "Enter the release delay in seconds." }
+        return { ok: true, payload: { op: op, token: tok, delay: d } }
+    }
+    case "freeze":
+    case "unfreeze": {
+        var err = needToken()
+        if (err) return { ok: false, error: err }
+        if (!f.deposits && !f.releases) return { ok: false, error: "Choose deposits, releases, or both." }
+        return { ok: true, payload: { op: op, token: tok, deposits: !!f.deposits, releases: !!f.releases } }
+    }
+    case "freeze_all":
+    case "unfreeze_all": {
+        if (!f.deposits && !f.releases) return { ok: false, error: "Choose deposits, releases, or both." }
+        return { ok: true, payload: { op: op, deposits: !!f.deposits, releases: !!f.releases } }
+    }
+    case "freeze_reclaims":
+    case "unfreeze_reclaims":
+    case "accept_admin":
+        return { ok: true, payload: { op: op } }
+    case "set_freezer": {
+        var addr = String(f.address || "").trim()
+        var p = ethAddressProblem(addr)
+        if (addr === "") return { ok: false, error: "Enter the freezer Ethereum address (or the zero address to clear it)." }
+        if (p) return { ok: false, error: p }
+        return { ok: true, payload: { op: op, freezer: addr } }
+    }
+    case "propose_admin": {
+        var addr2 = String(f.address || "").trim()
+        var p2 = ethAddressProblem(addr2)
+        if (addr2 === "") return { ok: false, error: "Enter the new admin Ethereum address." }
+        if (p2) return { ok: false, error: p2 }
+        return { ok: true, payload: { op: op, admin: addr2 } }
+    }
+    case "set_fee_recipient": {
+        var addr3 = String(f.address || "").trim()
+        var p3 = ethAddressProblem(addr3)
+        if (addr3 === "") return { ok: false, error: "Enter the fee recipient Ethereum address." }
+        if (p3) return { ok: false, error: p3 }
+        if (/^0x0{40}$/i.test(addr3)) return { ok: false, error: "Fee recipient cannot be the zero address." }
+        return { ok: true, payload: { op: op, recipient: addr3 } }
+    }
+    case "withdraw_fees": {
+        var err = needToken()
+        if (err) return { ok: false, error: err }
+        return { ok: true, payload: { op: op, token: tok } }
+    }
+    case "cancel": {
+        var id = String(f.action_id || "").trim()
+        if (!/^0x[0-9a-fA-F]{64}$/.test(id)) return { ok: false, error: "Enter the 32-byte scheduled action id (0x followed by 64 hex digits)." }
+        return { ok: true, payload: { op: op, id: id } }
+    }
+    }
+    return { ok: false, error: "Choose an Ethereum vault action to plan." }
+}
+
+// Plain line saying who must send the planned transaction and from which address.
+export function ethPlanSenderLine(plan) {
+    if (!plan) return ""
+    if (plan.from_text) return String(plan.from_text)
+    if (plan.from === "admin") return plan.from_address ? "Send from the admin (" + plan.from_address + ")." : "Send from the vault admin."
+    if (plan.from === "freezer or admin") {
+        if (plan.from_address && plan.from_alt_address)
+            return "Send from the freezer (" + plan.from_address + ") or the admin (" + plan.from_alt_address + ")."
+        return plan.from_address ? "Send from the freezer / admin (" + plan.from_address + ")." : "Send from the freezer or admin."
+    }
+    if (plan.from === "pending_admin") return plan.from_address ? "Send from the proposed admin (" + plan.from_address + ")." : "Send from the proposed admin."
+    if (plan.from === "anyone") return "Anyone can send this transaction."
+    return ""
+}
+
+// Plain schedule instruction for timelocked plans.
+export function ethPlanScheduleLine(plan) {
+    if (!plan || plan.kind !== "scheduled") return ""
+    var when = plan.eta ? dateText(plan.eta) : "the timelock wait"
+    return "Send this now, then come back after " + when + " to execute."
+}
+
+// Visual tone and label for a scheduled timelock action state (`admin_eth_pending`).
+export function pendingActionLook(state) {
+    switch (state) {
+    case "ready": return { tone: "solid", word: "Ready to execute" }
+    case "waiting": return { tone: "accent", word: "Waiting" }
+    case "expired": return { tone: "warn", word: "Expired" }
+    case "executed": return { tone: "ok", word: "Executed" }
+    case "cancelled": return { tone: "muted", word: "Cancelled" }
+    }
+    return { tone: "muted", word: String(state || "Unknown") }
+}
+
+// Timing line for one item in `admin_eth_pending().actions`.
+export function pendingActionTimingText(action) {
+    if (!action) return ""
+    if (action.state === "waiting") {
+        var left = action.remaining_text || durationText(action.remaining_s)
+        var at = action.eta ? dateText(action.eta) : ""
+        return (at ? "Ready after " + at : "Waiting in timelock") + (left && left !== "none" ? " (" + left + " left)" : "")
+    }
+    if (action.state === "ready") {
+        var exp = action.expires_at ? dateText(action.expires_at) : ""
+        var expLeft = action.expires_in_text || durationText(action.expires_in_s)
+        return "Ready now" + (exp ? "; execute before " + exp : "") + (expLeft && expLeft !== "none" ? " (" + expLeft + " left)" : "")
+    }
+    if (action.state === "expired") {
+        return action.expires_at ? "Expired after " + dateText(action.expires_at) : "Expired"
+    }
+    if (action.state === "executed") {
+        return action.executed_block ? "Executed in block " + group(action.executed_block) : "Executed"
+    }
+    if (action.state === "cancelled") {
+        return action.cancelled_by ? "Cancelled by " + shortId(action.cancelled_by) : "Cancelled"
+    }
+    return ""
+}
+
+// One-line status text for Settings -> Ethereum module KV (`eth_module_status()`).
+export function ethModuleStatusText(status, checking, error) {
+    if (checking) return "Checking…"
+    if (error) return "Could not check"
+    if (!status) return "Not checked yet"
+    if (status.summary) return String(status.summary)
+    if (!status.loaded) return "Not loaded in Basecamp"
+    if (!status.chain_configured) {
+        return "Loaded · chain " + (status.chain_id !== undefined && status.chain_id !== null ? status.chain_id : "") + " not configured"
+    }
+    var parts = ["Loaded"]
+    if (status.chain_id !== undefined && status.chain_id !== null) parts.push("chain " + status.chain_id + " configured")
+    if (status.verified_proxy === true) parts.push("verified proxy on")
+    else if (status.verified_proxy_mode === "required") parts.push("verified proxy required (not ready)")
+    else if (status.verified_proxy === false) parts.push("verified proxy off")
+    if (status.head_block !== undefined && status.head_block !== null) parts.push("head block " + group(status.head_block))
+    else parts.push("could not read head block")
+    return parts.join(" · ")
+}
+
+// Guidance / error line shown under the Ethereum module status KV when something needs attention.
+export function ethModuleStatusDetail(status, checking, error) {
+    if (checking) return ""
+    if (error) return String(error)
+    if (!status) return ""
+    if (status.detail) return String(status.detail)
+    if (status.error) return String(status.error)
+    return ""
+}
+
+// Whether the Ethereum module status represents a problem (not loaded, unconfigured, or read error).
+export function ethModuleStatusBad(status, checking, error) {
+    if (checking) return false
+    if (error) return true
+    if (!status) return false
+    return !status.loaded || !status.chain_configured || !!status.error || status.status === "error" || status.status === "not_loaded" || status.status === "unconfigured"
+}
+
+// ── Burn recovery (`recover_exits`) ─────────────────────────────────────
+
+// Parse 1–8 Ethereum withdrawal addresses entered on the Recovery screen (separated by commas,
+// semicolons, spaces, or new lines). Deduplicates case-insensitively and validates each address.
+export function parseRecoverEthDests(text) {
+    var raw = String(text || "").trim()
+    if (raw === "") {
+        return { ok: false, addresses: [], error: "Enter 1 to 8 Ethereum withdrawal addresses you sent back to (0x…)." }
+    }
+    var parts = raw.split(/[\s,;]+/).filter(function(s) { return s !== "" })
+    if (parts.length === 0) {
+        return { ok: false, addresses: [], error: "Enter 1 to 8 Ethereum withdrawal addresses you sent back to (0x…)." }
+    }
+    var seen = {}
+    var out = []
+    for (var i = 0; i < parts.length; i++) {
+        var addr = parts[i]
+        var p = ethAddressProblem(addr)
+        if (p) return { ok: false, addresses: [], error: "Address " + (i + 1) + ": " + p }
+        if (/^0x0{40}$/i.test(addr)) return { ok: false, addresses: [], error: "The zero address cannot receive a release." }
+        var key = addr.toLowerCase()
+        if (!seen[key]) {
+            seen[key] = true
+            out.push(addr)
+        }
+    }
+    if (out.length > 8) {
+        return { ok: false, addresses: [], error: "Enter at most 8 Ethereum withdrawal addresses per scan." }
+    }
+    return { ok: true, addresses: out, error: "" }
+}
+
+// Plain label for a recovered burn (`recover_exits().found[]` item, or a stage string).
+export function recoverExitStageText(itemOrStage) {
+    var isObj = itemOrStage !== null && typeof itemOrStage === "object"
+    var stage = isObj ? itemOrStage.stage : itemOrStage
+    var kind = isObj ? itemOrStage.kind : null
+    var inVault = isObj
+        ? ((itemOrStage.leaf_index !== null && itemOrStage.leaf_index !== undefined) ||
+           itemOrStage.source === "vault" || itemOrStage.source === "vault_and_lez")
+        : false
+    switch (stage) {
+    case "burned":
+        if (inVault) return "Recorded on Ethereum (ready to follow)"
+        if (kind === "redeem") return "Burned on LEZ (found by recovery)"
+        return "Burned on LEZ, waiting for the next bridge update"
+    case "checking": return "Found on LEZ (waiting for Ethereum update)"
+    case "recorded": return "Recorded on Ethereum"
+    case "proved": return "Proved"
+    case "wrapped": return "Proof ready (waiting delay)"
+    case "releasable": return "Ready to release"
+    case "released": return "Released"
+    case "reverted": return "Burn reverted on LEZ"
+    }
+    return String(stage || "Found")
+}
+
+// Whether a Recovery reading poll should continue ("poll"), stop and clear busy ("stop"),
+// or be ignored because a newer scan started ("ignore").
+export function recoverPollDecision(seq, currentSeq, section) {
+    if (seq !== currentSeq) return "ignore"
+    return section === "recover" ? "poll" : "stop"
+}
+
+// Plain progress line while `recover_exits` catches up on the bridge's LEZ blocks.
+export function recoverExitsReadingText(reading) {
+    if (!reading) return ""
+    return redeemReadingText(reading)
 }

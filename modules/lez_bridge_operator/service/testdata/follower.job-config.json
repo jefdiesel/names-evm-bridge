@@ -1,0 +1,28 @@
+{
+  "program": "11111111111111111111111111111111",
+  "instance": "0x1111111111111111111111111111111111111111111111111111111111111111",
+  "operator": "Public/AQYyUrwix4BxvfDPz9x1CzjTeirqcdKc7k3D5mBAjxYJ",
+  "wallet": {
+    "config_path": "/w/op/wallet_config.json",
+    "storage_path": "/w/op/storage.json",
+    "password_file": null
+  },
+  "eth_finality": "finalized",
+  "lez_confirmations": 0,
+  "dry_run": false,
+  "chain_id": null,
+  "beacon_deadline_ms": 20000,
+  "fee_params": null,
+  "inclusion_polls": 60,
+  "poll_s": 60,
+  "finality_interval_s": 1800,
+  "max_defer_s": 300,
+  "balance_floor": "400000000",
+  "ws_margin_s": 3600,
+  "min_signers": 470,
+  "period_margin_s": 21600,
+  "alarm_warn_h": 96,
+  "alarm_page_h": 48,
+  "alarm_emergency_h": 18,
+  "alarm_stop_h": 6
+}

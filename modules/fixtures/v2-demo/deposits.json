@@ -52,7 +52,7 @@
             "at": 1794623292,
             "detail": "3 deposits of this amount under the anchor; 2 arrived after yours",
             "done": false,
-            "label": "Suggested claim time",
+            "label": "Random privacy delay",
             "step": "suggested"
           },
           {
@@ -83,8 +83,8 @@
         "id": "dep-188c6f3a5a40",
         "leaf_index": 1,
         "source": "imported",
-        "stage": "anchored",
-        "stage_text": "Claimable now; waiting is more private",
+        "stage": "waiting",
+        "stage_text": "Waiting random privacy delay. Waiting a random time hides which deposit is yours among others of the same amount.",
         "symbol": "dUSDC",
         "timeline": [
           {
@@ -110,7 +110,7 @@
             "at": 1794623304,
             "detail": "3 deposits of this amount under the anchor; 1 arrived after yours",
             "done": false,
-            "label": "Suggested claim time",
+            "label": "Random privacy delay",
             "step": "suggested"
           },
           {
@@ -141,8 +141,8 @@
         "id": "dep-4b7b9d32f6b5",
         "leaf_index": 2,
         "source": "imported",
-        "stage": "anchored",
-        "stage_text": "Claimable now; waiting is more private",
+        "stage": "waiting",
+        "stage_text": "Waiting random privacy delay. Waiting a random time hides which deposit is yours among others of the same amount.",
         "symbol": "dUSDC",
         "timeline": [
           {
@@ -168,7 +168,7 @@
             "at": 1794623316,
             "detail": "1 deposit of this amount under the anchor; 0 arrived after yours",
             "done": false,
-            "label": "Suggested claim time",
+            "label": "Random privacy delay",
             "step": "suggested"
           },
           {
@@ -199,8 +199,8 @@
         "id": "dep-ffb6f3360e0a",
         "leaf_index": 4,
         "source": "imported",
-        "stage": "anchored",
-        "stage_text": "Claimable now; waiting is more private",
+        "stage": "waiting",
+        "stage_text": "Waiting random privacy delay. Waiting a random time hides which deposit is yours among others of the same amount.",
         "symbol": "ETH",
         "timeline": [
           {
@@ -226,7 +226,7 @@
             "at": 1794623340,
             "detail": "1 deposit of this amount under the anchor; 0 arrived after yours",
             "done": false,
-            "label": "Suggested claim time",
+            "label": "Random privacy delay",
             "step": "suggested"
           },
           {

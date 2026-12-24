@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# lc-follower: the RFP-021 update-submitting component (U3, R4, R5, R9, R10) as one long-running
+# process. Own workspace with no LEZ, risc0 or BLS dependency: it reads the chain over JSON-RPC,
+# reads Ethereum through the Logos beacon module or a beacon API, and submits through the
+# `lez-bridge attest update-public` CLI (which verifies every update natively before sending).
+[package]
+name = "lc_follower"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[workspace]
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "lc-follower"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+bs58 = "0.5"
+ureq = { version = "2", default-features = false, features = ["tls", "json"] }
+signal-hook = "0.3"

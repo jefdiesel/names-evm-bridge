@@ -2,7 +2,7 @@
 //!
 //! It deploys both programs, creates a wrapped token minted by the bridge, initialises and
 //! configures the bridge, records vault roots (stand-in attestor), claims deposits and burns
-//! for exit, publicly or privately, through the stock LEZ `wallet` crate (tag v0.4.0-rc1).
+//! for exit, publicly or privately, through the stock LEZ `wallet` crate (tag v0.4.0).
 //!
 //! Privacy defaults for a private claimer V (`claim --from V`, `claim-attested --from V`):
 //! - the mint goes to a one-time address `A = V.blinded(o)`, `o = SHA256("RFP022/alias" | k)`;
@@ -30,6 +30,7 @@ mod attest;
 mod call;
 mod out;
 mod recover;
+mod network;
 mod relay;
 
 use anyhow::{Context as _, Result, anyhow, bail};
@@ -64,28 +65,40 @@ static DRY_RUN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 static SEQUENCER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 /// `--no-precheck` (hidden, tests only): skip `diagnose_claim`, so a refused claim reaches the program.
 static NO_PRECHECK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The LEZ network profile (`--network`), if one was given (`network.rs`).
+static PROFILE: std::sync::OnceLock<Option<network::Profile>> = std::sync::OnceLock::new();
 
-/// `program_loader_core::MAX_SEGMENT_DATA_LEN` at v0.4.0-rc3 (unchanged since rc1).
+/// `program_loader_core::MAX_SEGMENT_DATA_LEN` at v0.4.0 (unchanged since rc1).
 const MAX_SEGMENT_DATA_LEN: usize = 96 * 1024;
 
 #[derive(Parser)]
 #[command(name = "lez-bridge", about = "RFP-022 bridge client for LEZ 0.4 (local chains and the public demo chain)")]
 struct Cli {
-    #[arg(long, env = "LEZ_BRIDGE_SEQUENCER", default_value = "http://127.0.0.1:3230")]
-    sequencer: String,
+    /// The LEZ sequencer (loopback, or the one public demo chain). Default: the network profile's
+    /// `lez_rpc`, else http://127.0.0.1:3230.
+    #[arg(long, env = "LEZ_BRIDGE_SEQUENCER")]
+    sequencer: Option<String>,
+    /// A LEZ network profile (`networks/<name>.json`): its LEZ protocol must be this build's, and
+    /// its pinned channel id and signing zone (`lez_zone_id`) must be the chain's, or nothing is
+    /// sent. The wallet signs for the pinned zone; without one, for the sequencer's (`getZoneId`).
+    /// Give it BEFORE the subcommand (`lez-bridge --network F show ...`) or as LEZ_BRIDGE_NETWORK: it is
+    /// not global, because `attest id`/`attest init` have their own `--network sepolia|mainnet`
+    /// (the Ethereum network), and a global arg of the same id made clap panic on those commands.
+    #[arg(long, env = "LEZ_BRIDGE_NETWORK", value_name = "FILE")]
+    network: Option<PathBuf>,
     /// Simulate and report instead of sending. A private transaction stops after the wallet's
     /// simulation, before anything is proven.
     #[arg(long, global = true)]
     dry_run: bool,
     /// The most execution gas a public transaction declares, and the budget the wallet simulates
-    /// it within (LEZ rc3: the wallet declares the measured cycles plus 25%, at most this; its
-    /// default is 2,000,000, LEZ's cap 10,000,000). `attest init` uses the cap unless this is given.
+    /// it within (LEZ v0.4.0: the wallet declares the measured cycles plus 25%, at most this; its
+    /// default is 10,000,000, LEZ's cap 10,000,000). `attest init` uses the cap unless this is given.
     #[arg(long, global = true)]
     gas_limit: Option<u64>,
     /// Tests only: skip the claim commands' local pre-check, so the program's own refusal shows.
     #[arg(long, global = true, hide = true)]
     no_precheck: bool,
-    /// Tests only: send a public transaction even though the wallet's simulation reverts (LEZ rc3
+    /// Tests only: send a public transaction even though the wallet's simulation reverts (LEZ v0.4.0
     /// refuses such a send by default); it is included, reverted, and pays its whole gas limit.
     #[arg(long, global = true, hide = true)]
     allow_revert: bool,
@@ -247,8 +260,13 @@ enum Command {
         deposit_root_slot: u64,
     },
     /// This chain's Bedrock channel id, from its `sequencer_stake` config (the vault's
-    /// `lezChainId`). Prints `LEZ_CHAIN_ID=0x..`.
+    /// `lezChainId`), and the zone its signatures are bound to (`getZoneId`; NOT the bridge's
+    /// root-source `ZONE_ID`). Prints `LEZ_CHAIN_ID=0x..`, `LEZ_ZONE_ID=0x..`, `LEZ_PROTOCOL=..`.
     ChainId,
+    /// The chain against the network profile (`--network`): LEZ protocol, channel id, signing zone
+    /// (served, and derived from the channel id and genesis block), each `ok` or `MISMATCH`. Exits
+    /// non-zero on a mismatch of a pinned value. Read-only.
+    NetworkCheck,
     /// Tests only: send `--message-hex` as a root call to `--signer`'s own actor of `--program`,
     /// signed by `--signer` (an account of this wallet), touching the `--also ACCOUNT@PROGRAM`
     /// actors (never signed). For negative tests of the programs (e.g. the header key's mint).
@@ -363,6 +381,13 @@ enum Command {
         #[arg(long, default_value = "claim", value_parser = ["claim", "burn"])]
         kind: String,
     },
+    /// Operator side of `GET /relay/info`: print `--payer`'s next rotating signing key state at
+    /// its current on-chain nonce (`PAYER_NEXT_KEY=0x<66 hex chars>`).
+    #[command(hide = true)]
+    RelayPayerKey {
+        #[arg(long)]
+        payer: AccountId,
+    },
     /// Initialise the bridge with roots from an RFP-021 attestation instance
     /// (`InitializeAttested`): signed by the bridge's header account, as `init`.
     InitAttested {
@@ -394,8 +419,8 @@ enum Command {
         #[arg(long, default_value_t = bc::VAULT_DEPOSIT_ROOT_SLOT)]
         deposit_root_slot: u64,
     },
-    /// M6 failsafe: stop minting on this bridge for good, once its vault (`BridgeVaultFailsafe`)
-    /// has wound down. An RFP-021 bridge: anyone sends an `eth_getProof` of the vault's
+    /// M6 failsafe: stop minting on this bridge for good, once its vault (`BridgeVault.sol`, the
+    /// merged vault with the M6 wind-down) has wound down. An RFP-021 bridge: anyone sends an `eth_getProof` of the vault's
     /// `WIND_DOWN_SLOT` under an anchor the instance finalized (`--proof` and an anchor). A
     /// stand-in bridge: the attestor sends `--stand-in`. Nothing undoes it.
     WindDown {
@@ -472,6 +497,66 @@ enum Command {
         admin: AccountId,
         #[arg(long)]
         amount: Balance,
+    },
+    /// Make `--freezer` the account that may freeze; admin only. It takes effect at once: there is
+    /// no LEZ-side timelock.
+    SetFreezer {
+        #[arg(long)]
+        bridge: AccountId,
+        #[arg(long)]
+        admin: AccountId,
+        #[arg(long)]
+        freezer: AccountId,
+    },
+    /// Make `--attestor` the stand-in root attestor (`attest --root`); admin only, at once. A
+    /// bridge that takes its roots from the RFP-021 light client does not use it.
+    SetAttestor {
+        #[arg(long)]
+        bridge: AccountId,
+        #[arg(long)]
+        admin: AccountId,
+        #[arg(long)]
+        attestor: AccountId,
+    },
+    /// Propose `--next` as the admin; admin only. Nothing changes until `--next` runs
+    /// `accept-admin`; a later proposal replaces this one.
+    ProposeAdmin {
+        #[arg(long)]
+        bridge: AccountId,
+        #[arg(long)]
+        admin: AccountId,
+        #[arg(long)]
+        next: AccountId,
+    },
+    /// Accept the admin role proposed by `propose-admin`, signed by the proposed account (`--next`).
+    AcceptAdmin {
+        #[arg(long)]
+        bridge: AccountId,
+        #[arg(long)]
+        next: AccountId,
+    },
+    /// Add `--denom` (base units) as the next denomination of a registered token; admin only, at
+    /// once. The vault must list the same denomination at the same position (its own
+    /// timelocked `addDenomination`), or claims of it fail.
+    AddDenomination {
+        #[arg(long)]
+        bridge: AccountId,
+        #[arg(long)]
+        admin: AccountId,
+        #[arg(long)]
+        eth_token: String,
+        #[arg(long)]
+        denom: Balance,
+    },
+    /// Delist a token on LEZ (`--eth-token`); admin only. Deposits made before stay claimable and
+    /// burns keep working; the vault's own `deregisterToken` stops new deposits.
+    DeregisterToken {
+        #[arg(long)]
+        bridge: AccountId,
+        #[arg(long)]
+        admin: AccountId,
+        #[arg(long)]
+        eth_token: String,
     },
     /// Top up the bridge's float: a native transfer from `--from` (public) to the config account.
     /// Anyone may.
@@ -705,8 +790,22 @@ async fn main() {
 }
 
 async fn real_main(cli: Cli) -> Result<()> {
-    let mut overrides = sequencer_overrides(&cli.sequencer)?;
-    let is_init = matches!(&cli.command, Command::Attest { rfp021: Some(attest::AttestCommand::Init { .. }), .. });
+    let profile = cli.network.as_deref().map(network::Profile::load).transpose()?;
+    let sequencer = cli
+        .sequencer
+        .clone()
+        .or_else(|| profile.as_ref().and_then(network::Profile::cli_rpc))
+        .unwrap_or_else(|| "http://127.0.0.1:3230".to_owned());
+    let mut overrides = sequencer_overrides(&sequencer)?;
+    #[cfg(lez_zone)]
+    if let Some(zone) = profile.as_ref().and_then(|p| p.lez_zone_id) {
+        overrides.zone_id = Some(Some(sequencer_service_protocol::ZoneId(zone)));
+    }
+    let _ = PROFILE.set(profile);
+    let is_init = matches!(
+        &cli.command,
+        Command::Attest { rfp021: Some(attest::AttestCommand::Init { .. } | attest::AttestCommand::UpdatePublic { .. }), .. }
+    );
     overrides.gas_limit = cli.gas_limit.or(is_init.then_some(attest::INIT_GAS_LIMIT));
     match cli.command {
         Command::Wallet { args } if out::json() && args.iter().map(String::as_str).eq(["account", "list"]) => {
@@ -761,10 +860,13 @@ async fn real_main(cli: Cli) -> Result<()> {
             wallet.set_dry_run(cli.dry_run);
             wallet.set_allow_revert(cli.allow_revert);
             DRY_RUN.store(cli.dry_run, std::sync::atomic::Ordering::Relaxed);
-            let _ = SEQUENCER.set(allowed_sequencer(&cli.sequencer)?.to_string());
+            let _ = SEQUENCER.set(allowed_sequencer(&sequencer)?.to_string());
+            if !matches!(command, Command::ChainId | Command::NetworkCheck) {
+                check_network(&wallet).await?;
+            }
             NO_PRECHECK.store(cli.no_precheck, std::sync::atomic::Ordering::Relaxed);
             if let Command::Attest { rfp021: Some(command), .. } = command {
-                return attest::run(&mut wallet, &cli.sequencer, command).await;
+                return attest::run(&mut wallet, &sequencer, command).await;
             }
             run(&mut wallet, command).await
         }
@@ -837,6 +939,8 @@ async fn run_wallet(args: Vec<String>, overrides: WalletConfigOverrides) -> Resu
         let password = read_password(&storage_path)?;
         WalletCore::new_update_chain(config_path, storage_path, Some(overrides), &password)?
     } else {
+        // Non-interactive (scripts, the module): LEE_WALLET_PASSWORD if set, else unencrypted, as on
+        // rc3. `read_new_password` would prompt on a TTY when the variable is unset.
         let password = std::env::var(wallet::PASSWORD_ENV_VAR).unwrap_or_default();
         let (mut wallet, mnemonic) =
             WalletCore::new_init_storage(config_path, storage_path, Some(overrides), &password)?;
@@ -940,10 +1044,18 @@ async fn run(wallet: &mut WalletCore<SequencerClient>, command: Command) -> Resu
         }
         Command::ChainId => {
             let id = chain_channel_id(wallet).await?;
+            let zone = served_zone().await?;
             println!("LEZ_CHAIN_ID=0x{}", to_hex(&id));
-            out::doc(&serde_json::json!({ "lez_chain_id": format!("0x{}", to_hex(&id)) }));
+            println!("LEZ_ZONE_ID={}", zone.map(|z| format!("0x{}", to_hex(&z))).unwrap_or_default());
+            println!("LEZ_PROTOCOL={}", network::LEZ_PROTOCOL);
+            out::doc(&serde_json::json!({
+                "lez_chain_id": format!("0x{}", to_hex(&id)),
+                "lez_zone_id": zone.map(|z| format!("0x{}", to_hex(&z))),
+                "lez_protocol": network::LEZ_PROTOCOL,
+            }));
             Ok(())
         }
+        Command::NetworkCheck => network_check(wallet).await,
         Command::RawCall { program, signer: who, message_hex, also, payer } => {
             let message = hex_bytes(&message_hex)?;
             let mut accounts = vec![signer(wallet, who, program)];
@@ -1057,6 +1169,17 @@ async fn run(wallet: &mut WalletCore<SequencerClient>, command: Command) -> Resu
             let accounts = vec![signer(wallet, attestor, bridge), pda(bridge, config_seed()), pda(bridge, bc::root_seed(&root))];
             send(wallet, &[bridge], accounts, &borsh::to_vec(&message)?, None).await
         }
+        cmd @ (Command::SetFreezer { .. }
+        | Command::SetAttestor { .. }
+        | Command::ProposeAdmin { .. }
+        | Command::AcceptAdmin { .. }
+        | Command::AddDenomination { .. }
+        | Command::DeregisterToken { .. }) => {
+            let (bridge, by, op) = admin_action(&cmd)?.ok_or_else(|| anyhow!("not an admin command"))?;
+            let message = BridgeMessage::Instruction(Instruction::Admin(op));
+            let accounts = vec![signer(wallet, by, bridge), pda(bridge, config_seed())];
+            send(wallet, &[bridge], accounts, &borsh::to_vec(&message)?, None).await
+        }
         Command::SetSponsor { bridge, admin, amount } => {
             let message = BridgeMessage::Instruction(Instruction::Admin(AdminOp::SetSponsor { amount }));
             let accounts = vec![signer(wallet, admin, bridge), pda(bridge, config_seed())];
@@ -1092,10 +1215,13 @@ async fn run(wallet: &mut WalletCore<SequencerClient>, command: Command) -> Resu
             let alias = to.blinded(&opening);
             println!("crediting {amount} to the one-time address {alias} of {to} (the opening stays here)");
             let message = native_token::Message::Transfer { to: alias, amount };
-            let mut receiving = receiver.select_program_actor_state(NATIVE_TOKEN_PROGRAM_ID).receiving();
+            let mut receiving = receiver.select_program_actor_state(NATIVE_TOKEN_PROGRAM_ID).without_authorization();
             receiving.address_openings.insert(opening);
             let accounts = vec![AccountIdentity::Public(from).balance(), receiving];
-            send(wallet, &[], accounts, &borsh::to_vec(&message)?, Some(to)).await
+            // LEZ v0.4.0: a private transaction whose public part can fail (this debit of `from`)
+            // is paid from the payer's note alone, and `to` has none yet; name no payer so the
+            // wallet has the public sender declare the fee.
+            send(wallet, &[], accounts, &borsh::to_vec(&message)?, None).await
         }
         Command::Claim { bridge, token_program, from, eth_token, denom_index, denom, source, chain, cfg_id, leaves, index, privacy, emit, relay } => {
             let sequencer = SEQUENCER.get().cloned().unwrap_or_default();
@@ -1137,6 +1263,19 @@ async fn run(wallet: &mut WalletCore<SequencerClient>, command: Command) -> Resu
             }
             let sequencer = SEQUENCER.get().cloned().unwrap_or_default();
             relay::run_cosign(wallet, &sequencer, &tx_file, bridge, token_program, payer, max_gas, max_fee, submit, kind == "burn").await
+        }
+        Command::RelayPayerKey { payer } => {
+            let next_key = relay::payer_next_key(wallet, payer).await?;
+            let hex = format!("0x{next_key}");
+            // The zone the payer's co-signature is bound to (LEZ v0.4.1): the relay publishes it, and a
+            // claimer whose wallet signs for another zone refuses the relay.
+            let zone = if network::SIGNS_ZONE { format!("0x{}", to_hex(&signing_zone(wallet).await?)) } else { String::new() };
+            println!("PAYER_NEXT_KEY={hex}");
+            if !zone.is_empty() {
+                println!("ZONE_ID={zone}");
+            }
+            out::doc(&serde_json::json!({ "payer": payer.to_string(), "payer_next_key": hex, "zone_id": zone }));
+            Ok(())
         }
         Command::WindDown { bridge, from, stand_in, proof, anchor_state_root, anchor_block_hash, header_rlp } => {
             let c: Config = borsh::from_slice(&public_state(wallet, config_address(&bridge), bridge).await?).context("the bridge config")?;
@@ -1495,7 +1634,7 @@ fn identity(wallet: &WalletCore<SequencerClient>, account: AccountId) -> Account
     if let Some(private) = wallet.resolve_private_account(account) {
         return private;
     }
-    if wallet.get_account_public_signing_key(account).is_some() {
+    if wallet.get_account_initial_key(account).is_some() {
         AccountIdentity::Public(account)
     } else {
         AccountIdentity::PublicNoSign(account)
@@ -1514,7 +1653,104 @@ fn pda(program: AccountId, seed: PdaSeed) -> AccountMention {
 }
 
 /// The chain's Bedrock channel id, from the `sequencer_stake` program's config actor (written once
-/// at genesis by `InitChannelParams`). No program can read it on LEZ rc3; this client can.
+/// at genesis by `InitChannelParams`). No program can read it on LEZ v0.4.0; this client can.
+/// The zone the sequencer serves (`getZoneId`, LEZ v0.4.1); `None` in a build for an earlier LEZ,
+/// whose signatures name no zone.
+#[cfg(lez_zone)]
+async fn served_zone() -> Result<Option<[u8; 32]>> {
+    let url = SEQUENCER.get().ok_or_else(|| anyhow!("no sequencer"))?;
+    let client = sequencer_service_rpc::SequencerClientBuilder::default().build(url).map_err(|e| anyhow!("{e}"))?;
+    let zone = sequencer_service_rpc::RpcClient::get_zone_id(&client)
+        .await
+        .map_err(|e| anyhow!("getZoneId: {e} (a LEZ v0.4.1 sequencer serves it)"))?;
+    Ok(Some(zone.0))
+}
+/// The zone the sequencer serves (`getZoneId`, LEZ v0.4.1); `None` in a build for an earlier LEZ,
+/// whose signatures name no zone.
+#[cfg(not(lez_zone))]
+#[allow(clippy::unused_async, reason = "the same signature as the v0.4.1 build's")]
+async fn served_zone() -> Result<Option<[u8; 32]>> {
+    Ok(None)
+}
+
+/// The zone every signature of this wallet is bound to (LEZ v0.4.1): the profile's pinned
+/// `lez_zone_id`, which must then be the sequencer's, else the sequencer's. Zero in a build for an
+/// earlier LEZ (`network::mwk` ignores it there).
+#[cfg(lez_zone)]
+pub(crate) async fn signing_zone(wallet: &WalletCore<SequencerClient>) -> Result<[u8; 32]> {
+    let zone = wallet.zone().await.map_err(|e| anyhow!("the signing zone: {e}"))?;
+    if let Some(pinned) = PROFILE.get().and_then(Option::as_ref).and_then(|p| p.lez_zone_id) {
+        let served = served_zone().await?.ok_or_else(|| anyhow!("the sequencer serves no zone"))?;
+        network::check_pin("signing zone (getZoneId)", Some(pinned), &served)?;
+        network::check_pin("signing zone (wallet)", Some(pinned), &zone)?;
+    }
+    Ok(zone)
+}
+/// The zone every signature of this wallet is bound to (LEZ v0.4.1): the profile's pinned
+/// `lez_zone_id`, which must then be the sequencer's, else the sequencer's. Zero in a build for an
+/// earlier LEZ (`network::mwk` ignores it there).
+#[cfg(not(lez_zone))]
+#[allow(clippy::unused_async, reason = "the same signature as the v0.4.1 build's")]
+pub(crate) async fn signing_zone(_wallet: &WalletCore<SequencerClient>) -> Result<[u8; 32]> {
+    Ok([0; 32])
+}
+
+/// With a network profile: its pinned channel id and zone against the chain, before anything runs.
+async fn check_network(wallet: &WalletCore<SequencerClient>) -> Result<()> {
+    let Some(p) = PROFILE.get().and_then(Option::as_ref) else { return Ok(()) };
+    if p.channel_id.is_some() {
+        network::check_pin("channel id", p.channel_id, &chain_channel_id(wallet).await?)?;
+    }
+    if p.lez_zone_id.is_some() {
+        signing_zone(wallet).await?;
+    }
+    Ok(())
+}
+
+/// `network-check`: every value of the profile against the chain, one line each.
+async fn network_check(wallet: &WalletCore<SequencerClient>) -> Result<()> {
+    let profile = PROFILE.get().and_then(Option::as_ref).cloned().unwrap_or_default();
+    let channel = chain_channel_id(wallet).await?;
+    let served = served_zone().await?;
+    let genesis = wallet.get_block(1).await?.map(|b| b.header.hash.0);
+    let derived = if network::SIGNS_ZONE { genesis.map(|g| network::genesis_zone(&channel, &g)) } else { None };
+    let mark = |pinned: Option<[u8; 32]>, got: &[u8; 32]| match pinned {
+        None => "not pinned",
+        Some(p) if &p == got => "ok",
+        Some(_) => "MISMATCH",
+    };
+    println!("LEZ_PROTOCOL={} (profile {:?}: {})", network::LEZ_PROTOCOL, profile.lez_protocol, if profile.lez_protocol.is_empty() { "no profile" } else { "ok" });
+    println!("LEZ_CHAIN_ID=0x{} ({})", to_hex(&channel), mark(profile.channel_id, &channel));
+    if let Some(g) = genesis {
+        println!("GENESIS_BLOCK_HASH=0x{} (block 1)", to_hex(&g));
+    }
+    match served {
+        Some(z) => println!("LEZ_ZONE_ID=0x{} ({})", to_hex(&z), mark(profile.lez_zone_id, &z)),
+        None => println!("LEZ_ZONE_ID= (LEZ {} signs no zone)", network::LEZ_PROTOCOL),
+    }
+    match (derived, served) {
+        (Some(d), Some(z)) => println!(
+            "LEZ_ZONE_ID_DERIVED=0x{} (SHA256(GenesisZone | channel | block 1 hash): {})",
+            to_hex(&d),
+            if d == z { "equals the served zone" } else { "differs from the served zone" }
+        ),
+        _ if network::SIGNS_ZONE => println!("LEZ_ZONE_ID_DERIVED= (block 1 not served)"),
+        _ => {}
+    }
+    out::doc(&serde_json::json!({
+        "lez_protocol": network::LEZ_PROTOCOL,
+        "lez_chain_id": format!("0x{}", to_hex(&channel)),
+        "lez_zone_id": served.map(|z| format!("0x{}", to_hex(&z))),
+        "lez_zone_id_derived": derived.map(|d| format!("0x{}", to_hex(&d))),
+        "genesis_block_hash": genesis.map(|g| format!("0x{}", to_hex(&g))),
+    }));
+    network::check_pin("channel id", profile.channel_id, &channel)?;
+    if let Some(z) = served {
+        network::check_pin("signing zone", profile.lez_zone_id, &z)?;
+    }
+    Ok(())
+}
+
 async fn chain_channel_id(wallet: &WalletCore<SequencerClient>) -> Result<[u8; 32]> {
     let program = sequencer_stake_core::sequencer_stake_account_id();
     let state = public_state(wallet, sequencer_stake_core::sequencer_stake_config_account_id(program), program).await?;
@@ -1537,7 +1773,7 @@ async fn init_chain_id(wallet: &WalletCore<SequencerClient>, given: Option<&str>
 
 /// `Initialize` is signed by the bridge's header account (the program id): its key must be here.
 fn header_signs(wallet: &WalletCore<SequencerClient>, bridge: AccountId) -> Result<()> {
-    if wallet.get_account_public_signing_key(bridge).is_none() {
+    if wallet.get_account_initial_key(bridge).is_none() {
         bail!("{bridge} (the bridge's header account) is not a public account of this wallet: init is signed by the deployer's header key");
     }
     Ok(())
@@ -1987,6 +2223,13 @@ async fn send_tx(
             out::set_result(serde_json::json!({ "dry_run": true }));
             return Ok(None);
         }
+        Err(e) if private => {
+            let text = e.to_string();
+            match shield_first_hint(&text) {
+                Some(hint) => bail!("{text}\n{hint}"),
+                None => return Err(e.into()),
+            }
+        }
         other => other?,
     };
     println!("{} in {:.1?}", if private { "proved and submitted" } else { "submitted" }, started.elapsed());
@@ -2011,14 +2254,22 @@ async fn relayed_send(wallet: &mut WalletCore<SequencerClient>, relay: &relay::R
     let dry_run = DRY_RUN.load(std::sync::atomic::Ordering::Relaxed);
     let unmeasured = NO_PRECHECK.load(std::sync::atomic::Ordering::Relaxed);
     let burn = what == "burn";
-    let (payer, max_gas, max_fee) = relay::info(relay).await?;
-    println!("relay {relay}: fee payer {payer}, caps gas {max_gas}, max_fee {max_fee}");
     let started = std::time::Instant::now();
     for attempt in 1..=RELAY_TRIES {
+        let relay::RelayInfo { payer, payer_next_key, max_gas, max_fee, zone_id } = relay::info(relay).await?;
+        if attempt == 1 {
+            println!("relay {relay}: fee payer {payer}, caps gas {max_gas}, max_fee {max_fee}");
+        }
+        if let Some(relay_zone) = zone_id.filter(|_| network::SIGNS_ZONE) {
+            let ours = signing_zone(wallet).await?;
+            if relay_zone != ours {
+                bail!("the relay signs for zone 0x{}, this wallet for 0x{}: another chain; nothing sent", to_hex(&relay_zone), to_hex(&ours));
+            }
+        }
         let half = if unmeasured {
-            relay::build_unmeasured(wallet, accounts.clone(), message.clone(), payer, max_gas, max_fee).await?
+            relay::build_unmeasured(wallet, accounts.clone(), message.clone(), payer, payer_next_key, max_gas, max_fee).await?
         } else {
-            relay::build(wallet, accounts.clone(), message.clone(), payer, max_fee, dry_run).await?
+            relay::build(wallet, accounts.clone(), message.clone(), payer, payer_next_key, max_fee, dry_run).await?
         };
         println!("relayed {what}: declared gas {}, max_fee {} (measured {} cycles), signed by the sender", half.gas, half.max_fee, half.cycles);
         if half.gas > max_gas || half.max_fee > max_fee {
@@ -2099,18 +2350,137 @@ fn hex32(text: &str) -> Result<[u8; 32]> {
     hex_bytes(text)?.try_into().map_err(|_| anyhow!("expected 32 bytes of hex"))
 }
 
+/// The admin action an admin command sends: the bridge, the account that signs it and the
+/// `AdminOp`. Each takes only the signer and the bridge config account. `None` for any other command.
+fn admin_action(cmd: &Command) -> Result<Option<(AccountId, AccountId, AdminOp)>> {
+    Ok(Some(match cmd {
+        Command::SetFreezer { bridge, admin, freezer } => (*bridge, *admin, AdminOp::SetFreezer { freezer: *freezer }),
+        Command::SetAttestor { bridge, admin, attestor } => (*bridge, *admin, AdminOp::SetAttestor { attestor: *attestor }),
+        Command::ProposeAdmin { bridge, admin, next } => (*bridge, *admin, AdminOp::ProposeAdmin { next: *next }),
+        Command::AcceptAdmin { bridge, next } => (*bridge, *next, AdminOp::AcceptAdmin),
+        Command::AddDenomination { bridge, admin, eth_token, denom } => {
+            if *denom == 0 {
+                bail!("--denom must be above 0");
+            }
+            (*bridge, *admin, AdminOp::AddDenomination { eth_token: eth(eth_token)?, denom: *denom })
+        }
+        Command::DeregisterToken { bridge, admin, eth_token } => {
+            (*bridge, *admin, AdminOp::DeregisterToken { eth_token: eth(eth_token)? })
+        }
+        _ => return Ok(None),
+    }))
+}
+
 fn eth(text: &str) -> Result<EthAddress> {
     hex_bytes(text)?.try_into().map_err(|_| anyhow!("expected a 20-byte address"))
 }
 
-/// The privacy circuit this build proves with is LEZ v0.4.0-rc3's, the one the outbound guest
-/// pins (`outbound_core::PRIVACY_PRESERVING_CIRCUIT_ID`). Changes with every LEZ circuit change.
+/// The privacy circuit this build proves with is LEZ v0.4.0's, the one the outbound guest pins
+/// (`outbound_core::PRIVACY_PRESERVING_CIRCUIT_ID`). Changes with every LEZ circuit change.
+/// LEZ v0.4.0 pays a private transaction whose public part can fail (a claim, a burn) from the
+/// payer's own note alone: the float's sponsorship, credited inside the same transaction, does not
+/// count. A new private account therefore cannot pay for its first claim: the wallet refuses with
+/// "Fee payer P holds N, short of the fee of F" before proving. The way out today is to shield the
+/// account first; `None` for any other error.
+fn shield_first_hint(error: &str) -> Option<String> {
+    let rest = error.split("Fee payer ").nth(1)?;
+    let payer = rest.split_whitespace().next()?;
+    let fee: u128 = rest.split("short of the fee of ").nth(1)?.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()?;
+    // twice the fee covers this transaction and a burn afterwards; at least 20000000
+    let amount = fee.saturating_mul(2).max(20_000_000);
+    Some(format!(
+        "On LEZ v0.4.0 a private claim or burn pays its fee from the private account's own balance, \
+         and the bridge's sponsorship does not count for it. Shield the account first (one proof), then \
+         run this command again:\n  lez-bridge shield --from <a public account of this wallet> --to {payer} --amount {amount}\n\
+         The public account you shield from is publicly linked to a one-time address of {payer} (by amount and time), \
+         not to {payer} itself. Nothing was proved or sent."
+    ))
+}
+
+#[cfg(test)]
+mod admin_command_tests {
+    use super::{AdminOp, Cli, Command, admin_action};
+    use clap::Parser;
+
+    const BRIDGE: &str = "E4ZJuR5AA7Zf1exBDA6zmdrAoBCw2jX7gSUR696LSpNv";
+    const ADMIN: &str = "Eh9qoActBRwoXhy6A2taVbanTVTCRnggNP9yfJSBkE9x";
+    const OTHER: &str = "E5x2P7fFYPgGLt6STTHx1zks92go2r9Eeyv76BsVcGqj";
+    const USDC: &str = "0x1111111111111111111111111111111111111111";
+
+    fn parse(args: &[&str]) -> Command {
+        Cli::try_parse_from(std::iter::once("lez-bridge").chain(args.iter().copied())).unwrap().command
+    }
+
+    fn id(s: &str) -> lee_core::account::AccountId {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn every_admin_command_sends_its_admin_op_signed_by_the_right_account() {
+        let usdc: [u8; 20] = super::eth(USDC).unwrap();
+        let cases: Vec<(Vec<&str>, &str, AdminOp)> = vec![
+            (vec!["set-freezer", "--bridge", BRIDGE, "--admin", ADMIN, "--freezer", OTHER], ADMIN, AdminOp::SetFreezer { freezer: id(OTHER) }),
+            (vec!["set-attestor", "--bridge", BRIDGE, "--admin", ADMIN, "--attestor", OTHER], ADMIN, AdminOp::SetAttestor { attestor: id(OTHER) }),
+            (vec!["propose-admin", "--bridge", BRIDGE, "--admin", ADMIN, "--next", OTHER], ADMIN, AdminOp::ProposeAdmin { next: id(OTHER) }),
+            // Signed by the proposed account, not the current admin.
+            (vec!["accept-admin", "--bridge", BRIDGE, "--next", OTHER], OTHER, AdminOp::AcceptAdmin),
+            (vec!["add-denomination", "--bridge", BRIDGE, "--admin", ADMIN, "--eth-token", USDC, "--denom", "50000000"], ADMIN, AdminOp::AddDenomination { eth_token: usdc, denom: 50_000_000 }),
+            (vec!["deregister-token", "--bridge", BRIDGE, "--admin", ADMIN, "--eth-token", USDC], ADMIN, AdminOp::DeregisterToken { eth_token: usdc }),
+        ];
+        for (args, by, op) in cases {
+            let got = admin_action(&parse(&args)).unwrap();
+            assert_eq!(got, Some((id(BRIDGE), id(by), op)), "{}", args[0]);
+        }
+    }
+
+    #[test]
+    fn admin_commands_refuse_bad_values_and_other_commands_are_not_admin_actions() {
+        assert!(admin_action(&parse(&["add-denomination", "--bridge", BRIDGE, "--admin", ADMIN, "--eth-token", USDC, "--denom", "0"])).is_err());
+        assert!(admin_action(&parse(&["deregister-token", "--bridge", BRIDGE, "--admin", ADMIN, "--eth-token", "0x1234"])).is_err());
+        assert!(Cli::try_parse_from(["lez-bridge", "accept-admin", "--bridge", BRIDGE]).is_err(), "--next is required");
+        assert_eq!(admin_action(&parse(&["set-sponsor", "--bridge", BRIDGE, "--admin", ADMIN, "--amount", "1"])).unwrap(), None);
+    }
+}
+
+#[cfg(test)]
+mod shield_hint_tests {
+    #[test]
+    fn a_fee_short_private_account_is_told_to_shield_first() {
+        let e = "Failed to build transaction: Invalid input: Fee payer BP7XTKFpBzfs8yZLF1ZPK7LHuvW8fXo873BVPWabJT6i holds 0, short of the fee of 5788696: fund it first, or have a public signer pay the fee";
+        let h = super::shield_first_hint(e).unwrap();
+        assert!(h.contains("lez-bridge shield --from <a public account of this wallet> --to BP7XTKFpBzfs8yZLF1ZPK7LHuvW8fXo873BVPWabJT6i --amount 20000000"), "{h}");
+        assert!(h.contains("publicly linked to a one-time address"));
+        let big = "Fee payer X holds 3, short of the fee of 15000000: fund it first";
+        assert!(super::shield_first_hint(big).unwrap().contains("--amount 30000000"));
+        assert!(super::shield_first_hint("Guest panicked: claim refused").is_none());
+    }
+}
+
 #[cfg(test)]
 mod circuit_tests {
+    /// `lee::PRIVACY_PRESERVING_CIRCUIT_ID` at the LEZ tag this build links equals the protocol
+    /// table's (`networks/lez-protocols.json`), which `outbound_core::PRIVACY_PRESERVING_CIRCUIT_ID`
+    /// is pinned to as well. v0.4.0's was 1fb2b4f9…5577, rc3's 631f0c96…0c38.
     #[test]
-    fn the_privacy_circuit_is_lez_rc3s() {
+    fn the_privacy_circuit_is_the_protocol_tables() {
         let bytes: Vec<u8> = lee::PRIVACY_PRESERVING_CIRCUIT_ID.iter().flat_map(|w| w.to_le_bytes()).collect();
-        assert_eq!(super::to_hex(&bytes), "631f0c96572a86ce63d1b9c4e98c8383cabb016b3c852017101452b992cf0c38");
+        let t: serde_json::Value = serde_json::from_str(include_str!("../../../networks/lez-protocols.json")).unwrap();
+        let want = t["protocols"][crate::network::LEZ_PROTOCOL]["privacy_circuit_id"].as_str().unwrap();
+        assert_eq!(super::to_hex(&bytes), want);
+    }
+}
+
+/// The `sequencer_stake` program and config ids LEZ v0.4.x derives (a system program since
+/// v0.4.0, no longer a builtin; name-derived, so unchanged in v0.4.1). The core module derives them by hand
+/// (`modules/lez_bridge/rust-lib/src/lez.rs`, `system_program_id`) and pins the same values.
+#[cfg(test)]
+mod stake_id_tests {
+    #[test]
+    fn the_sequencer_stake_ids_are_lez_v04s() {
+        let program = sequencer_stake_core::sequencer_stake_account_id();
+        let config = sequencer_stake_core::sequencer_stake_config_account_id(program);
+        assert_eq!(program.to_string(), "Eh9qoActBRwoXhy6A2taVbanTVTCRnggNP9yfJSBkE9x");
+        assert_eq!(config.to_string(), "E5x2P7fFYPgGLt6STTHx1zks92go2r9Eeyv76BsVcGqj");
     }
 }
 
@@ -2207,5 +2577,225 @@ mod wind_down_tests {
         assert!(anchor_witness(None, Some(format!("0x{}", "22".repeat(32))), None).is_err());
         let a = anchor_witness(Some(format!("0x{}", "11".repeat(32))), None, None).unwrap();
         assert!(a.header_rlp.is_none());
+    }
+}
+
+/// The argument tree: clap's own consistency checks, no subcommand argument shadowing a global one
+/// (clap propagates a global's value up by id, and a subcommand's arg of the same id but another type
+/// panicked on access: `attest init --network sepolia` beside the then-global LEZ `--network FILE`),
+/// and the two `--network`s on real command lines.
+#[cfg(test)]
+mod arg_tests {
+    use super::{Cli, Command, attest::AttestCommand};
+    use clap::{CommandFactory as _, Parser as _};
+
+    const A: &str = "E4ZJuR5AA7Zf1exBDA6zmdrAoBCw2jX7gSUR696LSpNv";
+
+    #[test]
+    fn the_argument_tree_is_consistent() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn no_subcommand_argument_shares_an_id_with_a_global() {
+        let root = Cli::command();
+        let globals: Vec<String> = root.get_arguments().filter(|a| a.is_global_set()).map(|a| a.get_id().to_string()).collect();
+        fn walk(c: &clap::Command, path: &str, globals: &[String], bad: &mut Vec<String>) {
+            for sub in c.get_subcommands() {
+                let p = format!("{path} {}", sub.get_name());
+                for a in sub.get_arguments() {
+                    if globals.iter().any(|g| g == a.get_id().as_str()) {
+                        bad.push(format!("{p}: --{}", a.get_id()));
+                    }
+                }
+                walk(sub, &p, globals, bad);
+            }
+        }
+        let mut bad = Vec::new();
+        walk(&root, "lez-bridge", &globals, &mut bad);
+        assert!(bad.is_empty(), "subcommand args with a global's id: {bad:?}");
+        // the LEZ profile flag is top-level only: attest's Ethereum `--network` is its own
+        assert!(!root.get_arguments().any(|a| a.get_id() == "network" && a.is_global_set()));
+    }
+
+    #[test]
+    fn the_lez_profile_and_attests_ethereum_network_both_parse() {
+        let init = |pre: &[&str]| {
+            let mut v = vec!["lez-bridge"];
+            v.extend_from_slice(pre);
+            v.extend_from_slice(&["attest", "init", "--program", A, "--from", A, "--network", "sepolia", "--checkpoint", "finalized"]);
+            Cli::try_parse_from(v).unwrap()
+        };
+        for (pre, profile) in [(&[][..], None), (&["--network", "networks/local-v041.json"][..], Some("networks/local-v041.json"))] {
+            let c = init(pre);
+            assert_eq!(c.network.as_deref().map(|p| p.to_str().unwrap()), profile);
+            let Command::Attest { rfp021: Some(AttestCommand::Init { network, .. }), .. } = c.command else { panic!("attest init") };
+            assert_eq!(network, "sepolia");
+        }
+        let c = Cli::try_parse_from(["lez-bridge", "attest", "id", "--program", A, "--network", "mainnet", "--checkpoint", "finalized"]).unwrap();
+        let Command::Attest { rfp021: Some(AttestCommand::Id { network, .. }), .. } = c.command else { panic!("attest id") };
+        assert_eq!(network, "mainnet");
+        assert!(Cli::try_parse_from(["lez-bridge", "attest", "id", "--program", A, "--network", "local.json", "--checkpoint", "x"]).is_err());
+        // the profile goes before the subcommand; globals still go anywhere
+        let c = Cli::try_parse_from(["lez-bridge", "--network", "p.json", "show", "--bridge", A, "--dry-run", "--json"]).unwrap();
+        assert!(c.network.is_some() && c.dry_run && c.json);
+    }
+}
+
+#[cfg(test)]
+mod attested_claim_vector_tests {
+    //! The attested (v8) claim's golden vector (modules/tools/make-attested-claim-vector.py (not published), an
+    //! independent Python implementation, on real Sepolia data: the header the soak light client
+    //! anchored, the v5 vault's deposits and `eth_getProof` of its `isDepositRoot` slot there)
+    //! against what `claim-attested --emit-call` builds from the same inputs: the header RLP
+    //! (`attest::rebuild_header`), the storage proof (`storage_proof_json`), the program's own check
+    //! of the root under the anchor (`check_attested_root`), the leaf and Merkle root, the
+    //! nullifier and opening, the PDAs, the message bytes and the call (`emit_claim`'s accounts,
+    //! not sponsored). The `lez_bridge` core module's native builder is pinned to the same file.
+    use super::*;
+
+    const VECTOR: &str = include_str!("../../../modules/lez_bridge/rust-lib/testdata/attested-claim-v1.json");
+    const HEADER: &str = include_str!("../../../modules/lez_bridge/rust-lib/testdata/eth/attested/header.json");
+    const PROOF: &str = include_str!("../../../modules/lez_bridge/rust-lib/testdata/eth/attested/proof.json");
+
+    fn h32(v: &serde_json::Value) -> [u8; 32] {
+        hex32(v.as_str().unwrap()).unwrap()
+    }
+
+    fn id(v: &serde_json::Value) -> AccountId {
+        v.as_str().unwrap().parse().unwrap()
+    }
+
+    #[test]
+    fn the_cli_builds_the_vectors_attested_claim_call() {
+        let v: serde_json::Value = serde_json::from_str(VECTOR).unwrap();
+        let (i, e) = (&v["inputs"], &v["expected"]);
+        let header: serde_json::Value = serde_json::from_str(HEADER).unwrap();
+        let rlp = attest::rebuild_header(&header["result"]).unwrap();
+        assert_eq!(to_hex(&rlp), e["header_rlp"].as_str().unwrap());
+        let anchor = AnchorWitness { anchor: Anchor::BlockHash(h32(&i["anchor_block_hash"])), header_rlp: Some(rlp) };
+
+        let vault: EthAddress = hex_bytes(i["vault"].as_str().unwrap()).unwrap().try_into().unwrap();
+        let token: EthAddress = hex_bytes(i["eth_token"].as_str().unwrap()).unwrap().try_into().unwrap();
+        let root = h32(&e["root"]);
+        let slot = mapping_slot(&root, i["deposit_root_slot"].as_u64().unwrap());
+        assert_eq!(format!("0x{}", to_hex(&slot)), e["slot"].as_str().unwrap());
+        let proof = storage_proof_json(&serde_json::from_str(PROOF).unwrap(), &vault, &slot).unwrap();
+        let source = AttestSource {
+            attest_program: id(&i["attest_program"]),
+            attest_instance: h32(&i["attest_instance"]),
+            deposit_root_slot: i["deposit_root_slot"].as_u64().unwrap(),
+        };
+        let chain = i["evm_chain_id"].as_u64().unwrap();
+        bc::check_attested_root(&source, &vault, chain, &root, &anchor, &proof).expect("the real proof shows isDepositRoot[root] under the anchored header");
+
+        let denom: Balance = i["denom"].as_str().unwrap().parse().unwrap();
+        let denom_index = u32::try_from(i["denom_index"].as_u64().unwrap()).unwrap();
+        let cfg = h32(&i["cfg_id"]);
+        let index = i["leaf_index"].as_u64().unwrap();
+        let leaf = bc::deposit_leaf(&cfg, &token, denom, &h32(&e["commitment_in_vault"]));
+        assert_eq!(leaf, h32(&e["leaf"]));
+        let path: Vec<[u8; 32]> = e["path"].as_array().unwrap().iter().map(h32).collect();
+        assert_eq!(bc::merkle_root(&leaf, index, &path), root);
+
+        let secret = h32(&i["secret"]);
+        let claimer = id(&i["claimer"]);
+        let nullifier = bc::claim_nullifier(&secret, &claimer, &token, denom);
+        assert_eq!(nullifier, h32(&e["nullifier"]));
+        let opening = bc::recipient_opening(&secret);
+        assert_eq!(opening, h32(&e["recipient_opening"]));
+        assert_eq!(claimer.blinded(&opening).to_string(), e["recipient_one_time"].as_str().unwrap(), "the one-time address the mint goes to");
+
+        let (bridge, tp, definition) = (id(&i["bridge_program"]), id(&i["token_program"]), id(&i["definition"]));
+        assert_eq!(eth_attest_core::anchor_address(&source.attest_program, &source.attest_instance, &anchor.anchor).to_string(), e["anchor_pda"].as_str().unwrap());
+        assert_eq!(bc::nullifier_address(&bridge, &nullifier).to_string(), e["nullifier_pda"].as_str().unwrap());
+        assert_eq!(config_address(&bridge).to_string(), e["config_pda"].as_str().unwrap());
+
+        let attest_program = source.attest_program;
+        let anchor_entry = call::anchor_entry(&attest_program, &source.attest_instance, &anchor.anchor).unwrap();
+        let message = BridgeMessage::Instruction(Instruction::ClaimAttested {
+            eth_token: token,
+            denom_index,
+            denom,
+            root,
+            leaf_index: index,
+            path,
+            secret,
+            cfg_id: cfg,
+            source,
+            vault,
+            evm_chain_id: chain,
+            anchor,
+            proof,
+            recipient_opening: Some(opening),
+        });
+        let bytes = borsh::to_vec(&message).unwrap();
+        assert_eq!(bytes.len() as u64, e["message_len"].as_u64().unwrap());
+        assert_eq!(to_hex(&bc::sha256(&[&bytes])), e["message_sha256"].as_str().unwrap());
+
+        let tps = tp.to_string();
+        let accounts = vec![
+            anchor_entry,
+            call::nullifier_entry(&bridge, &nullifier).unwrap(),
+            call::config_entry(&bridge, None).unwrap(),
+            call::public(&definition, &tp),
+            call::own(&tps, true),
+        ];
+        let c = call::call(&[bridge, tp, attest_program], accounts.clone(), &bytes, &[opening], "wallet", vec![call::amount(&definition, denom)], vec![], call::DEFAULT_MAX_FEE)
+            .unwrap();
+        assert_eq!(c, e["call"]);
+        // sponsored, as emit_claim adds it
+        let mut accounts = accounts;
+        accounts.push(call::config_entry(&bridge, Some("native")).unwrap());
+        accounts.push(call::own("native", true));
+        let sponsor: Balance = i["sponsor_amount_for_call_sponsored"].as_str().unwrap().parse().unwrap();
+        let c = call::call(&[bridge, tp, attest_program], accounts, &bytes, &[opening], "account", vec![call::amount(&definition, denom)], vec![], sponsor).unwrap();
+        assert_eq!(c, e["call_sponsored"]);
+    }
+
+    const NEGATIVES: &str = include_str!("../../../modules/lez_bridge/rust-lib/testdata/eth/attested/proof-negatives-v1.json");
+    const PARENT: &str = include_str!("../../../modules/lez_bridge/rust-lib/testdata/eth/attested/parent-header.json");
+
+    /// The tampered proofs of `proof-negatives-v1.json` through the program's own check
+    /// (`check_attested_root`, after the CLI's `storage_proof_json`): each case's `verifier` is what
+    /// they say. With PRINT_VERDICTS=1 it prints the verdicts for the generator instead of asserting.
+    #[test]
+    fn the_bridges_verifier_judges_the_proof_negatives() {
+        let n: serde_json::Value = serde_json::from_str(NEGATIVES).unwrap();
+        let anchor_header: serde_json::Value = serde_json::from_str(HEADER).unwrap();
+        let parent_header: serde_json::Value = serde_json::from_str(PARENT).unwrap();
+        let vault: EthAddress = hex_bytes(n["vault"].as_str().unwrap()).unwrap().try_into().unwrap();
+        let root = h32(&n["root"]);
+        let slot = mapping_slot(&root, n["deposit_root_slot"].as_u64().unwrap());
+        let v: serde_json::Value = serde_json::from_str(VECTOR).unwrap();
+        let source = AttestSource {
+            attest_program: id(&v["inputs"]["attest_program"]),
+            attest_instance: h32(&n["attest_instance"]),
+            deposit_root_slot: n["deposit_root_slot"].as_u64().unwrap(),
+        };
+        let chain = n["evm_chain_id"].as_u64().unwrap();
+        let print = std::env::var("PRINT_VERDICTS").is_ok();
+        for c in n["cases"].as_array().unwrap() {
+            let name = c["name"].as_str().unwrap();
+            let (header, hash) = match c["header"].as_str().unwrap() {
+                "anchor" => (&anchor_header["result"], h32(&n["headers"]["anchor"])),
+                _ => (&parent_header["result"], h32(&n["headers"]["parent"])),
+            };
+            let rlp = attest::rebuild_header(header).unwrap();
+            assert_eq!(eth_attest_core::inclusion::keccak(&rlp), hash, "{name}: the header is its block's own");
+            let anchor = AnchorWitness { anchor: Anchor::BlockHash(hash), header_rlp: Some(rlp) };
+            let outcome = storage_proof_json(&serde_json::json!({ "result": c["proof"] }), &vault, &slot)
+                .map_err(|e| format!("{e}"))
+                .and_then(|proof| bc::check_attested_root(&source, &vault, chain, &root, &anchor, &proof).map(|_| ()).map_err(|e| format!("{e:?}")));
+            let (verdict, err) = match &outcome {
+                Ok(()) => ("accepts", String::new()),
+                Err(e) => ("refuses", e.replace('\n', " ")),
+            };
+            if print {
+                println!("VERDICT {name} {verdict} {err}");
+            } else {
+                assert_eq!(c["verifier"].as_str(), Some(verdict), "{name}: {err}");
+            }
+        }
     }
 }

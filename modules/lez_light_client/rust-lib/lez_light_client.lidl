@@ -1,0 +1,30 @@
+module lez_light_client {
+  version "0.2.0"
+  description "RFP-021 Ethereum light client on LEZ: reads an instance, and keeps it following Ethereum (the follower job, through lez_core and beacon_api_module)"
+  method config() -> tstr description "Settings and what is ready: `{sequencer, program, instance, eth_source, beacon, follower,\ncli: {program, wallet_dir, operator, probe}, features, build}`."
+  method set_instance(program: tstr, instance: tstr) -> tstr description "The instance to read: the attestation program (base58) and the instance id (0x + 64 hex)."
+  method set_sequencer(url: tstr) -> tstr description "The LEZ JSON-RPC endpoint."
+  method set_eth_source(source: tstr, beacon_url: tstr) -> tstr description "`auto` (the Logos beacon module when it answers, else the beacon API), `logos_module` or\n`rpc`; and the beacon API (also the CLI's `--beacon`)."
+  method set_follower(status_location: tstr) -> tstr description "Where the follower (`lc-follower`) reports: its `status.json` path, or its\n`http://127.0.0.1:<port>/status` (loopback only)."
+  method set_cli(program: tstr, wallet_dir: tstr, operator_account: tstr, probe: tstr) -> tstr description "The `lez-bridge` CLI, the wallet folder it signs with, the public account that signs and pays\n(`Public/<id>`), and the probe consumer program for storage attestations (may be empty)."
+  method instance() -> tstr description "The instance's configuration (chain, checkpoint, forks, participation policy, weak\nsubjectivity), read from its config PDA; the instance id is recomputed from it."
+  method head() -> tstr description "The latest verified Ethereum head: finalized slot, epoch, period, execution block hash\n(and number and state root where the fork carries them), committees, updates; the\nweak-subjectivity deadline; Ethereum's own finality and the lag, when readable."
+  method is_recorded(value: tstr, kind: tstr) -> tstr description "Whether this instance recorded an execution block hash (or state root, with `kind` =\n\"state_root\") as finalized: `recorded` with the record, or `unknown`. Never \"not finalized\":\nan instance records only the headers it advanced to."
+  method follower() -> tstr description "The follower's status (its file or loopback endpoint), with how old it is."
+  method submit_update(kind: tstr, confirm: tstr) -> tstr description "Submits the update the instance needs (`kind`: `finality` or `period`; a period update is\ntwo transactions, Begin then Finish, run as one job). A dry run unless `confirm` is \"true\".\nReturns a job."
+  method attest_storage(request_json: tstr, confirm: tstr) -> tstr description "A storage-slot attestation through the probe consumer: `request_json` = `{eth_rpc,\ncontract, slot | (mapping_slot, key), eq | ne, anchor_block_hash?}`. Without `confirm` =\n\"true\": verified natively, nothing sent (`--fetch-only`). Returns a job."
+  method attest_account(request_json: tstr, confirm: tstr) -> tstr description "An account-field attestation (`request_json` = `{eth_rpc, address, field: nonce | balance |\nstorage-root | code-hash, anchor_block_hash?}`), checked natively unless `confirm` = \"true\"."
+  method attest_log(request_json: tstr, confirm: tstr) -> tstr description "A receipt-log attestation (`request_json` = `{eth_rpc, anchor_block_hash, tx_index,\nlog_index}`), checked natively unless `confirm` = \"true\"."
+  method job(id: tstr) -> tstr description "A job's state: `running` or `done`, with the block, tx, statement id, or the refusal's code."
+  method follower_start(binary: tstr, config_path: tstr, confirm: tstr) -> tstr description "Runs the update-submitting component (`lc-follower run --config <config_path>`, RFP-021 U3)\nas a job of this module: it keeps the instance following Ethereum and sends from its own\nconfigured wallet. Starts only with `confirm` = \"true\". `follower()` reads its status."
+  method follower_stop(id: tstr) -> tstr description "Stops a follower job (SIGTERM: it finishes a running send, then exits)."
+  method lc_configure(json: tstr) -> tstr description "The follower job's settings as one JSON object (program, instance, operator, wallet, finality depth, policy, intervals, dry_run). Refused while the job runs. The answer never carries the password."
+  method lc_start() -> tstr description "Starts the follower job (a detached thread): it keeps the instance following Ethereum and sends from the opened wallet. Refused while dry_run is on."
+  method lc_stop() -> tstr description "Asks the follower job to stop: it finishes the step it is in (a send in flight is never cut) and stops; lc_status shows when."
+  method lc_status() -> tstr description "The follower job's state, last cycle, last step, alarm and the plan, as status.json holds it."
+  method lc_run_once() -> tstr description "One cycle on a detached thread: with dry_run on, the planned step verified natively and simulated, nothing sent; with dry_run off, one engine cycle. Returns {started, run_id}; the result comes in lc_status and lc_step."
+  method lc_plan() -> tstr description "What the follower would do now, read only (store, Ethereum's finality, open jobs, the planned step, the alarm level); sends nothing. Returns {started, run_id}; the plan comes in lc_status and lc_step."
+  event lc_state(state: tstr)
+  event lc_step(json: tstr)
+  event lc_alarm(level: tstr, message: tstr)
+}

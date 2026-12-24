@@ -8,7 +8,8 @@
 #
 #   mock-verified: proofs executed, not proved; LEZ finality trusted for the test.
 #
-# Ethereum: the shared anvil (127.0.0.1:8550). LEZ: the shared sequencer seq2 (127.0.0.1:3250).
+# Ethereum: local anvil (default 127.0.0.1:8550). LEZ: local LEZ v0.4.0 standalone sequencer
+# (default LEZ_RPC=http://127.0.0.1:3040; set LEZ_RPC or SEQ to target another v0.4.0 endpoint).
 # The vault's verifier is the TEST MockVerifier (a seal is imageId | sha256(journal)); its
 # updateImageId is the G2-lite TrustedTip guest and releaseImageId the G3 guest, both real image
 # ids from outbound_host. Every G2 journal and every G3 journal below comes out of RISC Zero's
@@ -19,15 +20,24 @@
 # script waits in real time. Its own anvil account (#3), fresh recipient/relayer addresses, its
 # own LEZ public account P funded once from the shared genesis account F.
 #
-#   R=run/roundtrip1 scripts/e2e-roundtrip.sh     (fresh R)
-#   RESUME=1 R=... scripts/e2e-roundtrip.sh                                     (continue)
+#   LEE_WALLET_PASSWORD=... R=/path/to/run/roundtrip1 lez-bridge/scripts/e2e-roundtrip.sh     (fresh R)
+#   LEE_WALLET_PASSWORD=... RESUME=1 R=... lez-bridge/scripts/e2e-roundtrip.sh                (continue)
+#   lez-bridge/scripts/e2e-roundtrip.sh --dry-run                                             (print commands only)
 #   STOP_AFTER=<step> ...   stop after that step (wallet, programs, genesis, vault, setup, deposits,
 #                           claims, burns1, update1, burns2, update2, submit1, releases1, submit2,
 #                           releases2); RESUME=1 continues. scripts/judge-demo.sh runs it in phases.
-# LEZ rc3: the wallet refuses to send a transaction its simulation reverts, so the repeat claim and
-# the odd burn below pass --allow-revert to be included and reverted, as on rc1.
+# LEZ v0.4.0: wallets are encrypted using LEE_WALLET_PASSWORD from the environment (never on the
+# command line or in files). The wallet refuses to send a transaction its simulation reverts, so
+# the repeat claim and the odd burn below pass --allow-revert to be included and reverted.
 set -euo pipefail
-: "${R:?set R to a fresh run directory}"
+DRY_RUN=0
+while [ $# -gt 0 ]; do
+  case $1 in
+    --dry-run) DRY_RUN=1; shift ;;
+    -h|--help) sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "unknown argument: $1 (use --dry-run or --help)" >&2; exit 2 ;;
+  esac
+done
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 VAULT_DIR=${VAULT_DIR:-$HERE/../vault}
 TGT=${TGT:-$HERE/outbound/target}
@@ -37,20 +47,85 @@ export TMPDIR=${TMPDIR_OUTBOUND:-${TMPDIR:-/tmp}}
 # executor runs go through the test machine's shared heavy-job lock, niced
 host() { MIN_FREE=${MIN_FREE:-15} $LOCK nice -n 19 $HOST "$@"; }
 CLI_SRC=${CLI_SRC:-$HERE/target/release/lez-bridge}
-SEQ=${SEQ:-http://127.0.0.1:3250}
+LEZ_RPC=${LEZ_RPC:-${SEQ:-http://127.0.0.1:3040}}
+SEQ=${LEZ_RPC%/}
 ETH_RPC=${ETH_RPC:-http://127.0.0.1:8550}
 RELEASE_DELAY=${RELEASE_DELAY:-20}
 LABEL="mock-verified: proofs executed, not proved; LEZ finality trusted for the test"
 export PATH=$HOME/.foundry/bin:$PATH
-export LEE_WALLET_HOME_DIR=$R/wallet LEZ_BRIDGE_SEQUENCER=$SEQ RISC0_PROVER=local RAYON_NUM_THREADS=4
-# anvil default account #3 (not #0, which other local runs use)
-EK=$("$HERE/scripts/anvil-dev-key.sh" 3) || exit 1
-LOCAL_TEST_KEY=$("$HERE/scripts/lez-test-key.sh") || exit 1   # LEZ published genesis test key, read from LEZ
 ZERO32=0x0000000000000000000000000000000000000000000000000000000000000000
 ETH=0x0000000000000000000000000000000000000000
 USDC_D=(100000000 1000000000); ETH_D=(10000000000000000 100000000000000000)
 USDC_DF=(1000000 10000000); ETH_DF=(100000000000000 1000000000000000)
 USDC_WF=(500000 5000000); ETH_WF=(50000000000000 500000000000000)
+
+if [ "$DRY_RUN" = 1 ]; then
+  R_SHOW=${R:-<run-dir>}
+  T_SHOW=$R_SHOW/bin/lez-bridge
+  cat <<EOF
+# e2e-roundtrip.sh --dry-run (no files created, no transactions sent)
+# LEZ_RPC=$SEQ  ETH_RPC=$ETH_RPC  VAULT_DIR=$VAULT_DIR  HOST=$HOST  CLI_SRC=$CLI_SRC
+# LEE_WALLET_HOME_DIR=$R_SHOW/wallet  LEZ_BRIDGE_SEQUENCER=$SEQ
+# LEE_WALLET_PASSWORD: read from environment (never passed on command line or written to files)
+# 1. LEZ wallet & accounts (v0.4.0 --secret, --to-initial-key)
+$T_SHOW wallet check-health
+$T_SHOW wallet account import public --secret <LOCAL_TEST_KEY>
+$T_SHOW wallet account new public
+$T_SHOW wallet auth-transfer send --from Public/<F> --to-initial-key <PPK> --amount ${P_FUNDING:-200000000000}
+# 2. Programs & G2 genesis
+$HOST last --rpc $SEQ
+$T_SHOW deploy --which token --payer <P>
+$T_SHOW deploy --which bridge --payer <P>
+$T_SHOW program-id --bridge <BP>
+$T_SHOW chain-id
+$T_SHOW source-id
+$HOST genesis --rpc $SEQ --dir $R_SHOW/blocks --block <START> --bridge <BP> --out $R_SHOW/state0.bin
+$HOST ids
+# 3. Vault deploy
+(cd $VAULT_DIR && PROGRAM_ID=<PROGRAM_ID> LEZ_CHAIN_ID=<LEZ_CHAIN_ID> ZONE_ID=<ZONE_ID> UPDATE_IMAGE_ID=<UPDATE_IMAGE_ID> RELEASE_IMAGE_ID=<RELEASE_IMAGE_ID> G2_STATE=<G2_STATE0> RELEASE_DELAY=$RELEASE_DELAY forge script script/RoundTripDeploy.s.sol --rpc-url $ETH_RPC --private-key <ANVIL3> --broadcast)
+$T_SHOW cfg-id --vault <VAULT> --chain-id <EVM_CHAIN_ID> --lez-chain-id <LEZ_CHAIN_ID> --zone-id <ZONE_ID> --bridge <BP>
+# 4. LEZ setup
+$T_SHOW create-wrapped --token-program <TP> --bridge <BP> --name "Wrapped USDC rt1" --payer <P>
+$T_SHOW create-wrapped --token-program <TP> --bridge <BP> --name "Wrapped ETH rt1" --payer <P>
+$T_SHOW init --bridge <BP> --token-program <TP> --admin <P> --vault <VAULT> --chain-id <EVM_CHAIN_ID> --freezer <P> --attestor <P> --payer <P>
+$T_SHOW register --bridge <BP> --admin <P> --eth-token <USDC> --definition <DEF_USDC> --decimals 6 --denoms ${USDC_D[0]},${USDC_D[1]}
+$T_SHOW register --bridge <BP> --admin <P> --eth-token $ETH --definition <DEF_ETH> --decimals 18 --denoms ${ETH_D[0]},${ETH_D[1]}
+$T_SHOW show --bridge <BP>
+# 5. Ethereum deposits (6 deposits: 3 USDC, 3 ETH)
+$T_SHOW commitment --secret <dep_secret> --dest <P> --eth-token <TOK> --denom <D> --cfg-id <CFG_ID>
+cast send <VAULT> "deposit(address,uint32,bytes32)" <USDC> <di> <C> --private-key <ANVIL3> --rpc-url $ETH_RPC --json
+cast send <VAULT> "depositETH(uint32,bytes32)" <di> <C> --value <D+DF> --private-key <ANVIL3> --rpc-url $ETH_RPC --json
+# 6. Attest root & claims (6 public claims + 1 reverted repeat with --no-precheck --allow-revert)
+$T_SHOW attest --bridge <BP> --attestor <P> --root <ROOT>
+$T_SHOW claim --bridge <BP> --token-program <TP> --from <P> --eth-token <TOK> --denom-index <di> --denom <D> --secret <dep_secret> --cfg-id <CFG_ID> --leaves $R_SHOW/leaves.txt --index <i>
+$T_SHOW --no-precheck --allow-revert claim --bridge <BP> --token-program <TP> --from <P> --eth-token <USDC> --denom-index 0 --denom ${USDC_D[0]} --secret <dep_secret_0> --cfg-id <CFG_ID> --leaves $R_SHOW/leaves.txt --index 0
+# 7-9. Burns (batch 1 + reverted odd burn, G2 update 1, batch 2, G2 update 2)
+$T_SHOW exit-commitment --secret <x_secret> --eth-dest <x_dest> --eth-token <TOK> --denom <D> --max-relay-fee <MAX> --cfg-id <CFG_ID>
+$T_SHOW burn --bridge <BP> --token-program <TP> --from <P> --definition <DEF> --amount <D> --exit <E>
+$T_SHOW --allow-revert burn --bridge <BP> --token-program <TP> --from <P> --definition <DEF_USDC> --amount 50000000 --exit 0xabab...
+$LOCK nice -n 19 $HOST update --rpc $SEQ --dir $R_SHOW/blocks --state $R_SHOW/state0.bin --to <LAST1> --out $R_SHOW/update1
+$LOCK nice -n 19 $HOST update --rpc $SEQ --dir $R_SHOW/blocks --state $R_SHOW/update1/next-state.bin --to <LAST2> --out $R_SHOW/update2
+# 10-12. Submit G2 updates (with StaleState & BadSeal negative checks) and G3 releases (with ReleaseTooEarly, NullifierSpent, BadSeal, RelayFeeNotOnMenu checks)
+cast send <VAULT> "update(bytes,bytes)" <J1> <S1> --private-key <ANVIL3> --rpc-url $ETH_RPC --json
+$LOCK nice -n 19 $HOST release --secret <x_secret> --eth-dest <x_dest> --token <TOK> --denom <D> --max-relay-fee <MAX> --cfg-id <CFG_ID> --leaves $R_SHOW/exit-leaves.txt --index <idx> --relayer <RELAYER> --relay-fee <fee>
+cast send <VAULT> "release(bytes,bytes32,bytes32,address,uint32,address,address,uint256)" <SEAL> <ROOT> <NULLIFIER> <TOK> <di> <DEST> <RELAYER> <fee> --private-key <ANVIL3> --rpc-url $ETH_RPC --json
+cast send <VAULT> "update(bytes,bytes)" <J2> <S2> --private-key <ANVIL3> --rpc-url $ETH_RPC --json
+# 13-14. Solvency & privacy checks across vault, LEZ token definitions, and release txs
+$T_SHOW definition --token-program <TP> --definition <DEF>
+$T_SHOW show --bridge <BP>
+EOF
+  exit 0
+fi
+
+: "${R:?set R to a fresh run directory}"
+if [ -z "${LEE_WALLET_PASSWORD+x}" ]; then
+  echo "FAILED: set LEE_WALLET_PASSWORD in the environment for encrypted LEZ v0.4.0 wallets (never pass on argv or write to files; set LEE_WALLET_PASSWORD= only for an unencrypted throwaway wallet)" >&2
+  exit 1
+fi
+export LEE_WALLET_HOME_DIR=$R/wallet LEE_WALLET_PASSWORD LEZ_BRIDGE_SEQUENCER=$SEQ RISC0_PROVER=local RAYON_NUM_THREADS=4
+# anvil default account #3 (not #0, which other local runs use)
+EK=$("$HERE/scripts/anvil-dev-key.sh" 3) || exit 1
+LOCAL_TEST_KEY=$("$HERE/scripts/lez-test-key.sh") || exit 1   # LEZ published genesis test key, read from LEZ
 
 if [ -d "$R" ] && [ "${RESUME:-0}" != 1 ]; then echo "FAILED: $R exists (fresh run dir, or RESUME=1)" >&2; exit 1; fi
 mkdir -p "$R/bin" "$R/blocks" "$R/rel" "$R/out"
@@ -74,6 +149,7 @@ mark() { echo "$1" >> "$R/steps.done"; if [ "${STOP_AFTER:-}" = "$1" ]; then ech
 [ -x "$R/bin/lez-bridge" ] || { cp "$CLI_SRC" "$R/bin/lez-bridge"; shasum -a 256 "$R/bin/lez-bridge" > "$R/bin/lez-bridge.sha256"; }
 T=$R/bin/lez-bridge
 id_of() { grep -oE "$1/[1-9A-HJ-NP-Za-km-z]{32,44}" | sed -n 1p | cut -d/ -f2; }
+pk_of() { sed -n -e 's/^With initial key \([0-9a-fA-F]\{66\}\).*/\1/p' -e 's/^With pk \([0-9a-fA-F]\{64\}\).*/\1/p' | sed -n 1p; }
 block_of() { sed -nE 's/.*(applied|included) in block ([0-9]+).*/\2/p' | tail -1; }
 ecall() { cast call "$@" --rpc-url $ETH_RPC; }
 esend() { cast send "$@" --private-key $EK --rpc-url $ETH_RPC --json; }
@@ -87,9 +163,10 @@ echo "$LABEL"; echo "run $R, anvil account $EA, CLI $(cut -c1-16 "$R/bin/lez-bri
 if ! done_step wallet; then
   say "LEZ: wallet, the genesis account F, and our own public account P funded from it"
   to $R/out/check-health.txt $T wallet check-health
-  to $R/out/import-f.txt $T wallet account import public --private-key $LOCAL_TEST_KEY; F=$(id_of Public < $R/out/import-f.txt); save F
-  to $R/out/new-p.txt $T wallet account new public; P=$(id_of Public < $R/out/new-p.txt); save P
-  to $R/out/fund-p.txt $T wallet auth-transfer send --from Public/$F --to Public/$P --amount ${P_FUNDING:-200000000000}
+  to $R/out/import-f.txt $T wallet account import public --secret $LOCAL_TEST_KEY; F=$(id_of Public < $R/out/import-f.txt); save F
+  to $R/out/new-p.txt $T wallet account new public; P=$(id_of Public < $R/out/new-p.txt); PPK=$(pk_of < $R/out/new-p.txt); save P
+  [ -n "$PPK" ] || die "could not read P's initial key from $R/out/new-p.txt"
+  to $R/out/fund-p.txt $T wallet auth-transfer send --from Public/$F --to-initial-key $PPK --amount ${P_FUNDING:-200000000000}
   mark wallet
 fi
 echo "F=$F P=$P"

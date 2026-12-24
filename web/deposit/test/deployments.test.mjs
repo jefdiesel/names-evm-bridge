@@ -57,7 +57,7 @@ test('v3 values as deployed (vault/DEPLOYMENTS.md)', () => {
   assert.notEqual(deskOf(v3), deskOf(findDeployment(11155111, '0x8c8b2664de28e5287158db4db65d448638871b74')));
   // v3 can never release (outbound state deployed at zero, 2026-11-15): its notes say so plainly,
   // and nothing on the page still says a release would need the operator key
-  assert.equal(v3.demoShort, 'This test vault was set up with a wrong starting value, so it can’t pay ETH back out. Deposits can be claimed on the bridge test network; withdrawals come with the next vault.');
+  assert.equal(v3.demoShort, 'This test vault was set up with a wrong starting value, so it can’t pay ETH back out. Deposits can be claimed on our test network; withdrawals come with the next vault.');
   assert.equal(v3.demoNote, 'Why: the vault on Sepolia was deployed with its outbound starting state at zero, and no update the bridge produces starts from zero. The bridge’s way back (burn, update, release) is built and runs in the local demo; it needs a new vault. Test coins only.');
   // the visible line never says "never"/"ever" (read as the whole bridge having no way back)
   assert.doesNotMatch(v3.demoShort, /\bnever\b|\bever\b/i);

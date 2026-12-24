@@ -47,11 +47,14 @@
 
 - **Two Helios functions through hooks, on the public path only** (branch `public-update`,
   `lez-bridge/attest/vendor/helios-consensus-core/`, diff in `SPIKE-PATCH.diff`):
-  1. the sync-committee signature check is supplied by the caller (`verify_generic_update_with`); our caller computes
+  1. the sync-committee signature check is supplied by the caller (`verify_generic_update_with`, new;
+     `verify_generic_update` now calls it with Helios's own check); our caller computes
      the signers' key as the committee's aggregate minus the non-signers, from uncompressed key witnesses that must be
      on the curve, not infinity, and equal to the committed bytes, and checks it with blst;
-  2. the next committee's root by direct SHA-256 (tested equal to Helios's).
-  Every other Helios check is unchanged. The audit surface added: the hook, the key-witness check, the blst FFI wrapper
+  2. the next committee's root by direct SHA-256 (`sync_committee_root`, new, re-exported from `lib.rs`; used by
+     `is_next_committee_proof_valid`; tested equal to Helios's).
+  Every other Helios check is unchanged: every other vendored file is byte-identical to Helios rev `2af9b41`, and
+  `SPIKE-PATCH.diff` is the whole change (`scripts/test_helios_vendor.py`). The audit surface added: the hook, the key-witness check, the blst FFI wrapper
   and RISC Zero's bigint glue in its blst fork (`DESIGN.md` §9.3a, "Audit surface").
 - **The program on `main` uses Helios unmodified** (private path).
 

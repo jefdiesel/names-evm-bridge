@@ -103,7 +103,7 @@ FOUNDRY_PROFILE=ci forge test    # what CI runs
 
 ```sh
 cd lez-bridge
-RISC0_SKIP_BUILD=1 cargo test -j 4 -p bridge_token_core -p bridge_core -p eth_attest_core -p eth_attest -p eth_attest_probe
+RISC0_SKIP_BUILD=1 cargo test -j 4 -p bridge_token_core -p "path+file://$PWD/bridge#bridge_core" -p eth_attest_core -p eth_attest -p eth_attest_probe
 RISC0_SKIP_BUILD=1 cargo test -j 4 -p bridge_client --no-fail-fast
 (cd release && RISC0_SKIP_BUILD=1 cargo test -j 4 -p release_core)
 (cd outbound && RISC0_SKIP_BUILD=1 cargo test -j 4 -p claim_acc -p outbound_core --all-features)

@@ -213,6 +213,7 @@ contract SepoliaV4 is Script {
             IRiscZeroVerifier(address(g)),
             p.updateImageId,
             p.releaseImageId,
+            vm.envOr("RECLAIM_IMAGE_ID", bytes32(0)),
             p.lezChainId,
             p.zoneId,
             p.programId,

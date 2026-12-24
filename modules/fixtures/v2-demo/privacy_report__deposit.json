@@ -11,7 +11,7 @@
       {
         "item": "Timing",
         "where": "both chains",
-        "why": "When you deposit, claim, burn and release is visible. Spreading the steps out is the protection."
+        "why": "When you deposit, claim, burn and release is visible. Spreading deposits out and waiting each deposit's random claim delay (1–24 h) is the protection."
       },
       {
         "item": "Your Ethereum address and the deposit",
@@ -26,7 +26,7 @@
     ],
     "confirmed": false,
     "flow": "deposit",
-    "headline": "Private. Only the amount, the token and the timing are public.",
+    "headline": "Private. Nothing published links the two sides; amount, token and timing are visible.",
     "level": "private",
     "notes": [],
     "on_chain_error_text": "If a claim is refused on chain, the only message anyone sees is \"claim refused\": it never says which deposit. The detailed reason shown here is worked out on this computer and is not sent.",
@@ -56,6 +56,11 @@
         "who": "anyone reading amounts"
       }
     ],
+    "privacy_delay": {
+      "active": true,
+      "status": "on",
+      "text": "Each deposit gets a random claim delay (1–24 h) once claimable. Waiting a random time hides which deposit is yours among others of the same amount."
+    },
     "requires_confirmation": false,
     "stays_private": [
       "Which LEZ account the deposit is for",

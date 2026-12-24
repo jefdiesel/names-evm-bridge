@@ -1,0 +1,15 @@
+# install-service.sh role file: the watch role (outbound_watch, outbound_prep; noop and probe). It holds no key:
+# install refuses a stored config with a password_file or a claim_relay job. KEY=VALUE, read literally.
+ROLE=watch
+LABEL=local.lez-bridge.watch
+LOGOSCTL=/Users/op/logos/bin/logosctl
+# this role's own session: install eth_rpc_module and lez_bridge_operator into it, configure the jobs with
+# "autostart": true, then `daemon stop` before install-service.sh install
+CONFIG_DIR=/Users/op/lez-bridge/watch
+# optional (defaults in docs/OPERATOR.md "As a service"):
+# SERVICE_HOME=/Users/op
+# TMPDIR=
+# THROTTLE=30
+# STOP_TIMEOUT=30
+# STEP_TIMEOUT=120
+# STEP_RETRY=300

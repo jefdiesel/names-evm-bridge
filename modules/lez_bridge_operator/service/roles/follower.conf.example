@@ -1,0 +1,9 @@
+# install-service.sh role file: the follower role (lez_light_client's follower job, with the operator's wallet).
+# The password comes from wallet.password_file of the stored job-config.json (set with lc_configure), never from
+# this file; none means an empty password.
+ROLE=follower
+LABEL=local.lez-bridge.follower
+LOGOSCTL=/Users/op/logos/bin/logosctl
+# this role's own session: install lez_core, beacon_api_module and lez_light_client into it, lc_configure with
+# "dry_run": false, then `daemon stop` before install-service.sh install (the service calls lc_start on each start)
+CONFIG_DIR=/Users/op/lez-bridge/follower

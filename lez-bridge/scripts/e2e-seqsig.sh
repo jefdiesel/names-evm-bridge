@@ -24,7 +24,7 @@ set -euo pipefail
 : "${R:?set R to a fresh run directory}" "${KIT:?}" "${SEQ_BIN:?}" "${WALLET_BIN:?}" "${CLI_SRC:?}" "${HOST:?}" "${SEQSIG:?}"
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 VAULT_DIR=${VAULT_DIR:-$HERE/../vault}
-LOCK=${LOCK:-<local path>}
+LOCK=${LOCK:-env}   # a command prefix, e.g. a build lock
 LEZ_PORT=${LEZ_PORT:-3470}; ANVIL_PORT=${ANVIL_PORT:-8570}; BLOCK_TIME=${BLOCK_TIME:-3}
 WINDOW=${WINDOW:-60}; THRESHOLD=3; DEPTH=${DEPTH:-3}   # the attestors sign only blocks DEPTH under the head
 SEQ=http://127.0.0.1:$LEZ_PORT; ETH_RPC=http://127.0.0.1:$ANVIL_PORT

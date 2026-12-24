@@ -1,5 +1,5 @@
 # End-to-end integration tests in CI (RFP-021 Sup2), scripts/e2e-ci.sh on one Ubuntu runner:
-#   1. a throwaway LEZ v0.4.0-rc3 chain from the pinned testnet kit (RISC0_DEV_MODE=1: private
+#   1. a throwaway LEZ v0.4.0 chain built from the pinned LEZ v0.4.0 source (RISC0_DEV_MODE=1: private
 #      transactions carry development receipts, nothing is proved) and a local anvil;
 #   2. the RFP-021 light client (eth_attest + its reference consumer eth_attest_probe) fed from the
 #      recorded Sepolia fixtures in lez-bridge/attest/fixtures/sepolia/ through a loopback mock
@@ -33,8 +33,8 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: never
-  # must match KIT_COMMIT in scripts/e2e-ci.sh (VERSIONS.toml [judge_demo] kit_commit: LEZ v0.4.0-rc3 + kit patches)
-  KIT_COMMIT: 96a0a50232203ceae0cb8e69ef564d2d4a5d34a1
+  # must match KIT_COMMIT in scripts/e2e-ci.sh (VERSIONS.toml [judge_demo] kit_commit: the LEZ v0.4.0 release)
+  KIT_COMMIT: 347821138182b9daf09b5a8472ef003d959f51b2
 
 jobs:
   build:
@@ -86,7 +86,7 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           df -h / | tail -1
 
-      - name: System packages (as the testnet kit's README lists them)
+      - name: System packages (as LEZ v0.4.0's README lists them)
         if: steps.cache.outputs.cache-hit != 'true' || matrix.part != 'kit'
         run: sudo apt-get update -q && sudo apt-get install -y -q build-essential clang libclang-dev libssl-dev pkg-config libpcsclite-dev
 
@@ -99,14 +99,17 @@ jobs:
           key: e2e-rzup-0.5.0-${{ runner.os }}-${{ runner.arch }}
           restore-keys: judge-demo-rzup-0.5.0-${{ runner.os }}-${{ runner.arch }}
 
-      - name: RISC Zero toolchain (rzup 0.5.0, rust 1.97.0, cargo-risczero 3.0.5)
+      - name: RISC Zero toolchain (rzup 0.5.0, rust 1.97.0, cargo-risczero 3.1.0, cpp)
         if: steps.cache.outputs.cache-hit != 'true' || matrix.part != 'kit'
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           [ -x "$CARGO_DIR/bin/rzup" ] || cargo install rzup --version 0.5.0 --locked
           rzup install rust 1.97.0
-          rzup install cargo-risczero 3.0.5
+          rzup install cargo-risczero 3.1.0
+          # attest_guest_public (step 7b) compiles blst for riscv32im: RISC Zero's C toolchain (the build
+          # hosts use risc0-cpp 2024.01.05, the version rzup installs by default today)
+          rzup install cpp
           rzup show
 
       - name: Save rzup

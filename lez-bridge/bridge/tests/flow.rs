@@ -707,12 +707,15 @@ fn every_effect_carries_the_seed_of_its_pda() {
         }
         response
     };
-    let root_input = |who: AccountId, m: &Message| ReceiveInput {
-        receiver: Actor::new(who, BRIDGE),
-        from: None,
-        is_authorized: true,
-        pre_state: ActorState::empty(),
-        message: borsh::to_vec(m).unwrap(),
+    let root_input = |who: AccountId, m: &Message| {
+        let receiver = Actor::new(who, BRIDGE);
+        ReceiveInput {
+            receiver,
+            from: None,
+            grants: BTreeSet::from([receiver]),
+            pre_state: ActorState::empty(),
+            message: borsh::to_vec(m).unwrap(),
+        }
     };
     // The claimer's actor: AssertRoot, SpendClaim, Claim.
     let r = check(root_input(ALICE, &claim_to(ks[0], 0, &leaves, root, 0, 100_000_000, Some([3; 32]))));
@@ -726,7 +729,7 @@ fn every_effect_carries_the_seed_of_its_pda() {
     let config_input = |e: Effect, pre: Vec<u8>| ReceiveInput {
         receiver: Actor::new(config_address(&BRIDGE), BRIDGE),
         from: Some(Actor::new(ALICE, BRIDGE)),
-        is_authorized: false,
+        grants: BTreeSet::new(),
         pre_state: ActorState::from(pre),
         message: borsh::to_vec(&Message::Effect(e)).unwrap(),
     };

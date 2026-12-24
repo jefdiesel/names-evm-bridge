@@ -2,7 +2,7 @@
 pragma solidity ^0.8.24;
 
 import {Test} from "forge-std/Test.sol";
-import {BridgeVaultFailsafe as V} from "../../src/failsafe/BridgeVaultFailsafe.sol";
+import {BridgeVault as V} from "../../src/BridgeVault.sol";
 import {MockVerifier, TestToken} from "../mocks/Mocks.sol";
 
 /// Shared setup: a failsafe vault with the MockVerifier (a seal is imageId | sha256(journal)), so
@@ -16,6 +16,7 @@ contract FailsafeBase is Test {
     bytes32 constant G4 = keccak256("g4");
     bytes32 constant STATE0 = keccak256("state0");
     address constant ETH = address(0);
+    uint64 constant ADMIN_DELAY = 2 days;
 
     V v;
     MockVerifier mv;
@@ -29,7 +30,7 @@ contract FailsafeBase is Test {
 
     function setUp() public virtual {
         mv = new MockVerifier();
-        v = new V(mv, G2, G3, G4, keccak256("lez"), keccak256("zone"), keccak256("prog"), STATE0, 0, admin, freezer, feeTo);
+        v = new V(mv, G2, G3, G4, keccak256("lez"), keccak256("zone"), keccak256("prog"), STATE0, 0, admin, freezer, feeTo, ADMIN_DELAY);
         usdc = new TestToken("USDC", 6);
         uint256[] memory d = new uint256[](2);
         (d[0], d[1]) = (100e6, 1000e6);
@@ -81,7 +82,7 @@ contract FailsafeBase is Test {
         uint64 stoppedBlock
     ) internal returns (bytes memory j) {
         bytes32 next = keccak256(abi.encode("state", ++stateNonce));
-        V.UpdateJournal memory u = V.UpdateJournal(
+        V.UpdateJournalV2 memory u = V.UpdateJournalV2(
             v.cfgId(), v.g2State(), next, new bytes32[](0), cl, ex, bytes32(0), 0, wd, stoppedBlock
         );
         j = abi.encode(u);
@@ -161,6 +162,14 @@ contract FailsafeBase is Test {
     function _principal() internal view returns (uint256 p) {
         (,,,,,,,, uint256 fees) = v.tokenConfig(address(usdc));
         p = usdc.balanceOf(address(v)) - fees;
+    }
+
+    function _execAsAdmin(V.Action action, bytes memory params) internal {
+        vm.prank(admin);
+        bytes32 id = v.schedule(action, params);
+        vm.warp(v.scheduledEta(id));
+        vm.prank(admin);
+        v.execute(action, params);
     }
 }
 
@@ -281,13 +290,12 @@ contract FailsafeTest is FailsafeBase {
         _deposit(0, keccak256("c1"));
         vm.expectRevert(V.IsWoundDown.selector);
         _depositETH(keccak256("c2"));
-        // nothing the admin can do reopens them
-        vm.startPrank(admin);
-        v.unfreezeAll(true, true);
-        v.unfreeze(address(usdc), true, true);
+        // nothing the admin can do reopens them (even timelocked unfreezes)
+        _execAsAdmin(V.Action.UnfreezeAll, abi.encode(true, true));
+        _execAsAdmin(V.Action.Unfreeze, abi.encode(address(usdc), true, true));
+        vm.prank(admin);
         vm.expectRevert(V.AlreadyWoundDown.selector);
         v.windDown();
-        vm.stopPrank();
         vm.expectRevert(V.IsWoundDown.selector);
         _deposit(0, keccak256("c3"));
     }
@@ -489,9 +497,8 @@ contract FailsafeTest is FailsafeBase {
         v.reclaim(s, root, keccak256("nf"), address(usdc), 0, to, address(0), 0);
         vm.prank(freezer);
         vm.expectRevert(V.NotAdmin.selector);
-        v.unfreezeReclaims();
-        vm.prank(admin);
-        v.unfreezeReclaims();
+        v.schedule(V.Action.UnfreezeReclaims, "");
+        _execAsAdmin(V.Action.UnfreezeReclaims, "");
         v.reclaim(s, root, keccak256("nf"), address(usdc), 0, to, address(0), 0);
         assertEq(usdc.balanceOf(to), 100e6, "the depositor's address, not the freezer's or the admin's");
     }
@@ -663,7 +670,7 @@ contract FailsafeJournalVectorTest is Test {
         );
         address[] memory wd = new address[](1);
         wd[0] = address(type(uint160).max);
-        V.UpdateJournal memory want = V.UpdateJournal(
+        V.UpdateJournalV2 memory want = V.UpdateJournalV2(
             bytes32(uint256(0x0101010101010101010101010101010101010101010101010101010101010101)),
             bytes32(uint256(0x0202020202020202020202020202020202020202020202020202020202020202)),
             bytes32(uint256(0x0303030303030303030303030303030303030303030303030303030303030303)),
@@ -676,7 +683,7 @@ contract FailsafeJournalVectorTest is Test {
             500
         );
         assertEq(abi.encode(want), b);
-        V.UpdateJournal memory got = abi.decode(b, (V.UpdateJournal));
+        V.UpdateJournalV2 memory got = abi.decode(b, (V.UpdateJournalV2));
         assertEq(got.woundDown[0], address(type(uint160).max));
         assertEq(got.mintStoppedBlock, 500);
         assertEq(got.claimAccCount, 3);
@@ -685,11 +692,11 @@ contract FailsafeJournalVectorTest is Test {
 
 /// Nothing gives the admin or the freezer a way to pay out, and nothing undoes the wind-down.
 contract FailsafeAdminTest is FailsafeBase {
-    /// 0 admin, 1 freezer or admin, 2 pending admin, 3 anyone. BridgeVault's 22 plus the four
-    /// failsafe functions; the ABI walk below fails on any function not listed here.
+    /// 0 admin, 1 freezer or admin, 2 pending admin, 3 anyone. Merged BridgeVault's 23
+    /// state-changing functions; the ABI walk below fails on any function not listed here.
     function _stateChanging() internal pure returns (string[] memory s, uint8[] memory rule) {
-        s = new string[](26);
-        rule = new uint8[](26);
+        s = new string[](23);
+        rule = new uint8[](23);
         (s[0], rule[0]) = ("registerToken(address,uint8,uint256[],uint256[],uint256[],uint64)", 0);
         (s[1], rule[1]) = ("deregisterToken(address)", 0);
         (s[2], rule[2]) = ("addDenomination(address,uint256,uint256,uint256)", 0);
@@ -699,33 +706,30 @@ contract FailsafeAdminTest is FailsafeBase {
         (s[6], rule[6]) = ("setGlobalCaps(uint64,uint256,uint256)", 0);
         (s[7], rule[7]) = ("setCapWeight(address,uint256)", 0);
         (s[8], rule[8]) = ("setReleaseDelay(address,uint64)", 0);
-        (s[9], rule[9]) = ("unfreeze(address,bool,bool)", 0);
-        (s[10], rule[10]) = ("unfreezeAll(bool,bool)", 0);
-        (s[11], rule[11]) = ("proposeAdmin(address)", 0);
-        (s[12], rule[12]) = ("setFreezer(address)", 0);
-        (s[13], rule[13]) = ("setFeeRecipient(address)", 0);
-        (s[14], rule[14]) = ("freeze(address,bool,bool)", 1);
-        (s[15], rule[15]) = ("freezeAll(bool,bool)", 1);
+        (s[9], rule[9]) = ("schedule(uint8,bytes)", 0);
+        (s[10], rule[10]) = ("execute(uint8,bytes)", 0);
+        (s[11], rule[11]) = ("windDown()", 0);
+        (s[12], rule[12]) = ("freeze(address,bool,bool)", 1);
+        (s[13], rule[13]) = ("freezeAll(bool,bool)", 1);
+        (s[14], rule[14]) = ("freezeReclaims()", 1);
+        (s[15], rule[15]) = ("cancel(bytes32)", 1);
         (s[16], rule[16]) = ("acceptAdmin()", 2);
         (s[17], rule[17]) = ("deposit(address,uint32,bytes32)", 3);
         (s[18], rule[18]) = ("depositETH(uint32,bytes32)", 3);
         (s[19], rule[19]) = ("update(bytes,bytes)", 3);
         (s[20], rule[20]) = ("release(bytes,bytes32,bytes32,address,uint32,address,address,uint256)", 3);
-        (s[21], rule[21]) = ("withdrawFees(address)", 3);
-        (s[22], rule[22]) = ("windDown()", 0);
-        (s[23], rule[23]) = ("unfreezeReclaims()", 0);
-        (s[24], rule[24]) = ("freezeReclaims()", 1);
-        (s[25], rule[25]) = ("reclaim(bytes,bytes32,bytes32,address,uint32,address,address,uint256)", 3);
+        (s[21], rule[21]) = ("reclaim(bytes,bytes32,bytes32,address,uint32,address,address,uint256)", 3);
+        (s[22], rule[22]) = ("withdrawFees(address)", 3);
     }
 
-    /// Every admin and freezer function with valid arguments, in an order where each succeeds:
-    /// the three freezer calls first (made by the freezer), `setFreezer` last. `windDown` (index
-    /// 7) is the only call expected to fail: a second wind-down.
+    /// Direct admin and freezer calls in an order where each succeeds: the three freezer calls
+    /// first (made by the freezer). `windDown` (index 7) is the only call expected to fail: a
+    /// second wind-down. Timelocked actions are exercised via schedule/execute right after.
     uint256 constant N_FREEZER = 3;
     uint256 constant I_WINDDOWN = 7;
 
     function _privileged() internal returns (bytes[] memory c) {
-        c = new bytes[](20);
+        c = new bytes[](13);
         uint256[] memory two = new uint256[](2);
         uint256[][] memory menu = new uint256[][](2);
         menu[0] = new uint256[](0);
@@ -744,18 +748,11 @@ contract FailsafeAdminTest is FailsafeBase {
         c[9] = abi.encodeCall(V.setGlobalCaps, (1 days, 1, 1));
         c[10] = abi.encodeCall(V.setCapWeight, (address(usdc), 1e18));
         c[11] = abi.encodeCall(V.setReleaseDelay, (address(usdc), 365 days));
-        c[12] = abi.encodeCall(V.unfreeze, (address(usdc), true, true));
-        c[13] = abi.encodeCall(V.unfreezeAll, (true, true));
-        c[14] = abi.encodeCall(V.unfreezeReclaims, ());
-        c[15] = abi.encodeCall(V.proposeAdmin, (alice));
-        c[16] = abi.encodeCall(V.setFeeRecipient, (admin));
-        c[17] = abi.encodeCall(V.deregisterToken, (address(usdc)));
-        c[18] = abi.encodeCall(V.withdrawFees, (address(usdc)));
-        c[19] = abi.encodeCall(V.setFreezer, (admin));
+        c[12] = abi.encodeCall(V.deregisterToken, (address(usdc)));
     }
 
     function test_AbiHasNoOtherStateChangingFunction() public view {
-        string memory json = vm.readFile("out/BridgeVaultFailsafe.sol/BridgeVaultFailsafe.json");
+        string memory json = vm.readFile("out/BridgeVault.sol/BridgeVault.json");
         (string[] memory known,) = _stateChanging();
         bool[] memory seen = new bool[](known.length);
         uint256 mutating;
@@ -815,19 +812,26 @@ contract FailsafeAdminTest is FailsafeBase {
             assertEq(v.finalState(), fs);
             assertEq(v.mintStoppedBlock(), sb);
         }
+        // Also run every timelocked action (proposeAdmin, setFeeRecipient, withdrawFees, setFreezer, unfreezes, cap removal)
+        _execAsAdmin(V.Action.ProposeAdmin, abi.encode(alice));
+        _execAsAdmin(V.Action.SetFeeRecipient, abi.encode(admin));
+        vm.prank(admin);
+        v.withdrawFees(address(usdc));
+        _execAsAdmin(V.Action.SetFreezer, abi.encode(admin));
+        assertEq(_principal(), principal, "principal moved");
+        assertEq(v.windDownAt(), wAt);
+        assertEq(v.finalState(), fs);
+        assertEq(v.mintStoppedBlock(), sb);
         assertEq(usdc.balanceOf(admin), fees, "the admin got exactly the accrued deposit fees (as fee recipient), no principal");
         assertEq(usdc.balanceOf(freezer), 0);
-        vm.prank(admin);
-        v.unfreezeAll(true, true);
+        _execAsAdmin(V.Action.UnfreezeAll, abi.encode(true, true));
         vm.expectRevert(V.IsWoundDown.selector);
         _deposit(0, keccak256("again"));
-        // undo the liveness settings the calls above made, then both depositors reclaim
-        vm.startPrank(admin);
-        v.unfreezeReclaims();
-        v.unfreeze(address(usdc), true, true);
-        v.setCaps(address(usdc), 0, 0, 0);
-        v.setGlobalCaps(0, 0, 0);
-        vm.stopPrank();
+        // undo the liveness settings the calls above made (via timelock), then both depositors reclaim
+        _execAsAdmin(V.Action.UnfreezeReclaims, "");
+        _execAsAdmin(V.Action.Unfreeze, abi.encode(address(usdc), true, true));
+        _execAsAdmin(V.Action.SetCaps, abi.encode(address(usdc), uint64(0), uint256(0), uint256(0)));
+        _execAsAdmin(V.Action.SetGlobalCaps, abi.encode(uint64(0), uint256(0), uint256(0)));
         _reclaim(root, keccak256("nf0"), 0, 100e6, makeAddr("d0"));
         _reclaim(root, keccak256("nf2"), 0, 100e6, makeAddr("d2"));
         assertEq(usdc.balanceOf(makeAddr("d0")), 100e6);

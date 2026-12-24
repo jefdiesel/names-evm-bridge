@@ -213,6 +213,8 @@ esac
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
     let mut cfg = Config::default();
     cfg.deployment = config::sepolia_demo_v2();
+    // These tests exercise the fake-CLI Names-mode setup (no live LEZ RPC on 127.0.0.1:3250).
+    cfg.deployment.lez_rpc.clear();
     assert!(cfg.names_wallet(), "Names Wallet mode is the default");
     cfg.cli = Some(program.display().to_string());
     cfg.wallet_dir = Some(wallet.display().to_string());
@@ -309,7 +311,7 @@ fn a_deposit_request_takes_the_wallets_value_and_keeps_only_its_index() {
     assert_eq!(r["derivation"]["index"], 1, "{r}");
     assert_eq!(r["commitment"], hex0x(&commitment_of(1)));
     let k1 = util::to_hex(&value("RFP022/deposit", &ctx_hex(100_000_000), "RFP022/ck", 1));
-    let stored = b.store().load();
+    let stored = b.store().load().unwrap();
     assert_eq!(stored["deposits"][0]["key_index"], 1);
     assert!(stored["deposits"][0].get("secret").is_none(), "{stored}");
     for text in [r.to_string(), stored.to_string(), std::fs::read_to_string(root.join("tmp/argv.log")).unwrap_or_default()] {
@@ -453,6 +455,8 @@ fn a_burn_is_built_from_the_wallets_exit_value_and_proposed_only_where_it_can_be
     connected(&w);
     w.borrow_mut().sources.push(TP.into());
     let (mut b, root) = bridge("redeem", vec![]);
+    let lez = std::sync::Arc::new(BurnLez::for_deployment(&b.cfg.deployment, 10));
+    b.relayed.rpc_override = Some(lez);
     let to = "0x00000000000000000000000000000000000000be";
     let first = ok(&b.plan_redeem("dUSDC".into(), "100".into(), to.into(), "0".into()));
     assert_eq!(first["needs"], "secret");
@@ -468,14 +472,14 @@ fn a_burn_is_built_from_the_wallets_exit_value_and_proposed_only_where_it_can_be
     let k = value("RFP022/exit", &ctx, "RFP022/ek", 0);
     assert_eq!(plan["pieces"][0]["exit_commitment"], hex0x(&wallet::exit_commitment(&k, &dest, &usdc, 100_000_000, 0, &cfg)));
     assert!(!plan.to_string().contains(&util::to_hex(&k)));
-    // The demo vault can never release: the call is built (to show it) and not proposed.
+    // The demo vault can never release: the call is built natively (to show it) and not proposed.
     let built = ok(&b.redeem(plan["id"].as_str().unwrap().into(), json!({ "confirm_weaker": true }).to_string()));
     assert_eq!(built["proposed"], false, "{built}");
     assert_eq!(built["call"]["declared"]["debits"][0]["amount"], "100000000");
+    assert_eq!(built["call"]["message_bytes"], 145);
     assert!(asked("propose_private_call").is_empty());
-    let argv = std::fs::read_to_string(root.join("tmp/argv.log")).unwrap();
-    let line = argv.lines().find(|l| l.contains(" burn ")).unwrap();
-    assert!(line.contains("--json burn") && line.contains("--exit 0x") && line.contains("--emit-call") && !line.contains("--secret"), "{line}");
+    let argv = std::fs::read_to_string(root.join("tmp/argv.log")).unwrap_or_default();
+    assert!(!argv.lines().any(|l| l.contains(" burn ")), "Names-mode burn must not invoke the CLI: {argv}");
     // Where exits can be released, the piece is proposed and its index is used up.
     if let Some((_, reg)) = b.registry_cache.as_mut() {
         reg["vault"]["exits_possible"] = Value::from(true);
@@ -486,7 +490,7 @@ fn a_burn_is_built_from_the_wallets_exit_value_and_proposed_only_where_it_can_be
     let p = asked("propose_private_call");
     assert_eq!(p.len(), 1);
     assert!(p[0][2].as_str().unwrap().starts_with("Redeem 100 dUSDC"));
-    let st = b.wstate();
+    let st = b.wstate().unwrap();
     assert_eq!(st["exit_next"].as_object().unwrap().values().next().unwrap(), 1);
     // The next plan takes index 1.
     let plan3 = ok(&b.plan_redeem("dUSDC".into(), "100".into(), to.into(), "0".into()));
@@ -522,7 +526,26 @@ fn recovery_reads_batches_past_the_gap() {
     });
     assert_eq!(calls.get(&format!("{}:64", ctx_hex(100_000_000))), Some(&1), "{calls:?}");
     assert!(!calls.contains_key(&format!("{}:128", ctx_hex(100_000_000))));
-    assert_eq!(r["exits"]["available"], false);
+    assert_eq!(r["exits"]["available"], true);
+    assert_eq!(r["exits"]["method"], "recover_exits");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn recovery_sets_denom_text_stage_and_scans_past_64_when_gap_exceeds_batch() {
+    let w = Rc::new(RefCell::new(Wallet::default()));
+    install(w.clone());
+    connected(&w);
+    w.borrow_mut().secret_grants.insert("RFP022/deposit".into());
+    // Index 70 only (0..63 empty), with gap 100: scan must continue past 64 and populate
+    // denom_text and stage on the recovered row (R6).
+    let (mut b, root) = bridge("recover-r6", vec![deposit_log(&commitment_of(70), 5, 0)]);
+    let r = ok(&b.recover(V.into(), "100".into()));
+    let found = r["found"].as_array().unwrap();
+    assert_eq!(found.len(), 1, "{r}");
+    assert_eq!(found[0]["key_index"], 70);
+    assert_eq!(found[0]["denom_text"], "100", "{found:?}");
+    assert!(matches!(found[0]["stage"].as_str(), Some("waiting" | "claimable" | "finalized" | "included" | "claimed")), "{found:?}");
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -540,12 +563,12 @@ fn a_busy_wallet_is_asked_again_for_secrets_and_accounts() {
     let r = ok(&b.make_deposit_request("dUSDC".into(), "0".into(), V.into()));
     assert_eq!(r["commitment"], hex0x(&commitment_of(0)), "{r}");
     assert_eq!(asked("app_secret").len(), 3);
-    assert_eq!(b.store().load()["deposits"].as_array().unwrap().len(), 1);
+    assert_eq!(b.store().load().unwrap()["deposits"].as_array().unwrap().len(), 1);
     // Busy past the cap: the busy words, nothing stored.
     stand_in::handle("app_secret", |_| stand_in::busy());
     let e = err(&b.make_deposit_request("dUSDC".into(), "0".into(), V.into()));
     assert!(e.contains("Names Wallet is busy; nothing was sent; try again") && !e.contains("install"), "{e}");
-    assert_eq!(b.store().load()["deposits"].as_array().unwrap().len(), 1);
+    assert_eq!(b.store().load().unwrap()["deposits"].as_array().unwrap().len(), 1);
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -779,7 +802,7 @@ fn a_public_account_receives_with_the_not_private_notice() {
     assert_eq!(r["compare"]["words_text"], crate::compare::words_text(&c));
     assert_eq!(r["derivation"]["account"], format!("Public/{P}"));
     assert!(r["not_private"]["text"].as_str().unwrap().starts_with(crate::relayed::PRIVACY_LINE));
-    let stored = b.store().load();
+    let stored = b.store().load().unwrap();
     assert_eq!((stored["deposits"][0]["account"].as_str(), stored["deposits"][0]["account_kind"].as_str()), (Some(P), Some("public")));
     assert!(stored["deposits"][0].get("secret").is_none());
     assert!(!r.to_string().contains(&util::to_hex(&k)), "no key in the reply");
@@ -910,5 +933,701 @@ fn with_grant_add_account_the_wallet_is_asked_to_add_the_account() {
     let _ = std::fs::remove_dir_all(r6);
     for r in [r1, r2, r3, r4, r5] {
         let _ = std::fs::remove_dir_all(r);
+    }
+}
+
+#[test]
+fn names_deposit_request_returns_reading_mid_scan_then_finishes() {
+    struct SlowVault {
+        inner: Vault,
+        finalized: u64,
+        latest: u64,
+        delay: std::sync::Arc<std::sync::Mutex<std::time::Duration>>,
+    }
+    impl EthSource for SlowVault {
+        fn describe(&self) -> String { "slow-vault".into() }
+        fn call(&self, to: &[u8; 20], data: &[u8]) -> Result<Vec<u8>, String> { self.inner.call(to, data) }
+        fn block(&self, tag: &str) -> Result<eth::BlockInfo, String> {
+            match tag {
+                "finalized" => Ok(eth::BlockInfo { number: self.finalized, hash: format!("0x{}", "11".repeat(32)), timestamp: 1_794_600_000 }),
+                "latest" => Ok(eth::BlockInfo { number: self.latest, hash: format!("0x{}", "22".repeat(32)), timestamp: 1_794_600_100 }),
+                _ => self.inner.block(tag),
+            }
+        }
+        fn block_by_hash(&self, h: &str) -> Result<Option<eth::BlockInfo>, String> { self.inner.block_by_hash(h) }
+        fn logs(&self, a: &[u8; 20], t: &[u8; 32], f: u64, to: u64) -> Result<Vec<Value>, String> {
+            let d = *self.delay.lock().unwrap();
+            if !d.is_zero() {
+                std::thread::sleep(d);
+            }
+            if to - f + 1 > 10 {
+                return Err("mock refused eth_getLogs: maximum 10 blocks".into());
+            }
+            self.inner.logs(a, t, f, to)
+        }
+        fn code_len(&self, a: &[u8; 20]) -> Result<usize, String> { self.inner.code_len(a) }
+        fn chain_id(&self) -> Result<u64, String> { self.inner.chain_id() }
+    }
+
+    let w = Rc::new(RefCell::new(Wallet::default()));
+    install(w.clone());
+    connected(&w);
+    w.borrow_mut().secret_grants.insert("RFP022/deposit".into());
+    let (mut b, root) = bridge("r3-names-dep-reading", vec![]);
+    let start = b.cfg.deployment.vault_create_block;
+    let finalized = start + 500;
+    let latest = finalized + 10;
+    let delay = std::sync::Arc::new(std::sync::Mutex::new(std::time::Duration::from_millis(20)));
+    b.eth_override = Some(Box::new(SlowVault {
+        inner: Vault { replay: crate::tests::replay(), extra: vec![] },
+        finalized,
+        latest,
+        delay: delay.clone(),
+    }));
+    b.relayed.log_reader.budget_override = Some(std::time::Duration::from_millis(15));
+
+    let first = ok(&b.make_deposit_request("dUSDC".into(), "0".into(), V.into()));
+    assert!(first["reading"].is_object(), "expected reading progress, got: {first}");
+    assert!(first["commitment"].is_null(), "must not return commitment while mid-scan: {first}");
+
+    *delay.lock().unwrap() = std::time::Duration::ZERO;
+    b.relayed.log_reader.budget_override = Some(std::time::Duration::from_secs(8));
+    let second = ok(&b.make_deposit_request("dUSDC".into(), "0".into(), V.into()));
+    assert!(second.get("reading").is_none(), "finished call must not carry reading: {second}");
+    assert!(second["commitment"].is_string(), "expected deposit request on retry: {second}");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn wallet_connect_and_check_now_clear_cooldown_while_timer_polls_do_not() {
+    let w = Rc::new(RefCell::new(Wallet::default()));
+    install(w.clone());
+    let (mut b, root) = bridge("r5-poll-vs-check-now", vec![]);
+
+    // Put the wallet in unreachable cooldown via wallet_status.
+    stand_in::script("granted_accounts", vec![Value::from(stand_in::UNREACHABLE)]);
+    assert!(err(&b.wallet_status()).contains("isn't reachable"));
+    let count_after_first = stand_in::asked().len();
+    // A second wallet_status immediately hits the 30 s cooldown (no new raw call).
+    assert!(err(&b.wallet_status()).contains("isn't reachable"));
+    assert_eq!(stand_in::asked().len(), count_after_first);
+
+    // Repeated 2.5 s timer polls (`wallet_request`) within 30 s must NOT clear the cooldown or
+    // make any new raw call.
+    w.borrow_mut().status.insert("acc-1".into(), json!({ "request": "acc-1", "kind": "connect", "state": "pending" }));
+    for _ in 0..5 {
+        stand_in::advance_ms(2_500);
+        assert!(err(&b.wallet_request("acc-1".into())).contains("isn't reachable"));
+    }
+    assert_eq!(stand_in::asked().len(), count_after_first, "timer polls must not make a new raw call within 30 s");
+
+    // Manual "Check now" (`wallet_request_now`) clears the cooldown and makes one new raw call.
+    let req = ok(&b.wallet_request_now("acc-1".into()));
+    assert_eq!(req["state"], "pending");
+    assert_eq!(stand_in::asked().len(), count_after_first + 1);
+
+    // If "Check now" itself sees an absent wallet (`object_unavailable`), the cooldown is re-armed
+    // and subsequent timer polls again make no raw calls within 30 s.
+    stand_in::script("request_status", vec![stand_in::transport_err(r#"{"code":"object_unavailable","message":"x","origin":"names"}"#)]);
+    assert!(err(&b.wallet_request_now("acc-1".into())).contains("isn't reachable"));
+    let count_after_failed_check = stand_in::asked().len();
+    assert_eq!(count_after_failed_check, count_after_first + 2);
+    stand_in::advance_ms(2_500);
+    assert!(err(&b.wallet_request("acc-1".into())).contains("isn't reachable"));
+    stand_in::advance_ms(2_500);
+    assert!(err(&b.wallet_request("acc-1".into())).contains("isn't reachable"));
+    assert_eq!(stand_in::asked().len(), count_after_failed_check);
+
+    // Connect in Settings (`wallet_connect`) clears the cooldown and makes one new raw call.
+    let conn = ok(&b.wallet_connect());
+    assert_eq!(conn["request"], "acc-1");
+    assert_eq!(stand_in::asked().len(), count_after_failed_check + 1);
+
+    // After Connect succeeded (and after any 30 s expiry), a timer poll reaches the wallet again.
+    let req2 = ok(&b.wallet_request("acc-1".into()));
+    assert_eq!(req2["state"], "pending");
+    assert_eq!(stand_in::asked().len(), count_after_failed_check + 2);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+// ── Round 6: native private burn, checks, and per-deployment LEZ block cache ─
+
+struct BurnLezState {
+    config_account: String,
+    bridge_program: String,
+    config_bytes: Vec<u8>,
+    tip: u64,
+    blocks: HashMap<u64, Vec<u8>>,
+    fail_at: Option<u64>,
+    ranges: Vec<(u64, u64)>,
+}
+
+struct BurnLez(std::sync::Mutex<BurnLezState>);
+
+fn encode_bridge_config(d: &config::Deployment, global_burn_frozen: bool, token_burn_frozen: &[bool], custom_denoms: Option<&[Vec<u128>]>) -> Vec<u8> {
+    let mut b = Vec::new();
+    b.extend(util::hex32(&d.cfg_id).unwrap());
+    b.extend(d.vault);
+    b.extend(d.chain_id.to_le_bytes());
+    b.extend([0u8; 32]); // lez_chain_id
+    b.extend([0u8; 32]); // zone_id
+    b.extend(util::lez_account(&d.token_program).unwrap());
+    b.extend([7u8; 32]); // admin
+    b.push(0); // pending_admin = None
+    b.extend([7u8; 32]); // freezer
+    b.extend([7u8; 32]); // attestor
+    b.push(0); // mint_frozen
+    b.push(u8::from(global_burn_frozen));
+    b.extend((d.tokens.len() as u32).to_le_bytes());
+    for (idx, tok) in d.tokens.iter().enumerate() {
+        b.extend(tok.eth_token);
+        b.extend(util::lez_account(&tok.definition).unwrap());
+        b.push(tok.decimals);
+        let denoms: Vec<u128> = match custom_denoms.and_then(|c| c.get(idx)) {
+            Some(list) => list.clone(),
+            None if !tok.denoms.is_empty() => tok.denoms.clone(),
+            None if tok.decimals == 6 => vec![100_000_000, 1_000_000_000, 10_000_000_000],
+            None => vec![10_000_000_000_000_000, 100_000_000_000_000_000, 1_000_000_000_000_000_000],
+        };
+        b.extend((denoms.len() as u32).to_le_bytes());
+        for &v in &denoms {
+            b.extend(v.to_le_bytes());
+        }
+        b.extend((denoms.len() as u32).to_le_bytes());
+        for _ in &denoms {
+            b.extend(0u64.to_le_bytes()); // claims
+        }
+        b.extend((denoms.len() as u32).to_le_bytes());
+        for _ in &denoms {
+            b.extend(0u64.to_le_bytes()); // burns
+        }
+        b.extend(0u128.to_le_bytes()); // claimed_value
+        b.extend(0u128.to_le_bytes()); // burned_value
+        b.push(1); // registered
+        b.push(0); // mint_frozen
+        b.push(u8::from(token_burn_frozen.get(idx).copied().unwrap_or(false)));
+    }
+    b.push(0); // root_source = stand-in
+    b.extend(20_000_000u128.to_le_bytes()); // sponsor_amount
+    b
+}
+
+impl BurnLez {
+    fn for_deployment(d: &config::Deployment, tip: u64) -> Self {
+        let bridge_bytes = util::lez_account(&d.bridge_program).unwrap();
+        let config_pda = lez::b58(&lez::pda(&bridge_bytes, &lez::CONFIG_SEED));
+        let config_bytes = encode_bridge_config(d, false, &[], None);
+        BurnLez(std::sync::Mutex::new(BurnLezState {
+            config_account: config_pda,
+            bridge_program: d.bridge_program.clone(),
+            config_bytes,
+            tip,
+            blocks: HashMap::new(),
+            fail_at: None,
+            ranges: Vec::new(),
+        }))
+    }
+}
+
+impl lez::LezRpc for BurnLez {
+    fn describe(&self) -> String {
+        "burn-lez-mock".into()
+    }
+    fn call(&self, method: &str, params: Value) -> Result<Value, lez::Problem> {
+        let mut s = self.0.lock().unwrap();
+        match method {
+            "getAccount" => {
+                let id = params[0].as_str().unwrap_or_default();
+                if id == s.config_account {
+                    let bytes: Vec<Value> = s.config_bytes.iter().map(|b| json!(b)).collect();
+                    let bp = s.bridge_program.clone();
+                    Ok(json!({ "nonce": 0, "data": { "actor_states": { bp: bytes } } }))
+                } else {
+                    Ok(Value::Null)
+                }
+            }
+            "getLastBlockId" => Ok(json!(s.tip)),
+            "getBlockRange" => {
+                let a = params[0].as_u64().unwrap();
+                let b = params[1].as_u64().unwrap();
+                assert!(b >= a && b - a < lez::MAX_RANGE);
+                s.ranges.push((a, b));
+                if s.fail_at.is_some_and(|at| a <= at && at <= b) {
+                    return Err(lez::Problem::new("unreachable", "simulated RPC error mid-sync".to_owned()));
+                }
+                let list: Vec<Value> = (a..=b)
+                    .map(|i| {
+                        let raw = s.blocks.get(&i).cloned().unwrap_or_else(|| vec![0x01, 0x02]);
+                        Value::from(raw.into_iter().map(|x| json!(x)).collect::<Vec<_>>())
+                    })
+                    .collect();
+                Ok(Value::Array(list))
+            }
+            other => Err(lez::Problem::new("refused", format!("unexpected LEZ method {other}"))),
+        }
+    }
+}
+
+/// Names-mode setup with NO developer CLI configured (`cfg.cli = None`) and exits enabled,
+/// backed by a mock LEZ RPC and stand-in Names Wallet.
+fn native_redeem_bridge(name: &str, tip: u64) -> (Bridge, std::sync::Arc<BurnLez>, Rc<RefCell<Wallet>>, PathBuf) {
+    let w = Rc::new(RefCell::new(Wallet::default()));
+    install(w.clone());
+    connected(&w);
+    w.borrow_mut().sources.push(TP.into());
+    w.borrow_mut().secret_grants.insert("RFP022/exit".into());
+    let (mut b, root) = bridge(name, vec![]);
+    // No developer CLI at all!
+    b.cfg.cli = None;
+    b.cfg.deployment.release = "proof".into();
+    b.cfg.deployment.bridge = json!({ "genesis_lez_block": 100 });
+    let lez = std::sync::Arc::new(BurnLez::for_deployment(&b.cfg.deployment, tip));
+    b.relayed.rpc_override = Some(lez.clone());
+    // Seed registry cache with exits_possible = true (reads from Sepolia replay + mock LEZ).
+    let _ = b.registry_now().unwrap();
+    if let Some((_, reg)) = b.registry_cache.as_mut() {
+        reg["vault"]["exits_possible"] = Value::from(true);
+    }
+    (b, lez, w, root)
+}
+
+fn exit_e_for(to: &str, denom: u128, index: u64) -> [u8; 32] {
+    let cfg = util::hex32(CFG).unwrap();
+    let usdc = util::eth_address(USDC).unwrap();
+    let dest = util::eth_address(to).unwrap();
+    let ctx = util::to_hex(&wallet::exit_context(&cfg, &usdc, denom, &dest, 0));
+    let k = value("RFP022/exit", &ctx, "RFP022/ek", index);
+    wallet::exit_commitment(&k, &dest, &usdc, denom, 0, &cfg)
+}
+
+fn block_with_pda_and_commitments(d: &config::Deployment, commitments: &[[u8; 32]]) -> Vec<u8> {
+    let bridge = util::lez_account(&d.bridge_program).unwrap();
+    let pda = lez::pda(&bridge, &lez::CONFIG_SEED);
+    let mut raw = vec![0x42; 16];
+    raw.extend_from_slice(&pda);
+    for c in commitments {
+        raw.extend_from_slice(c);
+    }
+    raw
+}
+
+#[test]
+fn native_names_redeem_without_cli_proposes_the_exact_builder_call() {
+    let (mut b, _lez, _w, root) = native_redeem_bridge("r6-no-cli", 120);
+    assert!(b.cfg.cli.is_none());
+    let to = "0x00000000000000000000000000000000000000be";
+    let plan = ok(&b.plan_redeem("dUSDC".into(), "100".into(), to.into(), "0".into()));
+    let job = ok(&b.redeem(plan["id"].as_str().unwrap().into(), json!({ "confirm_weaker": true }).to_string()));
+    assert_eq!(job["wallet"], "names", "{job}");
+
+    let proposals = asked("propose_private_call");
+    assert_eq!(proposals.len(), 1);
+    assert_eq!(proposals[0][0], format!("Private/{V}"));
+    let proposed_call: Value = serde_json::from_str(proposals[0][1].as_str().unwrap()).unwrap();
+
+    let d = &b.cfg.deployment;
+    let tp = util::lez_account(&d.token_program).unwrap();
+    let def = util::lez_account(&d.token("dUSDC").unwrap().definition).unwrap();
+    let bp = util::lez_account(&d.bridge_program).unwrap();
+    let e = util::hex32(plan["pieces"][0]["exit_commitment"].as_str().unwrap()).unwrap();
+    let expected = crate::sendback::private_burn_call(&tp, &def, &bp, 100_000_000, &e, config::DEFAULT_MAX_FEE);
+    assert_eq!(proposed_call, expected);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn native_names_redeem_refuses_wrong_denom_global_freeze_token_freeze_and_already_burned_e() {
+    let to = "0x00000000000000000000000000000000000000be";
+
+    // 1. Wrong denomination (piece amount not registered on-chain).
+    let (mut b, lez, _w, root) = native_redeem_bridge("r6-refuse-denom", 120);
+    let plan = ok(&b.plan_redeem("dUSDC".into(), "100".into(), to.into(), "0".into()));
+    {
+        // On-chain config only allows 1,000 and 10,000 dUSDC (not 100 dUSDC).
+        let cfg = encode_bridge_config(&b.cfg.deployment, false, &[], Some(&[vec![1_000_000_000, 10_000_000_000], vec![10_000_000_000_000_000]]));
+        lez.0.lock().unwrap().config_bytes = cfg;
+    }
+    let e_msg = err(&b.redeem(plan["id"].as_str().unwrap().into(), json!({ "confirm_weaker": true }).to_string()));
+    assert!(e_msg.contains("not one of dUSDC's registered denominations"), "{e_msg}");
+    assert!(asked("propose_private_call").is_empty());
+    let _ = std::fs::remove_dir_all(root);
+
+    // 2. Global burn_frozen.
+    let (mut b, lez, _w, root) = native_redeem_bridge("r6-refuse-global-freeze", 120);
+    let plan = ok(&b.plan_redeem("dUSDC".into(), "100".into(), to.into(), "0".into()));
+    lez.0.lock().unwrap().config_bytes = encode_bridge_config(&b.cfg.deployment, true, &[], None);
+    let e_msg = err(&b.redeem(plan["id"].as_str().unwrap().into(), json!({ "confirm_weaker": true }).to_string()));
+    assert!(e_msg.contains("Burning is frozen on this bridge"), "{e_msg}");
+    assert!(asked("propose_private_call").is_empty());
+    let _ = std::fs::remove_dir_all(root);
+
+    // 3. Per-token burn_frozen (dUSDC frozen, ETH not frozen).
+    let (mut b, lez, _w, root) = native_redeem_bridge("r6-refuse-token-freeze", 120);
+    let plan = ok(&b.plan_redeem("dUSDC".into(), "100".into(), to.into(), "0".into()));
+    lez.0.lock().unwrap().config_bytes = encode_bridge_config(&b.cfg.deployment, false, &[true, false], None);
+    let e_msg = err(&b.redeem(plan["id"].as_str().unwrap().into(), json!({ "confirm_weaker": true }).to_string()));
+    assert!(e_msg.contains("Burning is frozen for dUSDC"), "{e_msg}");
+    assert!(asked("propose_private_call").is_empty());
+    let _ = std::fs::remove_dir_all(root);
+
+    // 4. E found on chain (burned between planning and redeeming).
+    let (mut b, lez, _w, root) = native_redeem_bridge("r6-refuse-e-found", 120);
+    let plan = ok(&b.plan_redeem("dUSDC".into(), "100".into(), to.into(), "0".into()));
+    let e0 = util::hex32(plan["pieces"][0]["exit_commitment"].as_str().unwrap()).unwrap();
+    {
+        let mut s = lez.0.lock().unwrap();
+        s.tip = 125;
+        s.blocks.insert(123, block_with_pda_and_commitments(&b.cfg.deployment, &[e0]));
+    }
+    let e_msg = err(&b.redeem(plan["id"].as_str().unwrap().into(), json!({ "confirm_weaker": true }).to_string()));
+    assert!(e_msg.contains("already burned") && e_msg.contains("123"), "{e_msg}");
+    assert!(asked("propose_private_call").is_empty());
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn cached_block_from_checking_e1_still_refuses_e2_and_resumed_sync_reads_only_new_blocks() {
+    let to = "0x00000000000000000000000000000000000000be";
+    let (mut b, lez, _w, root) = native_redeem_bridge("r6-e2-cached", 150);
+
+    // Plan a 2-piece redemption (200 dUSDC = 2 x 100 dUSDC -> E1 = index 0, E2 = index 1) while chain is clean.
+    let plan = ok(&b.plan_redeem("dUSDC".into(), "200".into(), to.into(), "0".into()));
+    let pid = plan["id"].as_str().unwrap().to_owned();
+    let e1 = util::hex32(plan["pieces"][0]["exit_commitment"].as_str().unwrap()).unwrap();
+    let e2 = util::hex32(plan["pieces"][1]["exit_commitment"].as_str().unwrap()).unwrap();
+    assert_ne!(e1, e2);
+
+    // Advance tip to 180 and put E2 (NOT E1!) in block 160 alongside the bridge config PDA.
+    {
+        let mut s = lez.0.lock().unwrap();
+        s.ranges.clear();
+        s.tip = 180;
+        s.blocks.insert(160, block_with_pda_and_commitments(&b.cfg.deployment, &[e2]));
+    }
+
+    // Redeem piece 0 (E1): syncs ONLY new blocks (151..=180), caches block 160 (containing E2),
+    // sees E1 is absent, and proposes E1.
+    let job1 = ok(&b.redeem(pid.clone(), json!({ "confirm_weaker": true }).to_string()));
+    assert_eq!(job1["wallet"], "names");
+    assert_eq!(lez.0.lock().unwrap().ranges, vec![(151, 180)], "resumed sync must read only new blocks");
+    assert_eq!(asked("propose_private_call").len(), 1);
+
+    // Now redeem piece 1 (E2) with tip unchanged (180): zero new getBlockRange calls,
+    // yet E2 sitting in the already-cached block 160 MUST still be refused!
+    lez.0.lock().unwrap().ranges.clear();
+    let refused = err(&b.redeem(pid, json!({ "confirm_weaker": true }).to_string()));
+    assert!(refused.contains("already burned") && refused.contains("160"), "{refused}");
+    assert!(lez.0.lock().unwrap().ranges.is_empty(), "tip unchanged => no range reads needed");
+    assert_eq!(asked("propose_private_call").len(), 1, "E2 must not be proposed");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn restored_wallet_skips_burned_index_zero_and_plans_index_one() {
+    let to = "0x00000000000000000000000000000000000000be";
+    let (mut b, lez, _w, root) = native_redeem_bridge("r6-restored", 140);
+    // Restored wallet: empty local exit_next, while index-0's E is already on chain in block 112.
+    assert!(b.wstate().unwrap()["exit_next"].as_object().unwrap().is_empty());
+    let e0 = exit_e_for(to, 100_000_000, 0);
+    let e1 = exit_e_for(to, 100_000_000, 1);
+    lez.0.lock().unwrap().blocks.insert(112, block_with_pda_and_commitments(&b.cfg.deployment, &[e0]));
+
+    let plan = ok(&b.plan_redeem("dUSDC".into(), "100".into(), to.into(), "0".into()));
+    assert_eq!(plan["pieces"][0]["key_index"], 1, "{plan}");
+    assert_eq!(plan["pieces"][0]["exit_commitment"], hex0x(&e1));
+
+    // Redeeming that fresh index-1 plan succeeds and proposes it.
+    let job = ok(&b.redeem(plan["id"].as_str().unwrap().into(), json!({ "confirm_weaker": true }).to_string()));
+    assert_eq!(job["wallet"], "names");
+    assert_eq!(asked("propose_private_call").len(), 1);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn rpc_error_mid_sync_proposes_nothing_and_preserves_next_block() {
+    let to = "0x00000000000000000000000000000000000000be";
+    let (mut b, lez, _w, root) = native_redeem_bridge("r6-rpc-err", 120);
+    let plan = ok(&b.plan_redeem("dUSDC".into(), "100".into(), to.into(), "0".into()));
+    let pid = plan["id"].as_str().unwrap().to_owned();
+
+    // Advance tip from 120 to 420 (needs 3 ranges: 121..220, 221..320, 321..420) and fail on range 2 (at 250).
+    {
+        let mut s = lez.0.lock().unwrap();
+        s.tip = 420;
+        s.fail_at = Some(250);
+    }
+    let e_msg = err(&b.redeem(pid.clone(), json!({ "confirm_weaker": true }).to_string()));
+    assert!(e_msg.contains("simulated RPC error") && e_msg.contains("nothing was proposed"), "{e_msg}");
+    assert!(asked("propose_private_call").is_empty(), "RPC error mid-sync must propose nothing");
+
+    // Check the on-disk cache: next_block must be 221 (past 121..=220 which succeeded, NOT past 221).
+    let d = &b.cfg.deployment;
+    let pda = lez::pda(&util::lez_account(&d.bridge_program).unwrap(), &lez::CONFIG_SEED);
+    let path = crate::lez_blocks::cache_path(&b.data, &d.name, &pda);
+    let cache = crate::lez_blocks::BlockCache::load(&path, &d.name, pda, crate::lez_blocks::genesis_block(d));
+    assert_eq!(cache.next_block, 221);
+
+    // Clear the RPC error: resumed sync reads ONLY 221..=320 and 321..=420, then proposes.
+    {
+        let mut s = lez.0.lock().unwrap();
+        s.fail_at = None;
+        s.ranges.clear();
+    }
+    let job = ok(&b.redeem(pid, json!({ "confirm_weaker": true }).to_string()));
+    assert_eq!(job["wallet"], "names");
+    assert_eq!(lez.0.lock().unwrap().ranges, vec![(221, 320), (321, 420)]);
+    assert_eq!(asked("propose_private_call").len(), 1);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn plan_redeem_and_redeem_return_reading_until_cache_reaches_tip() {
+    let to = "0x00000000000000000000000000000000000000be";
+    let (mut b, lez, _w, root) = native_redeem_bridge("r6-reading", 499); // 100..=499 = 400 blocks
+    // 1000 ms budget with 500 ms pacing => 2 ranges (200 blocks) per call.
+    b.relayed.lez_blocks.budget_override_ms = Some(1_000);
+
+    let r1 = ok(&b.plan_redeem("dUSDC".into(), "100".into(), to.into(), "0".into()));
+    assert!(r1["reading"].is_object(), "expected reading progress: {r1}");
+    assert_eq!(r1["reading"]["scanned"], 200);
+    assert_eq!(r1["reading"]["total"], 400);
+    assert!(r1.get("pieces").is_none());
+
+    // Immediate back-to-back retry respects cross-call 500 ms pacing (1 more range => 300 of 400).
+    let r1b = ok(&b.plan_redeem("dUSDC".into(), "100".into(), to.into(), "0".into()));
+    assert!(r1b["reading"].is_object(), "expected paced reading progress: {r1b}");
+    assert_eq!(r1b["reading"]["scanned"], 300);
+    assert_eq!(r1b["reading"]["total"], 400);
+
+    // After the UI's 1.5 s poll pause, the next call finishes syncing to tip 499 and returns the plan.
+    stand_in::advance_ms(1_500);
+    let plan = ok(&b.plan_redeem("dUSDC".into(), "100".into(), to.into(), "0".into()));
+    assert!(plan.get("reading").is_none(), "{plan}");
+    assert_eq!(plan["pieces"][0]["key_index"], 0);
+    let pid = plan["id"].as_str().unwrap().to_owned();
+
+    // Now advance tip by 350 blocks before redeeming: first redeem returns reading (proposes nothing).
+    stand_in::advance_ms(1_500);
+    lez.0.lock().unwrap().tip = 849;
+    let r2 = ok(&b.redeem(pid.clone(), json!({ "confirm_weaker": true }).to_string()));
+    assert!(r2["reading"].is_object(), "expected reading progress on redeem: {r2}");
+    assert!(asked("propose_private_call").is_empty(), "unfinished sync must not propose");
+
+    // After the poll pause, the next redeem finishes syncing (150 remaining blocks => 2 ranges) and proposes.
+    stand_in::advance_ms(1_500);
+    let job = ok(&b.redeem(pid, json!({ "confirm_weaker": true }).to_string()));
+    assert_eq!(job["wallet"], "names");
+    assert_eq!(asked("propose_private_call").len(), 1);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn plan_redeem_and_redeem_answer_reading_while_worker_is_far_behind_then_plan_and_propose_once_done() {
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::time::{Duration, Instant};
+
+    struct GatedBurnLez {
+        inner: Arc<BurnLez>,
+        gate: (Mutex<bool>, Condvar),
+    }
+    impl lez::LezRpc for GatedBurnLez {
+        fn describe(&self) -> String {
+            "gated-burn-lez".into()
+        }
+        fn call(&self, method: &str, params: Value) -> Result<Value, lez::Problem> {
+            if method == "getBlockRange" {
+                let (m, cv) = &self.gate;
+                let mut paused = m.lock().unwrap();
+                while *paused {
+                    paused = cv.wait(paused).unwrap();
+                }
+            }
+            self.inner.call(method, params)
+        }
+    }
+
+    let to = "0x00000000000000000000000000000000000000be";
+    // genesis = 100, tip = 700 => 601 unread blocks (> 500) => background worker!
+    let (mut b, lez, _w, root) = native_redeem_bridge("r7-bg-redeem", 700);
+    let gated = Arc::new(GatedBurnLez { inner: lez.clone(), gate: (Mutex::new(true), Condvar::new()) });
+    b.relayed.rpc_override = Some(gated.clone());
+
+    // 1. plan_redeem while > 500 blocks behind starts the worker and answers `reading` immediately.
+    let r1 = ok(&b.plan_redeem("dUSDC".into(), "100".into(), to.into(), "0".into()));
+    assert!(r1["reading"].is_object(), "expected reading progress: {r1}");
+    assert!(r1.get("pieces").is_none());
+
+    // Status call answers "reading" immediately from shared state without blocking on the gate.
+    let st1 = ok(&b.lez_blocks_status());
+    assert_eq!(st1["state"], "reading");
+    assert_eq!(st1["progress"]["target_block"], 700);
+
+    // Unblock the worker and wait until it finishes.
+    {
+        let (m, cv) = &gated.gate;
+        *m.lock().unwrap() = false;
+        cv.notify_all();
+    }
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let st = ok(&b.lez_blocks_status());
+        if st["state"] == "done" {
+            assert_eq!(st["progress"]["next_block"], 701);
+            break;
+        }
+        assert_ne!(st["state"], "error", "{st}");
+        assert!(Instant::now() < deadline, "timed out waiting for worker before plan");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+
+    // Now plan_redeem succeeds and returns the plan.
+    let plan = ok(&b.plan_redeem("dUSDC".into(), "100".into(), to.into(), "0".into()));
+    assert!(plan.get("reading").is_none(), "{plan}");
+    let pid = plan["id"].as_str().unwrap().to_owned();
+
+    // 2. Advance tip by 600 blocks (701..=1300 => > 500 behind) and pause the gate again:
+    // redeem starts the worker and answers `reading` without proposing anything.
+    {
+        let (m, _) = &gated.gate;
+        *m.lock().unwrap() = true;
+    }
+    lez.0.lock().unwrap().tip = 1_300;
+    let r2 = ok(&b.redeem(pid.clone(), json!({ "confirm_weaker": true }).to_string()));
+    assert!(r2["reading"].is_object(), "expected reading progress on redeem: {r2}");
+    assert!(asked("propose_private_call").is_empty(), "far-behind redeem must not propose");
+
+    // Unblock the worker, wait until done, then redeem proposes the burn.
+    {
+        let (m, cv) = &gated.gate;
+        *m.lock().unwrap() = false;
+        cv.notify_all();
+    }
+    let deadline2 = Instant::now() + Duration::from_secs(15);
+    loop {
+        let st = ok(&b.lez_blocks_status());
+        if st["state"] == "done" {
+            assert_eq!(st["progress"]["next_block"], 1_301);
+            break;
+        }
+        assert_ne!(st["state"], "error", "{st}");
+        assert!(Instant::now() < deadline2, "timed out waiting for worker before redeem");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+
+    let job = ok(&b.redeem(pid, json!({ "confirm_weaker": true }).to_string()));
+    assert_eq!(job["wallet"], "names", "{job}");
+    assert_eq!(asked("propose_private_call").len(), 1);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn planning_and_redeeming_on_non_releasable_bridge_make_no_get_block_range_calls() {
+    let w = Rc::new(RefCell::new(Wallet::default()));
+    install(w.clone());
+    connected(&w);
+    w.borrow_mut().sources.push(TP.into());
+    w.borrow_mut().secret_grants.insert("RFP022/exit".into());
+    // Default `bridge(...)` uses `sepolia-demo-v2` whose `release` is "never" (`exits_possible == false`)
+    // and which has no `genesis_lez_block`.
+    let (mut b, root) = bridge("r7-no-release-no-scan", vec![]);
+    assert_eq!(b.cfg.deployment.release, "never");
+    let lez = std::sync::Arc::new(BurnLez::for_deployment(&b.cfg.deployment, 50_000));
+    b.relayed.rpc_override = Some(lez.clone());
+
+    let to = "0x00000000000000000000000000000000000000be";
+    let plan = ok(&b.plan_redeem("dUSDC".into(), "100".into(), to.into(), "0".into()));
+    assert_eq!(plan["exits_possible"], false);
+    assert_eq!(plan["pieces"][0]["key_index"], 0);
+    assert!(lez.0.lock().unwrap().ranges.is_empty(), "plan_redeem on non-releasable bridge must make no getBlockRange calls");
+
+    let built = ok(&b.redeem(plan["id"].as_str().unwrap().into(), json!({ "confirm_weaker": true }).to_string()));
+    assert_eq!(built["proposed"], false);
+    assert_eq!(built["call"]["message_bytes"], 145);
+    assert!(asked("propose_private_call").is_empty());
+    assert!(lez.0.lock().unwrap().ranges.is_empty(), "redeem on non-releasable bridge must make no getBlockRange calls");
+
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn names_mode_refuses_fees_over_denomination_and_u64_max_saved_counters() {
+    let to = "0x00000000000000000000000000000000000000be";
+
+    // 1. withdraw_fee + relay_fee > denom refuses cleanly with a plain message (no underflow panic).
+    {
+        let (mut b, _lez, _w, root) = native_redeem_bridge("m9-fees-over-denom", 120);
+        if let Some((_, reg)) = b.registry_cache.as_mut() {
+            let tok = reg["tokens"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|t| t["symbol"] == "dUSDC")
+                .unwrap();
+            tok["denoms"][0]["withdraw_fee"] = json!("80000000"); // 80 dUSDC
+            tok["denoms"][0]["relay_fee_menu"] = json!([{ "index": 1, "value": "30000000", "text": "30" }]); // 30 dUSDC (80 + 30 > 100)
+        }
+        let msg = err(&b.plan_redeem("dUSDC".into(), "100".into(), to.into(), "1".into()));
+        assert!(msg.contains("fees exceed"), "expected plain refusal for fees > denom, got: {msg}");
+
+        // Also when withdraw_fee alone exceeds denom (relay_index = 0).
+        if let Some((_, reg)) = b.registry_cache.as_mut() {
+            let tok = reg["tokens"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|t| t["symbol"] == "dUSDC")
+                .unwrap();
+            tok["denoms"][0]["withdraw_fee"] = json!("100000001"); // > 100 dUSDC
+        }
+        let msg2 = err(&b.plan_redeem("dUSDC".into(), "100".into(), to.into(), "0".into()));
+        assert!(msg2.contains("fees exceed"), "expected plain refusal for withdraw_fee > denom, got: {msg2}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    // 2. Saved wallet.json exit_next = u64::MAX refuses cleanly in plan_redeem (with and without cached blocks).
+    {
+        let (mut b, lez, _w, root) = native_redeem_bridge("m9-exit-next-max", 120);
+        let key = format!("exit/{V}/{}/100000000/{}/0", USDC, to);
+        let mut st = b.wstate().unwrap();
+        st["exit_next"][&key] = json!(u64::MAX);
+        b.put_wstate(&st).unwrap();
+        let msg = err(&b.plan_redeem("dUSDC".into(), "100".into(), to.into(), "0".into()));
+        assert!(msg.contains("overflowed"), "expected overflow refusal with empty cache, got: {msg}");
+
+        // Same when the LEZ block cache is non-empty (exercises the cache scan branch).
+        lez.0.lock().unwrap().blocks.insert(110, block_with_pda_and_commitments(&b.cfg.deployment, &[]));
+        let msg2 = err(&b.plan_redeem("dUSDC".into(), "100".into(), to.into(), "0".into()));
+        assert!(msg2.contains("overflowed"), "expected overflow refusal with non-empty cache, got: {msg2}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    // 3. Saved positions.json deposit key_index = u64::MAX refuses cleanly in deposit_request.
+    {
+        let w = Rc::new(RefCell::new(Wallet::default()));
+        install(w.clone());
+        connected(&w);
+        w.borrow_mut().sources.push(TP.into());
+        w.borrow_mut().secret_grants.insert("RFP022/deposit".into());
+        let (mut b, root) = bridge("m9-dep-key-max", vec![]);
+        let mut dep = store::new_deposit(USDC, "dUSDC", 0, 100_000_000, V, "private", "0x1111111111111111111111111111111111111111111111111111111111111111", "", "wallet");
+        dep["key_index"] = json!(u64::MAX);
+        b.store().put_deposit(dep).unwrap();
+        let msg = err(&b.make_deposit_request("dUSDC".into(), "0".into(), V.into()));
+        assert!(msg.contains("overflowed"), "expected overflow refusal on deposit key_index=u64::MAX, got: {msg}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    // 4. Saved positions.json redemption piece key_index = u64::MAX refuses cleanly in names_redeem before proposing.
+    {
+        let (mut b, _lez, _w, root) = native_redeem_bridge("m9-redeem-key-max", 120);
+        let plan = ok(&b.plan_redeem("dUSDC".into(), "100".into(), to.into(), "0".into()));
+        let pid = plan["id"].as_str().unwrap().to_owned();
+        let mut saved = b.store().redeem(&pid).unwrap();
+        saved["pieces"][0]["key_index"] = json!(u64::MAX);
+        b.store().put_redeem(saved).unwrap();
+        let msg = err(&b.redeem(pid, json!({ "confirm_weaker": true }).to_string()));
+        assert!(msg.contains("overflowed"), "expected overflow refusal on redeem key_index=u64::MAX, got: {msg}");
+        assert!(asked("propose_private_call").is_empty(), "must refuse before proposing");
+        let _ = std::fs::remove_dir_all(root);
     }
 }

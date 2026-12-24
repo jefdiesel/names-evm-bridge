@@ -1,0 +1,13 @@
+# RFP-021 P6: CPU and RAM of the follower, measured 2026-12-24 on a local LEZ soak chain.
+# Machine: Apple M4 (10 cores), 16 GB. Follower: lc-follower built from 4a72fd3 (lez-bridge/attest/follower),
+# run as `lc-follower run --config <file>`; for each update it runs the CLI `lez-bridge attest update-public`.
+# Method: `ps` read from outside, changing nothing in the follower. The CLI rows come from a sampler that read
+# rss, time and etime every 0.1 s and kept the highest rss and the last time and etime before the process ended,
+# so peak_rss_kb and cpu are lower bounds. The 09:32:39 row matched no update the follower applied (its applied
+# updates were at 09:13:50, 09:45:00 and 10:19:21), so it is not a send and is not counted.
+# cli columns: end_utc pid elapsed cpu peak_rss_kb children_seen
+cli 2026-12-24T09:32:39Z 26722 00:03 0:00.01 3072 1
+cli 2026-12-24T09:45:00Z 51166 00:13 0:00.41 79376 0
+cli 2026-12-24T10:19:21Z 17492 00:13 0:00.41 77808 0
+# daemon columns: read_utc etime cpu rss_kb
+daemon 2026-12-24T10:22:25Z 11:55:36 0:04.39 7984

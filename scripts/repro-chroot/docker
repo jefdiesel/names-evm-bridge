@@ -1,0 +1,522 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT OR Apache-2.0
+"""A stand-in for the docker commands scripts/repro-build.sh and risc0-build 3.0.7 use, on a Linux
+root shell where no container can run (a Colab runtime: dockerd starts, containers do not).
+
+It replays the Dockerfile risc0-build writes in a chroot of RISC Zero's guest builder image, pulled
+by digest (skopeo verifies the manifest digest and every blob; umoci unpacks the layers, whiteouts
+included). Each `docker build` starts from a fresh copy of the unpacked image, as a container does.
+What it reproduces is the build's inputs (image files, /src, env, commands); the test that it is
+faithful is that it gives the image ids the real Docker build pinned (docs/REPRODUCIBLE-BUILDS.md).
+
+  docker --version | info
+  docker pull REPO@sha256:D               (by digest only)
+  docker image inspect --format='{{json .RepoDigests}}'|'{{.Id}}' REF
+  docker tag SRC DST
+  docker build --platform=linux/amd64 --output=DIR -f DOCKERFILE CONTEXT
+  docker run --rm -v DIR:/mnt IMAGE         (risc0-groth16's CPU prover: RISC Zero's Groth16 prover image)
+
+Each build is recorded in $DSHIM_HOME/exports/<key> (the guest ELFs it exported, and the Dockerfile),
+keyed by the Dockerfile's bytes and a hash of the build context (path, exec bit, content of every file
+`COPY . .` takes). With DSHIM_REPLAY=<exports dir> nothing is built: `docker build` hands back the
+recorded ELFs for the SAME Dockerfile and the SAME source and refuses anything else, and every other
+command but --version and info is refused. That is how a host with no Docker and no root (macOS) builds
+the deploy hosts with the reproducible guests embedded; risc0-build computes the image ids itself.
+
+State in $DSHIM_HOME (default /content/dshim). Building: Linux, root, python3 stdlib, skopeo, umoci.
+Replaying: python3 only.
+"""
+import hashlib, json, os, re, shutil, subprocess, sys, time
+
+HOME = os.environ.get("DSHIM_HOME", "/content/dshim")
+STATE = os.path.join(HOME, "state.json")
+
+
+def die(msg, code=1):
+    print(f"docker-shim: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def load():
+    try:
+        return json.load(open(STATE))
+    except FileNotFoundError:
+        return {"images": {}, "tags": {}}
+
+
+def save(st):
+    os.makedirs(HOME, exist_ok=True)
+    tmp = STATE + ".tmp"
+    json.dump(st, open(tmp, "w"), indent=1)
+    os.replace(tmp, STATE)
+
+
+def split_ref(ref):
+    m = re.fullmatch(r"([a-z0-9][a-z0-9._/-]*)(?::([A-Za-z0-9._-]+))?(?:@(sha256:[0-9a-f]{64}))?", ref)
+    if not m:
+        die(f"bad reference {ref!r}")
+    return m.group(1), m.group(2), m.group(3)
+
+
+def blob(layout, digest):
+    algo, hexd = digest.split(":")
+    p = os.path.join(layout, "blobs", algo, hexd)
+    data = open(p, "rb").read()
+    if hashlib.sha256(data).hexdigest() != hexd:
+        die(f"blob {digest} does not match its digest")
+    return data
+
+
+def pull(ref):
+    repo, _tag, digest = split_ref(ref)
+    if not digest:
+        die("pull by digest only (REPO@sha256:...)")
+    st = load()
+    if digest in st["images"] and os.path.isdir(st["images"][digest]["rootfs"]):
+        print(f"docker-shim: {ref} already unpacked", file=sys.stderr)
+        return
+    hexd = digest.split(":")[1]
+    layout = os.path.join(HOME, "oci", hexd[:16])
+    bundle = os.path.join(HOME, "bundle", hexd[:16])
+    for p in (layout, bundle):
+        if os.path.exists(p):
+            shutil.rmtree(p)
+    os.makedirs(os.path.dirname(layout), exist_ok=True)
+    os.makedirs(os.path.dirname(bundle), exist_ok=True)
+    # the raw manifest (an index for a multi-arch tag) must hash to the pinned digest
+    raw = subprocess.run(["skopeo", "inspect", "--raw", f"docker://{repo}@{digest}"], check=True, capture_output=True).stdout
+    if "sha256:" + hashlib.sha256(raw).hexdigest() != digest:
+        die(f"registry manifest for {ref} does not hash to {digest}")
+    subprocess.run(["skopeo", "copy", "--override-os", "linux", "--override-arch", "amd64",
+                    f"docker://{repo}@{digest}", f"oci:{layout}:img"], check=True)
+    index = json.loads(open(os.path.join(layout, "index.json")).read())
+    mdesc = [m for m in index["manifests"] if m.get("annotations", {}).get("org.opencontainers.image.ref.name") == "img"][0]
+    manifest = json.loads(blob(layout, mdesc["digest"]))
+    config = json.loads(blob(layout, manifest["config"]["digest"]))
+    for layer in manifest["layers"]:
+        blob(layout, layer["digest"])  # every layer re-hashed here too
+    if config.get("architecture") != "amd64" or config.get("os") != "linux":
+        die(f"unpacked image is {config.get('os')}/{config.get('architecture')}, not linux/amd64")
+    # the platform manifest must be one the pinned index lists for linux/amd64
+    idx = json.loads(raw)
+    if "manifests" in idx:
+        ok = [m["digest"] for m in idx["manifests"] if m.get("platform", {}).get("architecture") == "amd64" and m.get("platform", {}).get("os") == "linux"]
+        if mdesc["digest"] not in ok:
+            die(f"manifest {mdesc['digest']} is not the index's linux/amd64 entry {ok}")
+    elif mdesc["digest"] != digest:
+        die("single-platform manifest digest differs from the pinned one")
+    subprocess.run(["umoci", "unpack", "--image", f"{layout}:img", bundle], check=True)
+    st = load()
+    st["images"][digest] = {"repo": repo, "rootfs": os.path.join(bundle, "rootfs"), "manifest": mdesc["digest"],
+                            "config_digest": manifest["config"]["digest"], "config": config.get("config", {})}
+    save(st)
+    print(f"docker-shim: pulled and unpacked {repo}@{digest} (linux/amd64 {mdesc['digest']})", file=sys.stderr)
+
+
+def resolve(ref):
+    st = load()
+    repo, tag, digest = split_ref(ref)
+    if digest:
+        return digest if digest in st["images"] else None
+    return st["tags"].get(f"{repo}:{tag or 'latest'}")
+
+
+def inspect(args):
+    fmt = None
+    rest = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a.startswith("--format="):
+            fmt = a.split("=", 1)[1]
+        elif a == "--format":
+            fmt = args[i + 1]; i += 1
+        else:
+            rest.append(a)
+        i += 1
+    fmt = (fmt or "").strip("'\"")
+    st = load()
+    for ref in rest:
+        d = resolve(ref)
+        if not d:
+            die(f"no such image: {ref}")
+        img = st["images"][d]
+        if fmt == "{{json .RepoDigests}}":
+            print(json.dumps([f"{img['repo']}@{d}"]))
+        elif fmt == "{{.Id}}":
+            print(img["config_digest"])
+        else:
+            die(f"unsupported --format {fmt!r}")
+
+
+def tag(src, dst):
+    d = resolve(src)
+    if not d:
+        die(f"no such image: {src}")
+    st = load()
+    repo, t, _ = split_ref(dst)
+    st["tags"][f"{repo}:{t or 'latest'}"] = d
+    save(st)
+
+
+def unquote_env(v, env):
+    """A Dockerfile ENV value as BuildKit reads it: double quotes, backslash escapes, $VAR."""
+    out, i, q = [], 0, None
+    while i < len(v):
+        c = v[i]
+        if q is None and c in "\"'":
+            q = c; i += 1; continue
+        if q is not None and c == q:
+            q = None; i += 1; continue
+        if c == "\\" and q != "'" and i + 1 < len(v):
+            n = v[i + 1]
+            if q is None or n in "\"\\$":
+                out.append(n); i += 2; continue
+            out.append(c); i += 1; continue
+        if c == "$" and q != "'":
+            m = re.match(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))", v[i:])
+            if m:
+                out.append(env.get(m.group(1) or m.group(2), "")); i += m.end(); continue
+        out.append(c); i += 1
+    if q is not None:
+        die(f"unterminated quote in ENV value {v!r}")
+    return "".join(out)
+
+
+def mounted_under(path):
+    path = os.path.realpath(path)
+    res = []
+    for line in open("/proc/mounts"):
+        mp = line.split()[1].encode().decode("unicode_escape")
+        if mp == path or mp.startswith(path + "/"):
+            res.append(mp)
+    return res
+
+
+def context_hash(context, names):
+    """sha256 over the files COPY . . takes (the .dockerignore names dropped at any depth), in path order:
+    path, exec bit and content hash per file; path and target per symlink."""
+    h = hashlib.sha256()
+    for d, dirs, files in os.walk(context):
+        dirs[:] = sorted(x for x in dirs if x not in names and not os.path.islink(os.path.join(d, x)))
+        entries = sorted(files + [x for x in os.listdir(d) if os.path.islink(os.path.join(d, x)) and os.path.isdir(os.path.join(d, x))])
+        for f in entries:
+            if f in names:
+                continue
+            p = os.path.join(d, f)
+            rel = os.path.relpath(p, context)
+            if os.path.islink(p):
+                h.update(f"{rel}\0l\0{os.readlink(p)}\n".encode())
+            else:
+                x = "x" if os.stat(p).st_mode & 0o111 else "-"
+                h.update(f"{rel}\0{x}\0{hashlib.sha256(open(p, 'rb').read()).hexdigest()}\n".encode())
+    return h.hexdigest()
+
+
+def export_key(dockerfile_bytes, ctx_hash):
+    return hashlib.sha256(dockerfile_bytes + b"\n--context " + ctx_hash.encode()).hexdigest()
+
+
+def record_export(key, src, meta):
+    """Keep the export's top-level files (the guest ELFs risc0-build reads) for replay on another host."""
+    d = os.path.join(HOME, "exports", key)
+    os.makedirs(d, exist_ok=True)
+    files = {}
+    for f in sorted(os.listdir(src)):
+        p = os.path.join(src, f)
+        if os.path.isfile(p) and not os.path.islink(p):
+            shutil.copy2(p, os.path.join(d, f))
+            files[f] = hashlib.sha256(open(p, "rb").read()).hexdigest()
+    meta["files"] = files
+    json.dump(meta, open(os.path.join(d, "meta.json"), "w"), indent=1)
+
+
+def replay(key, out, replay_dir):
+    d = os.path.join(replay_dir, key)
+    if not os.path.isdir(d):
+        die(f"replay: no recorded export {key} (another Dockerfile or another source than the recording run)")
+    meta = json.load(open(os.path.join(d, "meta.json")))
+    os.makedirs(out, exist_ok=True)
+    for f, want in meta["files"].items():
+        data = open(os.path.join(d, f), "rb").read()
+        if hashlib.sha256(data).hexdigest() != want:
+            die(f"replay: {key}/{f} does not match its recorded hash")
+        open(os.path.join(out, f), "wb").write(data)
+        os.chmod(os.path.join(out, f), 0o755)
+    print(f"docker-shim: REPLAYED {meta['manifest']} from {d} (recorded {meta.get('recorded', '?')}): {', '.join(meta['files'])}", file=sys.stderr)
+
+
+def build(args):
+    out = dockerfile = None
+    pos = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a.startswith("--output="):
+            out = a.split("=", 1)[1]
+        elif a.startswith("--platform="):
+            if a.split("=", 1)[1] != "linux/amd64":
+                die(f"only linux/amd64 builds: {a}")
+        elif a == "-f":
+            dockerfile = args[i + 1]; i += 1
+        else:
+            pos.append(a)
+        i += 1
+    if not (out and dockerfile and len(pos) == 1):
+        die(f"build: expected --output=DIR -f DOCKERFILE CONTEXT, got {args}")
+    context = os.path.realpath(pos[0])
+    text = open(dockerfile, encoding="utf-8").read()
+    lines = [l.strip() for l in text.replace("\r", "\n").split("\n")]
+    lines = [l for l in lines if l and not l.startswith("#")]
+    ignore_file = dockerfile + ".dockerignore"
+    if not os.path.exists(ignore_file):
+        ignore_file = os.path.join(context, ".dockerignore")
+    names = set()
+    if os.path.exists(ignore_file):
+        for pat in open(ignore_file).read().split("\n"):
+            pat = pat.strip()
+            if not pat or pat.startswith("#"):
+                continue
+            m = re.fullmatch(r"\*\*/([A-Za-z0-9._-]+)", pat)
+            if not m:
+                die(f"unsupported .dockerignore pattern {pat!r}")
+            names.add(m.group(1))
+    dbytes = open(dockerfile, "rb").read()
+    ctx = context_hash(context, names)
+    key = export_key(dbytes, ctx)
+    man = re.search(r'ENV CARGO_MANIFEST_PATH="([^"]+)"', text)
+    if os.environ.get("DSHIM_REPLAY"):
+        replay(key, out, os.environ["DSHIM_REPLAY"])
+        return
+    # stage 1
+    m = re.fullmatch(r"FROM (\S+) as build", lines[0], re.I)
+    if not m:
+        die(f"first line is not 'FROM <image> as build': {lines[0]!r}")
+    repo, _tag, digest = split_ref(m.group(1))
+    if not digest:
+        die("FROM without a pinned digest")
+    st = load()
+    if digest not in st["images"]:
+        die(f"FROM {m.group(1)}: pull it first")
+    img = st["images"][digest]
+    cfg = img["config"]
+    env = {}
+    for kv in cfg.get("Env") or []:
+        k, v = kv.split("=", 1)
+        env[k] = v
+    env.setdefault("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+    env.setdefault("HOME", "/root")
+    env["HOSTNAME"] = "buildkitsandbox"
+    if cfg.get("User") not in (None, "", "root", "0", "0:0"):
+        die(f"image user {cfg.get('User')!r}: only root images")
+    shell = cfg.get("Shell") or ["/bin/sh", "-c"]
+    workdir = cfg.get("WorkingDir") or "/"
+    work = os.path.join(HOME, "work", time.strftime("%Y%m%d-%H%M%S") + f"-{os.getpid()}")
+    root = os.path.join(work, "rootfs")
+    os.makedirs(work)
+    log = open(os.path.join(work, "build.log"), "w")
+    shutil.copy(dockerfile, os.path.join(work, "Dockerfile"))
+    subprocess.run(["cp", "-a", "--reflink=auto", img["rootfs"], root], check=True)
+    mounts = []
+    export = None
+    try:
+        for d in ("proc", "dev", "tmp", "etc"):
+            os.makedirs(os.path.join(root, d), exist_ok=True)
+        os.chmod(os.path.join(root, "tmp"), 0o1777)
+        for f in ("resolv.conf", "hosts"):
+            dst = os.path.join(root, "etc", f)
+            if os.path.lexists(dst):
+                os.remove(dst)
+            shutil.copy(f"/etc/{f}", dst)
+        if subprocess.run(["mount", "-t", "proc", "proc", os.path.join(root, "proc")]).returncode != 0:
+            subprocess.run(["mount", "--rbind", "/proc", os.path.join(root, "proc")], check=True)
+        mounts.append(os.path.join(root, "proc"))
+        devdir = os.path.join(root, "dev")
+        try:
+            for name, major, minor in (("null", 1, 3), ("zero", 1, 5), ("full", 1, 7), ("random", 1, 8), ("urandom", 1, 9), ("tty", 5, 0)):
+                p = os.path.join(devdir, name)
+                if os.path.lexists(p):
+                    os.remove(p)
+                os.mknod(p, 0o666 | 0o020000, os.makedev(major, minor))
+                os.chmod(p, 0o666)
+        except PermissionError:
+            subprocess.run(["mount", "--rbind", "/dev", devdir], check=True)
+            mounts.append(devdir)
+        stage = 1
+        for line in lines[1:]:
+            op, _, rest = line.partition(" ")
+            op = op.upper()
+            if op == "FROM":
+                m = re.fullmatch(r"scratch as export", rest, re.I)
+                if not m:
+                    die(f"unexpected second stage {line!r}")
+                stage = 2
+                continue
+            if stage == 2:
+                m = re.fullmatch(r"--from=build (\S+) /", rest) if op == "COPY" else None
+                if not m:
+                    die(f"unsupported export line {line!r}")
+                export = m.group(1)
+                continue
+            if op == "WORKDIR":
+                workdir = rest
+                os.makedirs(root + rest, exist_ok=True)
+            elif op == "COPY":
+                if rest != ". .":
+                    die(f"unsupported COPY {rest!r}")
+                dst = os.path.normpath(os.path.join(root + workdir))
+                def ign(_d, entries):
+                    return [e for e in entries if e in names]
+                shutil.copytree(context, dst, symlinks=True, ignore=ign, dirs_exist_ok=True)
+                subprocess.run(["chown", "-R", "-h", "0:0", dst], check=True)
+            elif op == "ENV":
+                m = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)=(.*)", rest, re.S)
+                if not m:
+                    die(f"unsupported ENV {rest!r}")
+                env[m.group(1)] = unquote_env(m.group(2), env)
+                print(f"ENV {m.group(1)}={env[m.group(1)]!r}", file=log, flush=True)
+            elif op == "RUN":
+                print(f"RUN {rest}", file=log, flush=True)
+                print(f"docker-shim: RUN {rest}", file=sys.stderr, flush=True)
+                pid = os.fork()
+                if pid == 0:
+                    try:
+                        os.chroot(root)
+                        os.chdir(workdir)
+                        os.umask(0o022)
+                        os.dup2(2, 1)  # never on stdout: risc0-build's caller is a cargo build script
+                        os.execve(shell[0], shell + [rest], env)
+                    except Exception as e:  # noqa
+                        print(f"docker-shim: exec failed: {e}", file=sys.stderr)
+                        os._exit(127)
+                _, status = os.waitpid(pid, 0)
+                code = os.waitstatus_to_exitcode(status)
+                if code != 0:
+                    die(f"RUN failed with {code}: {rest}")
+            else:
+                die(f"unsupported instruction {line!r}")
+        if not export:
+            die("no export stage")
+        src = os.path.normpath(root + export)
+        os.makedirs(out, exist_ok=True)
+        subprocess.run(["cp", "-a", src + "/.", out], check=True)
+        record_export(key, src, {"manifest": man.group(1) if man else "?", "from": lines[0], "context_hash": ctx,
+                                 "recorded": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "dockerfile": text})
+        print(f"docker-shim: exported {export} to {out} (recorded as {key[:16]})", file=sys.stderr)
+    finally:
+        for mp in reversed(mounts):
+            subprocess.run(["umount", "-l", mp])
+        left = mounted_under(work)
+        if left:
+            print(f"docker-shim: NOT deleting {work}: still mounted {left}", file=sys.stderr)
+        elif not os.environ.get("DSHIM_KEEP"):
+            shutil.rmtree(root, ignore_errors=True)
+
+
+def run(args):
+    """`docker run --rm -v HOST:/mnt IMAGE`, nothing more: risc0-groth16's CPU prover (prove/docker.rs) runs
+    RISC Zero's Groth16 prover image on a work folder holding input.json and reads back proof.json. IMAGE must
+    have been pulled by digest and tagged to the name risc0 uses. The image's entrypoint and command run as root
+    in a chroot of a fresh copy of the image, HOST bound at /mnt, the image's env and working folder."""
+    host = image = None
+    rm = False
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--rm":
+            rm = True
+        elif a == "-v" and i + 1 < len(args) and host is None:
+            src, sep, dst = args[i + 1].rpartition(":")
+            if not sep or dst != "/mnt" or not os.path.isdir(src):
+                die(f"run: only -v <existing folder>:/mnt, got {args[i + 1]!r}")
+            host = os.path.realpath(src); i += 1
+        elif not a.startswith("-") and image is None and i == len(args) - 1:
+            image = a
+        else:
+            die(f"run: only `run --rm -v DIR:/mnt IMAGE` (risc0-groth16's), got {args}")
+        i += 1
+    if not (rm and host and image):
+        die(f"run: expected --rm -v DIR:/mnt IMAGE, got {args}")
+    d = resolve(image)
+    if not d:
+        die(f"run: {image}: pull it by digest and tag it first")
+    st = load()
+    img = st["images"][d]
+    cfg = img["config"]
+    if cfg.get("User") not in (None, "", "root", "0", "0:0"):
+        die(f"image user {cfg.get('User')!r}: only root images")
+    argv = (cfg.get("Entrypoint") or []) + (cfg.get("Cmd") or [])
+    if not argv:
+        die(f"run: {image} has no entrypoint or command")
+    env = dict(kv.split("=", 1) for kv in (cfg.get("Env") or []))
+    env.setdefault("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+    env.setdefault("HOME", "/root")
+    env["HOSTNAME"] = "dshim"
+    workdir = cfg.get("WorkingDir") or "/"
+    work = os.path.join(HOME, "run", time.strftime("%Y%m%d-%H%M%S") + f"-{os.getpid()}")
+    root = os.path.join(work, "rootfs")
+    os.makedirs(work)
+    print(f"docker-shim: run {image} ({img['repo']}@{d}) {argv} with {host} at /mnt", file=sys.stderr, flush=True)
+    subprocess.run(["cp", "-a", "--reflink=auto", img["rootfs"], root], check=True)
+    mounts = []
+    code = 1
+    try:
+        for x in ("proc", "dev", "tmp", "mnt"):
+            os.makedirs(os.path.join(root, x), exist_ok=True)
+        os.chmod(os.path.join(root, "tmp"), 0o1777)
+        if subprocess.run(["mount", "-t", "proc", "proc", os.path.join(root, "proc")]).returncode != 0:
+            subprocess.run(["mount", "--rbind", "/proc", os.path.join(root, "proc")], check=True)
+        mounts.append(os.path.join(root, "proc"))
+        subprocess.run(["mount", "--rbind", "/dev", os.path.join(root, "dev")], check=True)
+        mounts.append(os.path.join(root, "dev"))
+        subprocess.run(["mount", "--bind", host, os.path.join(root, "mnt")], check=True)
+        mounts.append(os.path.join(root, "mnt"))
+        pid = os.fork()
+        if pid == 0:
+            try:
+                os.chroot(root)
+                os.chdir(workdir)
+                os.umask(0o022)
+                os.execve(argv[0] if argv[0].startswith("/") else shutil.which(argv[0], path=env["PATH"]) or argv[0], argv, env)
+            except Exception as e:  # noqa
+                print(f"docker-shim: exec failed: {e}", file=sys.stderr)
+                os._exit(127)
+        _, status = os.waitpid(pid, 0)
+        code = os.waitstatus_to_exitcode(status)
+    finally:
+        for mp in reversed(mounts):
+            subprocess.run(["umount", "-l", mp])
+        left = mounted_under(work)
+        if left:
+            print(f"docker-shim: NOT deleting {work}: still mounted {left}", file=sys.stderr)
+        elif not os.environ.get("DSHIM_KEEP"):
+            shutil.rmtree(work, ignore_errors=True)
+    sys.exit(code)
+
+
+def main():
+    a = sys.argv[1:]
+    if not a:
+        die("no command", 2)
+    if a[0] in ("--version", "version"):
+        print("Docker version 0.0.0 (repro chroot shim, not Docker)")
+    elif a[0] == "info":
+        print("repro chroot shim: no daemon; builds replay the Dockerfile in a chroot")
+    elif os.environ.get("DSHIM_REPLAY") and a[0] != "build":
+        die(f"replay mode runs only `docker build` (risc0-build's): {a}", 2)
+    elif a[0] == "pull" and len(a) == 2:
+        pull(a[1])
+    elif a[0] == "image" and len(a) > 1 and a[1] == "inspect":
+        inspect(a[2:])
+    elif a[0] == "tag" and len(a) == 3:
+        tag(a[1], a[2])
+    elif a[0] == "build":
+        build(a[1:])
+    elif a[0] == "run":
+        run(a[1:])
+    else:
+        die(f"unsupported command: {a}", 2)
+
+
+if __name__ == "__main__":
+    main()

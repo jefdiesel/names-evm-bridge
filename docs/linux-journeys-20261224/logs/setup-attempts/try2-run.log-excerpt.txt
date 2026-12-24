@@ -1,0 +1,11 @@
+205:PackageCoordinator: names only Logos may publish under: 103
+206:PackageCoordinator: not installing "eth_rpc_module" : "Basecamp is still checking who signed it."
+207:package_manager_ui install failure for "eth_rpc_module" : "Basecamp did not approve this (failed), so nothing was changed."
+208:PackageCoordinator: not installing "eth_rpc_module" : "Basecamp is still checking who signed it."
+209:package_manager_ui install failure for "eth_rpc_module" : "Basecamp did not approve this (failed), so nothing was changed."
+210:PackageCoordinator: not installing "eth_rpc_module" : "Basecamp is still checking who signed it."
+211:package_manager_ui install failure for "eth_rpc_module" : "Basecamp did not approve this (failed), so nothing was changed."
+212:PackageCoordinator: not installing "eth_rpc_module" : "Basecamp is still checking who signed it."
+213:package_manager_ui install failure for "eth_rpc_module" : "Basecamp did not approve this (failed), so nothing was changed."
+214:[2026-12-24 11:10:32.724] [warning] [logos] [package_manager] Warning: Package is unsigned: /work/tmp/installer-YBqzqW/0dc5696c-8448-43aa-9081-95955dcb0274.lgx
+216:[2026-12-24 11:10:38.865] [warning] [logos] [package_manager] Warning: Package is unsigned: /work/tmp/installer-YBqzqW/604f1955-9e9a-496d-8390-54577afb80ce.lgx

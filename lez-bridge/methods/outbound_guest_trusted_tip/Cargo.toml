@@ -4,11 +4,11 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 
-# The G2-lite guest with finality::TrustedTip (the host names the final block) and
-# `unchecked-private` (private transactions on the sequencer's word, like public ones). Same source
-# as ../outbound_guest with those features on, so a different image: a vault whose
-# `updateImageId` is this one trusts the LEZ sequencer for finality and for every transaction's
-# execution (the demo stage before the light client). Its own workspace.
+# The G2-lite guest with finality::TrustedTip (the host names the final block). On LEZ v0.4.0,
+# LEZ privacy receipts are risc0 3.1.0 (recursion 4.1.0), so this guest verifies them via
+# env::verify by default (D25 resolved). Same source as ../outbound_guest with trusted-tip on,
+# so a different image: a vault whose `updateImageId` is this one trusts the LEZ sequencer for
+# finality (the demo stage before the light client). Its own workspace.
 [workspace]
 
 [[bin]]
@@ -21,10 +21,10 @@ borsh = "1.5.7"
 risc0-zkvm = { version = "=3.1.0", default-features = false, features = ["std"] }
 
 [features]
-default = ["trusted-tip", "unchecked-private"]
+default = ["trusted-tip"]
 trusted-tip = ["outbound_core/trusted-tip"]
-# Private transactions extracted without their privacy receipt (outbound_core::update::SequencerTrusted):
-# LEZ rc3's receipts are risc0 3.0.5 (GHSA-g6qg-9j8p-7j87), unusable by a 3.1 prover.
+# Optional (off by default on v0.4.0): extract private transactions without verifying their
+# privacy receipt (outbound_core::update::SequencerTrusted). Was needed on rc3 (risc0 3.0.5).
 unchecked-private = []
 
 [patch.crates-io]

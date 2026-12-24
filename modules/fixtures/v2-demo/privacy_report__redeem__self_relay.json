@@ -11,7 +11,7 @@
       {
         "item": "Timing",
         "where": "both chains",
-        "why": "When you deposit, claim, burn and release is visible. Spreading the steps out is the protection."
+        "why": "When you deposit, claim, burn and release is visible. The random release delay (up to 24 h after the vault delay) is on: waiting a random time hides which burn is yours among other exits of the same amount."
       },
       {
         "item": "An exit commitment and the burned denomination",
@@ -46,6 +46,14 @@
       },
       {
         "chosen": false,
+        "key": "claim_early",
+        "leaks": "Claiming or releasing early leaks timing that links the claim to the deposit (or the release to the burn) among others of the same amount: an observer pairs the two events that sit close together.",
+        "needs_confirmation": true,
+        "title": "Skip the random privacy delay",
+        "who": "anyone comparing the two chains' timestamps"
+      },
+      {
+        "chosen": false,
         "key": "odd_amount",
         "leaks": "The bridge only moves standard amounts. Anything left over stays where it is; sending it some other way would fingerprint you.",
         "needs_confirmation": true,
@@ -69,11 +77,17 @@
         "who": "anyone reading Ethereum"
       }
     ],
+    "privacy_delay": {
+      "active": true,
+      "status": "on",
+      "text": "Random release delay (up to 24 h after the vault delay) is on. Waiting a random time hides which burn is yours among other exits of the same amount."
+    },
     "requires_confirmation": true,
     "stays_private": [
       "Which burn pays which release",
       "Your LEZ account (for a private burn)",
-      "The exit's secret"
+      "The exit's secret",
+      "Random release delay is on (up to 24 h after the vault delay): waiting a random time hides which burn is yours among other exits of the same amount"
     ],
     "weakened_by": [
       {

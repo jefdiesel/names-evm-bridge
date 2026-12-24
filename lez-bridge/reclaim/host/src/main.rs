@@ -1,23 +1,35 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! reclaim_host: EXECUTOR ONLY (never proves).
+//! reclaim_host: executes by default; proves only with `--prove-out DIR` (OWNER-STARTED; in-process
+//! CPU prover only, the same gate as `outbound_host`: RISC0_PROVER=local, RAYON_NUM_THREADS 1..=4,
+//! no dev mode, no r0vm).
 //!
 //!   reclaim_host ids
-//!       RECLAIM_IMAGE_ID=0x… (the failsafe vault's reclaimImageId)
-//!   reclaim_host vector [--write <dir>]
+//!       RECLAIM_IMAGE_ID=0x… (the vault's reclaimImageId)
+//!   reclaim_host vector [--write <dir>] [--elf E --image-id H] [--prove-out DIR]
 //!       run the fixture's reclaims in the executor, print cycles; write reclaim_vector.json and
-//!       ReclaimVector.sol (copy the .sol to vault/test/fixtures/)
+//!       ReclaimVector.sol (copy the .sol to vault/test/fixtures/); `--prove-out` also proves the
+//!       fixture's first reclaim (deposit 0, public test values)
 //!   reclaim_host reclaim --master-file F --dest D --token T --denom N --chain-id C --vault V
 //!       --lez-chain-id X --zone-id Z --program-id P --leaves FILE --state FILE --recipient R
-//!       [--relayer L --relay-fee F] [--elf E --image-id H]
+//!       [--relayer L --relay-fee F] [--elf E --image-id H] [--prove-out DIR]
 //!       one reclaim: finds the deposit among the vault's leaves, checks it is not in the final
 //!       accumulator, runs the guest, prints DEPOSIT_ROOT, FINAL_STATE, NULLIFIER, JOURNAL, SEAL
 //!       (the MockVerifier's), USER_CYCLES, TOTAL_CYCLES, SEGMENTS. Exit 3 with "REFUSED: claimed"
 //!       if the deposit was claimed, 4 with "REFUSED: not deposited" if no leaf matches. The master
 //!       secret is read from a file and never printed.
+//!
+//! `--elf E --image-id H`: run (and prove) that ELF instead of the embedded guest; the executor checks its
+//! claim against H. `--prove-out DIR` proves the run just executed, with the same input, to a succinct
+//! receipt, checks it natively (claim ok(H, sha256(journal)), the executed journal) and writes DIR/receipt.bin
+//! (borsh, for `outbound_wrap wrap`), DIR/journal.hex and DIR/proof.json.
 
 use anyhow::{Context, Result, anyhow, bail};
 use reclaim_core::CfgPreimage;
-use reclaim_host::{BuildError, HostState, build_input, execute, execute_elf, fixture, image_id, mock_seal};
+use reclaim_core::ReclaimInput;
+use reclaim_host::{
+    BuildError, HostState, build_input, execute_elf, fixture_input, fixture_with, image_id, mock_seal, prove_elf, save_receipt,
+    scenario,
+};
 use std::collections::HashMap;
 
 fn hex32(s: &str) -> Result<[u8; 32]> {
@@ -59,9 +71,16 @@ fn main() -> Result<()> {
     match args.first().map(String::as_str) {
         Some("ids") => println!("RECLAIM_IMAGE_ID={}", h(&image_id())),
         Some("vector") => {
-            let f = fixture(1_000_000)?;
-            println!("G4 reclaim guest image id: {}", h(&image_id()));
-            println!("ELF size: {} bytes", reclaim_host::RECLAIM_GUEST_ELF.len());
+            let opt = |k: &str| -> Result<Option<String>> {
+                match args.iter().position(|a| a == k) {
+                    Some(i) => Ok(Some(args.get(i + 1).ok_or_else(|| anyhow!("{k} needs a value"))?.clone())),
+                    None => Ok(None),
+                }
+            };
+            let (elf, image, source) = guest(opt("--elf")?, opt("--image-id")?)?;
+            let f = fixture_with(1_000_000, Some((&elf, image)))?;
+            println!("G4 reclaim guest image id: {} ({source})", h(&image));
+            println!("ELF size: {} bytes", elf.len());
             println!("| vector | user cycles | total cycles | segments |");
             println!("|---|---:|---:|---:|");
             for (l, r) in &f.cycles {
@@ -74,9 +93,14 @@ fn main() -> Result<()> {
                 std::fs::write(dir.join("ReclaimVector.sol"), &f.sol)?;
                 println!("wrote {}/reclaim_vector.json and ReclaimVector.sol", dir.display());
             }
+            if let Some(dir) = opt("--prove-out")? {
+                let input = fixture_input(&scenario(), 0, 0)?;
+                let journal = &f.cycles.first().ok_or_else(|| anyhow!("no fixture run"))?.1.journal;
+                prove_to(&elf, image, &source, &input, journal, std::path::Path::new(&dir))?;
+            }
         }
         Some("reclaim") => reclaim(&flags(&args[1..])?)?,
-        _ => bail!("usage: reclaim_host ids | vector [--write <dir>] | reclaim --master-file F … (see the source header)"),
+        _ => bail!("usage: reclaim_host ids | vector [--write <dir>] [--prove-out DIR] | reclaim --master-file F … (see the source header)"),
     }
     Ok(())
 }
@@ -116,14 +140,8 @@ fn reclaim(f: &HashMap<String, String>) -> Result<()> {
         }
     };
     println!("deposit leaf {} of {}; final state tip {} accumulator count {}", input.leaf_index, leaves.len(), state.g2.tip.id, state.g2.claim_acc.count);
-    let (image, run) = match (f.get("elf"), f.get("image-id")) {
-        (Some(e), Some(id)) => {
-            let image = hex32(id)?;
-            (image, execute_elf(&std::fs::read(e)?, image, &input)?)
-        }
-        (None, None) => (image_id(), execute(&input)?),
-        _ => bail!("--elf and --image-id go together"),
-    };
+    let (elf, image, source) = guest(f.get("elf").cloned(), f.get("image-id").cloned())?;
+    let run = execute_elf(&elf, image, &input)?;
     let j = &run.decoded;
     println!("CFG_ID={}", h(&j.cfg_id));
     println!("DEPOSIT_ROOT={}", h(&j.deposit_root));
@@ -134,5 +152,41 @@ fn reclaim(f: &HashMap<String, String>) -> Result<()> {
     println!("USER_CYCLES={}", run.user_cycles);
     println!("TOTAL_CYCLES={}", run.total_cycles);
     println!("SEGMENTS={}", run.segments);
+    if let Some(dir) = f.get("prove-out") {
+        prove_to(&elf, image, &source, &input, &run.journal, std::path::Path::new(dir))?;
+    }
+    Ok(())
+}
+
+/// The guest to run: `--elf E --image-id H` (both or neither), else the embedded one.
+fn guest(elf: Option<String>, id: Option<String>) -> Result<(Vec<u8>, [u8; 32], String)> {
+    match (elf, id) {
+        (Some(e), Some(id)) => Ok((std::fs::read(&e).with_context(|| format!("read {e}"))?, hex32(&id)?, e)),
+        (None, None) => Ok((reclaim_host::RECLAIM_GUEST_ELF.to_vec(), image_id(), "embedded".into())),
+        _ => bail!("--elf and --image-id go together"),
+    }
+}
+
+/// OWNER-STARTED: proves the reclaim just executed (same input) and writes DIR/receipt.bin, journal.hex, proof.json.
+fn prove_to(elf: &[u8], image: [u8; 32], source: &str, input: &ReclaimInput, journal: &[u8], dir: &std::path::Path) -> Result<()> {
+    println!("PROVING (in-process CPU prover, succinct) {} from {source}", h(&image));
+    let pr = prove_elf(elf, image, input, journal)?;
+    std::fs::create_dir_all(dir)?;
+    save_receipt(&pr.receipt, &dir.join("receipt.bin"))?;
+    std::fs::write(dir.join("journal.hex"), h(journal))?;
+    let report = serde_json::json!({
+        "receiptKind": "succinct", "imageId": h(&image), "guest": source,
+        "journalDigest": h(&reclaim_core::sha256(&[journal])),
+        "userCycles": pr.user_cycles, "totalCycles": pr.total_cycles, "segments": pr.segments, "proveSeconds": pr.secs,
+    });
+    std::fs::write(dir.join("proof.json"), serde_json::to_string_pretty(&report)?)?;
+    println!(
+        "PROVED: succinct receipt, {} user cycles, {} total, {} segments, {:.1} s; verified natively; {}",
+        pr.user_cycles,
+        pr.total_cycles,
+        pr.segments,
+        pr.secs,
+        dir.join("receipt.bin").display()
+    );
     Ok(())
 }

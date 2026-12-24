@@ -1,0 +1,10 @@
+204:PackageCoordinator: not installing "eth_rpc_module" : "Basecamp is still checking who signed it."
+205:package_manager_ui install failure for "eth_rpc_module" : "Basecamp did not approve this (failed), so nothing was changed."
+206:PackageCoordinator: not installing "eth_rpc_module" : "Basecamp is still checking who signed it."
+207:package_manager_ui install failure for "eth_rpc_module" : "Basecamp did not approve this (failed), so nothing was changed."
+208:PackageCoordinator: not installing "eth_rpc_module" : "Basecamp is still checking who signed it."
+209:package_manager_ui install failure for "eth_rpc_module" : "Basecamp did not approve this (failed), so nothing was changed."
+210:PackageCoordinator: not installing "eth_rpc_module" : "Basecamp is still checking who signed it."
+211:package_manager_ui install failure for "eth_rpc_module" : "Basecamp did not approve this (failed), so nothing was changed."
+212:[2026-12-24 11:04:25.703] [warning] [logos] [package_manager] Warning: Package is unsigned: /work/tmp/installer-exRdJz/8f77e094-ce13-40b7-bd95-7679497d8b26.lgx
+214:[2026-12-24 11:04:31.888] [warning] [logos] [package_manager] Warning: Package is unsigned: /work/tmp/installer-exRdJz/d594f8aa-bc73-4ca3-9f09-34f9964dec77.lgx

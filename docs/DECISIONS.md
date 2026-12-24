@@ -65,6 +65,8 @@ and our own admin and freeze code (deviation from RFP-022 F10, F14 and LP-0013).
 - Source: `DESIGN.md` §10, §11.
 
 **D8 (2026-11-12, reconstructed). No LEZ-side claim cap (deviation from RFP-022 F11).**
+- Alternatives: a claim cap in the LEZ bridge, as F11 asks; possible, if it refuses with `claim refused`
+  (`DESIGN.md` §11, F11 row).
 - Why: mints are bounded by claims ≤ deposits and the vault's deposit caps.
 - Trade-off: on a false light-client anchor the mint freeze is the only stop on LEZ (`DESIGN.md` §9.8).
 - Reverse if: the optional cap of M4 is built (it must refuse with `claim refused`).
@@ -115,11 +117,15 @@ pairing seam into two steps when needed.**
 
 **D15 (2026-11-17, reconstructed). Weak-subjectivity bound enforced by the program: 3,532 epochs on mainnet, 1,348
 elsewhere; past it an instance is replaced, never refreshed.**
+- Alternatives: a higher value for chains other than mainnet (Gloas's guide gives 1,348 to 1,611 epochs for 4.2M to
+  67M ETH of active balance, `DESIGN.md` §9.6).
 - Why: RFP-021 F10; the lower Gloas value for chains other than mainnet.
 - Source: branch `public-update` (`ws_epochs`); `public-demo/prove/cli-ws-20261117/README.md` there.
 
 **D16 (2026-11-17, reconstructed). Ethereum forks are adopted by a new instance made before the fork epoch.**
 - Alternatives: an instance whose config can name a successor (not designed).
+- Why: an instance's fork schedule is part of its write-once config (`InstanceConfig.forks`), and no instruction
+  rewrites a config (RFP-021 F13), so an instance cannot learn a fork it was not made with (`DESIGN.md` §9.7).
 - Trade-off: for the bridge, each Ethereum fork means a new bridge instance and vault.
 - Source: `DESIGN.md` §9.7.
 
@@ -133,6 +139,8 @@ elsewhere; past it an instance is replaced, never refreshed.**
 
 **D18 (2026-11-12, reconstructed). Private claims mint to a one-time address, and the bridge's float pays their LEZ
 fee.**
+- Alternatives: mint to the claimer's account by name (kept as the `--reveal-recipient` opt-out, which takes no
+  sponsorship, `DESIGN.md` §3.5).
 - Why: LEZ 0.4 has no address-free credit and no third-party payer for a private fee (`DESIGN.md` §8.4).
 - Source: `DESIGN.md` §3.5.
 
@@ -150,12 +158,18 @@ positions.**
 
 **D21 (2026-11-13, reconstructed). A deposit desk with a bridge fee, and a relayed claim whose fee payer co-signs,
 instead of granting native LEZ to an account named on Ethereum.**
+- Alternatives: the fee grant, native LEZ granted to an account named on Ethereum (`DESIGN.md` §3.6, "Superseded:
+  the fee grant").
 - Why: the grant linked the deposit to the account on Sepolia and needed a public key the Names Wallet does not show.
 - Owner's decision (2026-11-14): the desk fee is 0.3%, capped at 3% in the contract.
 - Source: `DESIGN.md` §3.6 ("Superseded: the fee grant"); `research/open-settlement.md` §0.
 
 **D22 (2026-11-14, owner's decision, reconstructed). Settlement is an open role: anyone may prove updates, relay claims,
 submit outbound updates and relay releases for a fee; the team runs the first instance of each.**
+- Why: both RFPs ask for it. RFP-022's Trust model: "Where an off-chain participant is unavoidable … that role must be
+  permissionless so any single participant declining to act never blocks the user". RFP-021: Functionality #11 and
+  #12, Reliability #9 and #10. The rule for every mechanism: paying a settler must add no trust; a settler can only
+  stop.
 - Source: `research/open-settlement.md` §0.
 
 ## Security fixes and deployments
@@ -164,17 +178,20 @@ submit outbound updates and relay releases for a fee; the team runs the first in
 upgrading.**
 - Findings: typed mint authority (C1), header-signed `Initialize` (H1), the claim nullifier bound to the claimer (H2),
   chain id and root source in `cfgId`, a sponsor cap.
+- Alternatives: upgrading the v2 programs in place (the title), which D9 rules out.
 - Why: D9; the live v2 programs keep their exposure, stated.
 - Source: `research/security-review-2026-11-14.md`.
 
 **D24 (2026-11-13, reconstructed). Run our own public LEZ chain (v0.4.0-rc3, standalone) because LEZ testnet 0.4 is not
 live; move from rc1 to rc3.**
+- Why: LEZ testnet 0.4 was not live (the title), so there was no Logos LEZ chain to deploy on.
 - Trade-off: it is not a Logos network, not anchored to the Logos Blockchain, and we run its only sequencer.
 - Reverse if: LEZ testnet 0.4 goes live (proposal M7).
 - Source: commit `b64c9b4`; `public-demo/RUNBOOK.md` (not published) §11.
 
 **D25 (2026-11-15, reconstructed). Ethereum-side provers on risc0-zkvm 3.1.0 and vaults bound to RISC Zero's bare
 Groth16 verifier 3.1.0; never the 3.0.0 verifier, the router or an emergency stop.**
+- Alternatives: RISC Zero's 3.0.0 verifier, its verifier router, or the router's emergency stop (the title).
 - Why: advisory GHSA-g6qg-9j8p-7j87; the router and stop can be switched off by RISC Zero.
 - Trade-off: the update guest cannot check LEZ rc3's 3.0.5 privacy receipts, so private claims and burns are taken on
   the sequencer's word (`unchecked-private`).
@@ -188,11 +205,16 @@ Groth16 verifier 3.1.0; never the 3.0.0 verifier, the router or an emergency sto
 - Source: `vault/src/UpdateGatedVerifier.sol` header.
 
 **D27 (2026-11-15, owner's decision, reconstructed). v5: v4's design with no release delay, made the default.**
+- Alternatives: keep v4's one-hour delay, the freezer's window against a stolen submitter key (`V5-PLAN.md` §1).
+- Why: the owner's choice for the test network; `V5-PLAN.md` §1 checked, in the vault's code and a test, that a zero
+  delay breaks no check (release, the delay history, caps, the gate).
 - Trade-off: only caps bound an update over a forged LEZ tip.
 - Source: `public-demo/V5-PLAN.md` §1; `vault/DEPLOYMENTS.md` v5.
 
 **D28 (2026-11-15, reconstructed). The Groth16 wrap runs on a GitHub-hosted x86 runner; a journal that names a person
 travels as an encrypted bundle.**
+- Alternatives: wrapping on the Apple Silicon machine that proves (not supported, even via Docker: risc0 issues #1520,
+  #1749); any x86-64 Linux machine with Docker runs the same `outbound_wrap`.
 - Why: RISC Zero's Groth16 prover is x86-only.
 - Trade-off: the runner sees the release receipt (not analysed beyond the journal).
 - Source: `DESIGN.md` §4 step 4; `.github/workflows/wrap-private.yml`.
@@ -226,6 +248,9 @@ rejects that trust model at the week-2 gate.**
 
 **D33 (2026-11-13 design, 2026-11-17 Ethereum half, reconstructed). Failsafe: a wind-down and a reclaim proven by the
 depositor, never an admin recovery.**
+- Alternatives: from the table of cases in `research/failsafe-design.md`, an alternative release path the admin can
+  switch on (an S8 swap and a second drain path); a second G2 in another zkVM (about 30B cycles a day); an optimistic
+  final, whose challenger proves with the same G2 or is trusted.
 - Why: RFP-022 S9's "must not become a backdoor".
 - Trade-off: covers unclaimed deposits after an inbound or release-proof bug; no compliant mechanism for a G2,
   proof-system or accounting bug on LEZ 0.4.
@@ -259,6 +284,12 @@ flow: its secrets derive from the recovery phrase and the account id under a sep
 - Context and decision: today neither `BridgeVault.sol` nor the LEZ bridge has a timelock on changing the freezer
   (`setFreezer`, `SetFreezer`) or lifting freezes (`unfreeze`/`unfreezeAll`, `Unfreeze`): the admin can do both at once.
   This is disclosed as a known limit, and M4 adds an admin timelock.
+- Alternatives: keep the instant admin powers as a disclosed known limit (added 2026-12-24, reconstructed from the
+  context above).
+- Why: (added 2026-12-24, reconstructed from the context and the follow-up) the admin could weaken safety in one
+  block (change the freezer, lift a freeze). Behind the timelock every safety-weakening action waits `adminDelay`, and
+  the admin or the freezer can cancel it meanwhile (red-team finding B1.5; commit `ee5742c2`; `vault/README.md`;
+  `SECURITY.md` "Known limits").
 - Follow-up (2026-11-27): the vault half is closed in code on main (`BridgeVault.sol` `schedule`/`execute`/`cancel`,
   immutable `adminDelay`; `vault/README.md`), not deployed; the deploy value of `adminDelay` is the owner's decision at
   deploy time. The LEZ bridge half is still open.
@@ -269,6 +300,10 @@ for main on 2026-11-28; the deployed native ids do not reproduce).**
 - Context and decision: guest image ids differ across machines today (the guests embed the cargo registry's absolute
   path, `DESIGN.md` header). M1's acceptance includes every guest image id rebuilt identically on two machines with RISC
   Zero's Docker builder.
+- Alternatives: keep native builds, as for the deployed v2–v7 guests (added 2026-12-24, reconstructed from the result
+  below).
+- Why: (added 2026-12-24, reconstructed from the context above) native ids embed the cargo registry's absolute path,
+  so they differ across machines, and M1's acceptance asks for the same ids on two machines.
 - Result (2026-11-28): `scripts/repro-build.sh` builds the 10 deployable guests in `risczero/risc0-guest-builder:r0.1.97.0`
   pinned by digest; two fresh GitHub-hosted runners gave identical ids and ELF sha256 (pre-merge CI run 46095730461), pinned in
   `VERSIONS.toml`. None of the deployed v2–v7 ids equals the Docker id of its guest, even for guests whose inputs are

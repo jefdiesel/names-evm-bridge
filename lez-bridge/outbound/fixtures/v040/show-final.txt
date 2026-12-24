@@ -1,0 +1,14 @@
+cfg_id 0x22f81a90cda145ef87f2cfa37033440388d1ceb14ead17c916ca6a2af332de0f
+vault 0x9fe46736679d2d9a65f0992f2272de9f3c7fa6e0
+chain 31337
+lez_chain_id 0x8ca54042d579b0e897b3533ec0ecc230a1c9aa317b8d8d38244ecad6d0882ad0
+zone_id 0x4bd1c1bd6ea22e722a0cad604c306cce32cf6001d735888ec0ea5d1dd0882afb
+admin DqEDTw6s3EEHv9yPyHbww6Fk45joFrcTMXA8n2nwv3ZZ
+freezer DqEDTw6s3EEHv9yPyHbww6Fk45joFrcTMXA8n2nwv3ZZ
+attestor DqEDTw6s3EEHv9yPyHbww6Fk45joFrcTMXA8n2nwv3ZZ
+mint_frozen false
+burn_frozen false
+root_source stand-in
+sponsor_amount 50000000
+float 0
+token 0xe7f1725e7734ce288f8367e1bb143e90bb3f0512 def 9ZQozP682sekQQq2FYyvvgpjV8DnaedNizSygF7NoLhg denoms [100000000, 1000000000] claims [2, 1] burns [1, 0] claimed_value 1200000000 burned_value 100000000 registered true mint_frozen false burn_frozen false

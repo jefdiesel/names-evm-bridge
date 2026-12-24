@@ -1,0 +1,27 @@
+[package]
+name = "l1sig_host"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+# `l1sig`: runs the two accredited-checkpoint guests in RISC Zero's executor and compares their journals
+# with l1sig_core's native result; prints cycles. Proves only with `--prove` (owner-started, GPU runtime;
+# build there with `--features risc0-zkvm/cuda`).
+[[bin]]
+name = "l1sig"
+path = "src/main.rs"
+
+[dependencies]
+l1sig_core = { path = "../../l1sig" }
+outbound_host = { path = "../../outbound/host" }
+outbound_core = { path = "../../outbound/core", features = ["trusted-tip", "journal-v2"] }
+risc0-zkvm = { version = "=3.1.0" }
+borsh = { version = "1.5.7", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+
+[build-dependencies]
+risc0-build = "=3.0.7"
+
+[package.metadata.risc0]
+methods = ["../../methods/outbound_guest_l1sig", "../../methods/l1sig_aux_guest"]

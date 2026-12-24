@@ -9,7 +9,7 @@
 //!
 //! **Root.** Each LEZ account has its own root, derived from secret key material the wallet
 //! already holds and re-derives from the seed phrase, so nothing new is ever backed up:
-//! - public account: its 32-byte signing key (`UserKeyChain::pub_account_signing_key`);
+//! - public account: its 32-byte signing key (`UserKeyChain::pub_account_secret`);
 //! - private account: its authorization secret key `ask` (`KeyChain.private_key_holder.
 //!   authorization_secret_key`), the key that authorizes spending, not the viewing key: a holder
 //!   of an exit secret chooses the relayer and fee of the release, so a view-only party must

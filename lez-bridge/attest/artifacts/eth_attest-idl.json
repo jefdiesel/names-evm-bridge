@@ -1,0 +1,1319 @@
+{
+  "version": "2",
+  "name": "rfp021_attest",
+  "messages": [
+    {
+      "name": "Instruction",
+      "tag": 0,
+      "docs": "From a transaction, to the signer's own actor of this program.",
+      "fields": [
+        {
+          "name": "0",
+          "type": {
+            "defined": "Instruction"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Effect",
+      "tag": 1,
+      "docs": "Between this program's own actors only.",
+      "fields": [
+        {
+          "name": "0",
+          "type": {
+            "defined": "Effect"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Query",
+      "tag": 2,
+      "docs": "From anyone, including other programs: read-only checks that panic unless they hold.",
+      "fields": [
+        {
+          "name": "0",
+          "type": {
+            "defined": "Query"
+          }
+        }
+      ]
+    }
+  ],
+  "state_types": [
+    "InstanceConfig",
+    "LcSummary",
+    "AnchorRecord",
+    "JobState"
+  ],
+  "events": [
+    {
+      "name": "Advanced",
+      "selector": "6028182fd3d27f93",
+      "type": {
+        "defined": "Advanced"
+      }
+    }
+  ],
+  "types": [
+    {
+      "name": "AbsentKey",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "index",
+          "type": "u16",
+          "docs": "The signer's index in the committee (0..512)."
+        },
+        {
+          "name": "key",
+          "type": {
+            "array": [
+              "u8",
+              96
+            ]
+          },
+          "docs": "Its key, uncompressed."
+        }
+      ]
+    },
+    {
+      "name": "AccountField",
+      "kind": "enum",
+      "variants": [
+        {
+          "name": "Nonce"
+        },
+        {
+          "name": "Balance"
+        },
+        {
+          "name": "StorageRoot"
+        },
+        {
+          "name": "CodeHash"
+        }
+      ]
+    },
+    {
+      "name": "AccountStatement",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "context",
+          "type": {
+            "defined": "StatementContext"
+          }
+        },
+        {
+          "name": "address",
+          "type": {
+            "array": [
+              "u8",
+              20
+            ]
+          }
+        },
+        {
+          "name": "field",
+          "type": {
+            "defined": "AccountField"
+          }
+        },
+        {
+          "name": "predicate",
+          "type": {
+            "defined": "Predicate"
+          }
+        },
+        {
+          "name": "anchor",
+          "type": {
+            "defined": "Anchor"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Advanced",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "instance_id",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        },
+        {
+          "name": "beacon_slot",
+          "type": "u64"
+        },
+        {
+          "name": "block_hash",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        },
+        {
+          "name": "next_committee_known",
+          "type": "bool"
+        }
+      ]
+    },
+    {
+      "name": "Anchor",
+      "kind": "enum",
+      "variants": [
+        {
+          "name": "BlockHash",
+          "fields": [
+            {
+              "name": "0",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "StateRoot",
+          "fields": [
+            {
+              "name": "0",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "AnchorRecord",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "instance_id",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        },
+        {
+          "name": "evm_chain_id",
+          "type": "u64"
+        },
+        {
+          "name": "anchor",
+          "type": {
+            "defined": "Anchor"
+          }
+        },
+        {
+          "name": "beacon_slot",
+          "type": "u64",
+          "docs": "The finalized beacon header that first committed to it."
+        },
+        {
+          "name": "beacon_root",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        },
+        {
+          "name": "block_number",
+          "type": {
+            "option": "u64"
+          }
+        }
+      ]
+    },
+    {
+      "name": "BeaconHeader",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "slot",
+          "type": "u64"
+        },
+        {
+          "name": "proposer_index",
+          "type": "u64"
+        },
+        {
+          "name": "parent_root",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        },
+        {
+          "name": "state_root",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        },
+        {
+          "name": "body_root",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Effect",
+      "kind": "enum",
+      "variants": [
+        {
+          "name": "Create",
+          "fields": [
+            {
+              "name": "config",
+              "type": {
+                "defined": "InstanceConfig"
+              }
+            },
+            {
+              "name": "genesis",
+              "type": {
+                "defined": "LcSummary"
+              }
+            }
+          ]
+        },
+        {
+          "name": "Open",
+          "fields": [
+            {
+              "name": "genesis",
+              "type": {
+                "defined": "LcSummary"
+              }
+            }
+          ]
+        },
+        {
+          "name": "Advance",
+          "fields": [
+            {
+              "name": "prev",
+              "type": {
+                "defined": "LcSummary"
+              }
+            },
+            {
+              "name": "next",
+              "type": {
+                "defined": "LcSummary"
+              }
+            }
+          ]
+        },
+        {
+          "name": "RecordAnchor",
+          "fields": [
+            {
+              "name": "0",
+              "type": {
+                "defined": "AnchorRecord"
+              }
+            }
+          ]
+        },
+        {
+          "name": "JobOpen",
+          "fields": [
+            {
+              "name": "0",
+              "type": {
+                "defined": "PeriodJob"
+              }
+            }
+          ]
+        },
+        {
+          "name": "JobFinish",
+          "fields": [
+            {
+              "name": "job",
+              "type": {
+                "defined": "PeriodJob"
+              }
+            },
+            {
+              "name": "committee",
+              "type": {
+                "vec": "u8"
+              }
+            },
+            {
+              "name": "keys",
+              "type": {
+                "defined": "KeyWitnesses"
+              }
+            }
+          ]
+        },
+        {
+          "name": "JobClose",
+          "fields": [
+            {
+              "name": "job_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "AssertStale",
+          "fields": [
+            {
+              "name": "prev",
+              "type": {
+                "defined": "LcSummary"
+              }
+            }
+          ]
+        },
+        {
+          "name": "JobFinalize",
+          "fields": [
+            {
+              "name": "job_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "AssertCurrent",
+          "fields": [
+            {
+              "name": "prev",
+              "type": {
+                "defined": "LcSummary"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "ExecutionAnchor",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "block_hash",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "docs": "Always present. On Gloas this is the light-client header's `execution_block_hash` (the\nlast delivered payload); before it, the payload header's `block_hash`."
+        },
+        {
+          "name": "state_root",
+          "type": {
+            "option": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          "docs": "Only before Gloas, where the light-client header carries the payload header."
+        },
+        {
+          "name": "block_number",
+          "type": {
+            "option": "u64"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Finalized",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "beacon",
+          "type": {
+            "defined": "BeaconHeader"
+          }
+        },
+        {
+          "name": "beacon_root",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "docs": "`hash_tree_root(beacon)`."
+        },
+        {
+          "name": "execution",
+          "type": {
+            "defined": "ExecutionAnchor"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Fork",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "epoch",
+          "type": "u64"
+        },
+        {
+          "name": "version",
+          "type": {
+            "array": [
+              "u8",
+              4
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "InstanceConfig",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "evm_chain_id",
+          "type": "u64",
+          "docs": "EIP-155 chain id of the execution chain (1 mainnet, 11155111 Sepolia, ...)."
+        },
+        {
+          "name": "genesis_validators_root",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "docs": "The consensus network's genesis validators root (signing domain)."
+        },
+        {
+          "name": "genesis_time",
+          "type": "u64",
+          "docs": "Beacon genesis time in seconds and the slot length; bound the signature slot against the\nLEZ block time (an update signed for a future slot is refused by the sequencer)."
+        },
+        {
+          "name": "seconds_per_slot",
+          "type": "u64"
+        },
+        {
+          "name": "forks",
+          "type": {
+            "array": [
+              {
+                "defined": "Fork"
+              },
+              8
+            ]
+          },
+          "docs": "genesis, altair, bellatrix, capella, deneb, electra, fulu, gloas, in that order. A fork\nnot scheduled has epoch `u64::MAX`."
+        },
+        {
+          "name": "checkpoint",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "docs": "The weak-subjectivity checkpoint: the beacon block root the bootstrap must hash to."
+        },
+        {
+          "name": "min_participants",
+          "type": "u16",
+          "docs": "Finality policy: the fewest sync-committee signers an update may have. At least\n[`MIN_SUPERMAJORITY`]."
+        },
+        {
+          "name": "salt",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "docs": "Free; lets two otherwise identical configurations be separate instances."
+        }
+      ]
+    },
+    {
+      "name": "Instruction",
+      "kind": "enum",
+      "variants": [
+        {
+          "name": "Init",
+          "fields": [
+            {
+              "name": "config",
+              "type": {
+                "defined": "InstanceConfig"
+              }
+            },
+            {
+              "name": "bootstrap",
+              "type": {
+                "vec": "u8"
+              }
+            }
+          ]
+        },
+        {
+          "name": "Update",
+          "fields": [
+            {
+              "name": "config",
+              "type": {
+                "defined": "InstanceConfig"
+              }
+            },
+            {
+              "name": "prev",
+              "type": {
+                "defined": "LcSummary"
+              }
+            },
+            {
+              "name": "current_committee",
+              "type": {
+                "vec": "u8"
+              }
+            },
+            {
+              "name": "next_committee",
+              "type": {
+                "option": {
+                  "vec": "u8"
+                }
+              }
+            },
+            {
+              "name": "update",
+              "type": {
+                "defined": "LcUpdate"
+              }
+            }
+          ]
+        },
+        {
+          "name": "UpdatePublic",
+          "fields": [
+            {
+              "name": "config",
+              "type": {
+                "defined": "InstanceConfig"
+              }
+            },
+            {
+              "name": "prev",
+              "type": {
+                "defined": "LcSummary"
+              }
+            },
+            {
+              "name": "committee",
+              "type": {
+                "vec": "u8"
+              },
+              "docs": "The SSZ (24,624 bytes) of the committee that signed: the one Helios selects by the\nsignature period (the current committee, or the next one once the store knows it),\nchecked against that commitment in `prev`."
+            },
+            {
+              "name": "keys",
+              "type": {
+                "defined": "KeyWitnesses"
+              }
+            },
+            {
+              "name": "update",
+              "type": {
+                "vec": "u8"
+              },
+              "docs": "`/eth/v1/beacon/light_client/finality_update` SSZ."
+            }
+          ]
+        },
+        {
+          "name": "PeriodBegin",
+          "fields": [
+            {
+              "name": "config",
+              "type": {
+                "defined": "InstanceConfig"
+              }
+            },
+            {
+              "name": "prev",
+              "type": {
+                "defined": "LcSummary"
+              }
+            },
+            {
+              "name": "update",
+              "type": {
+                "vec": "u8"
+              }
+            }
+          ]
+        },
+        {
+          "name": "PeriodFinish",
+          "fields": [
+            {
+              "name": "job",
+              "type": {
+                "defined": "PeriodJob"
+              }
+            },
+            {
+              "name": "committee",
+              "type": {
+                "vec": "u8"
+              }
+            },
+            {
+              "name": "keys",
+              "type": {
+                "defined": "KeyWitnesses"
+              }
+            }
+          ]
+        },
+        {
+          "name": "CloseJob",
+          "fields": [
+            {
+              "name": "job_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "FinalityBegin",
+          "fields": [
+            {
+              "name": "config",
+              "type": {
+                "defined": "InstanceConfig"
+              }
+            },
+            {
+              "name": "prev",
+              "type": {
+                "defined": "LcSummary"
+              }
+            },
+            {
+              "name": "committee",
+              "type": {
+                "vec": "u8"
+              }
+            },
+            {
+              "name": "keys",
+              "type": {
+                "defined": "KeyWitnesses"
+              }
+            },
+            {
+              "name": "update",
+              "type": {
+                "vec": "u8"
+              }
+            }
+          ]
+        },
+        {
+          "name": "FinalityFinish",
+          "fields": [
+            {
+              "name": "job_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "InitSynthetic",
+          "fields": [
+            {
+              "name": "config",
+              "type": {
+                "defined": "InstanceConfig"
+              }
+            },
+            {
+              "name": "genesis",
+              "type": {
+                "defined": "LcSummary"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "JobState",
+      "kind": "enum",
+      "variants": [
+        {
+          "name": "Open",
+          "fields": [
+            {
+              "name": "0",
+              "type": {
+                "defined": "PeriodJob"
+              }
+            }
+          ]
+        },
+        {
+          "name": "Done"
+        }
+      ]
+    },
+    {
+      "name": "KeyWitnesses",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "aggregate",
+          "type": {
+            "array": [
+              "u8",
+              96
+            ]
+          },
+          "docs": "`SyncCommittee.aggregate_pubkey`, uncompressed."
+        },
+        {
+          "name": "absent",
+          "type": {
+            "vec": {
+              "defined": "AbsentKey"
+            }
+          },
+          "docs": "Every non-signer, in increasing index order: (index 0..512, key uncompressed)."
+        }
+      ]
+    },
+    {
+      "name": "LcSummary",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "instance_id",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        },
+        {
+          "name": "evm_chain_id",
+          "type": "u64"
+        },
+        {
+          "name": "finalized",
+          "type": {
+            "defined": "Finalized"
+          }
+        },
+        {
+          "name": "current_committee",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "docs": "[`committee_hash`] of the current sync committee."
+        },
+        {
+          "name": "next_committee",
+          "type": {
+            "option": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          "docs": "[`committee_hash`] of the next sync committee, once an update has proven it."
+        },
+        {
+          "name": "updates",
+          "type": "u64",
+          "docs": "Updates applied since the instance was created."
+        }
+      ]
+    },
+    {
+      "name": "LcUpdate",
+      "kind": "enum",
+      "variants": [
+        {
+          "name": "Finality",
+          "fields": [
+            {
+              "name": "0",
+              "type": {
+                "vec": "u8"
+              }
+            }
+          ]
+        },
+        {
+          "name": "Period",
+          "fields": [
+            {
+              "name": "0",
+              "type": {
+                "vec": "u8"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Log",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "address",
+          "type": {
+            "array": [
+              "u8",
+              20
+            ]
+          }
+        },
+        {
+          "name": "topics",
+          "type": {
+            "vec": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          }
+        },
+        {
+          "name": "data",
+          "type": {
+            "vec": "u8"
+          }
+        }
+      ]
+    },
+    {
+      "name": "LogStatement",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "context",
+          "type": {
+            "defined": "StatementContext"
+          }
+        },
+        {
+          "name": "anchor",
+          "type": {
+            "defined": "Anchor"
+          }
+        },
+        {
+          "name": "tx_index",
+          "type": "u64"
+        },
+        {
+          "name": "log_index",
+          "type": "u64"
+        },
+        {
+          "name": "log",
+          "type": {
+            "defined": "Log"
+          }
+        }
+      ]
+    },
+    {
+      "name": "PeriodJob",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "prev",
+          "type": {
+            "defined": "LcSummary"
+          }
+        },
+        {
+          "name": "next",
+          "type": {
+            "defined": "LcSummary"
+          }
+        },
+        {
+          "name": "update_digest",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "docs": "SHA-256 of the whole update SSZ (signature and participation bits included)."
+        },
+        {
+          "name": "signing_root",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "docs": "What the signature must sign (Helios's `compute_committee_sign_root`)."
+        },
+        {
+          "name": "signature",
+          "type": {
+            "array": [
+              "u8",
+              96
+            ]
+          }
+        },
+        {
+          "name": "bits",
+          "type": {
+            "array": [
+              "u8",
+              64
+            ]
+          },
+          "docs": "The participation bits (SSZ `Bitvector[512]`, bit i = byte i/8, bit i%8)."
+        },
+        {
+          "name": "committee",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          },
+          "docs": "The commitment of the committee that must have signed (`prev.current_committee`, or\n`prev.next_committee` when Helios selects the next one)."
+        },
+        {
+          "name": "not_before_ms",
+          "type": "u64",
+          "docs": "The LEZ block time from which `next` may be applied (start of the signature slot)."
+        },
+        {
+          "name": "deadline_ms",
+          "type": "u64",
+          "docs": "... and until which (exclusive): the weak-subjectivity deadline of `prev` ([`ws_deadline_ms`])."
+        },
+        {
+          "name": "miller",
+          "type": {
+            "option": {
+              "vec": "u8"
+            }
+          },
+          "docs": "A finality job split at the pairing seam: the Miller-loop value (an Fp12 element, 576\ncanonical bytes) whose final exponentiation `FinalityFinish` checks. `None` for a period job."
+        }
+      ]
+    },
+    {
+      "name": "Predicate",
+      "kind": "enum",
+      "variants": [
+        {
+          "name": "Eq",
+          "fields": [
+            {
+              "name": "0",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Ne",
+          "fields": [
+            {
+              "name": "0",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Query",
+      "kind": "enum",
+      "variants": [
+        {
+          "name": "AssertAnchor",
+          "fields": [
+            {
+              "name": "instance_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              }
+            },
+            {
+              "name": "evm_chain_id",
+              "type": "u64"
+            },
+            {
+              "name": "anchor",
+              "type": {
+                "defined": "Anchor"
+              }
+            }
+          ]
+        },
+        {
+          "name": "AssertInstance",
+          "fields": [
+            {
+              "name": "instance_id",
+              "type": {
+                "array": [
+                  "u8",
+                  32
+                ]
+              }
+            },
+            {
+              "name": "evm_chain_id",
+              "type": "u64"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "StatementContext",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "evm_chain_id",
+          "type": "u64"
+        },
+        {
+          "name": "instance_id",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "StorageStatement",
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "context",
+          "type": {
+            "defined": "StatementContext"
+          }
+        },
+        {
+          "name": "address",
+          "type": {
+            "array": [
+              "u8",
+              20
+            ]
+          }
+        },
+        {
+          "name": "slot",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        },
+        {
+          "name": "predicate",
+          "type": {
+            "defined": "Predicate"
+          }
+        },
+        {
+          "name": "anchor",
+          "type": {
+            "defined": "Anchor"
+          }
+        }
+      ]
+    }
+  ],
+  "x-rfp021": {
+    "about": "Not part of SPEL's format 2 (SPEL readers ignore it): what the format cannot say about this program. Which account holds which state type under which PDA seed, the statements a consumer builds and asserts with Query::AssertAnchor, which actor takes which message, the variant doc comments format 2 drops, and the rewrites through which the generator read the program's source (lez-bridge/attest/idl/README.md).",
+    "messages": {
+      "Instruction": "Sent by a transaction to the signer's own actor of this program; the signer's account must sign (any account may submit).",
+      "Effect": "Only from this program's own actors, each to one of an instance's PDAs (config, store, anchor or job; variant_docs says which).",
+      "Query": "From any actor of any program (a consumer), to an instance's PDA; it changes nothing and panics unless the assertion holds."
+    },
+    "pda": "SHA256(\"/LEE/v0.2/AccountId/PDA/\" ‖ 8 zero bytes ‖ program ‖ seed) (lee_core v0.4.1 AccountId::for_public_pda)",
+    "instance_id": "SHA256(\"RFP021/instance/v1\" ‖ program ‖ borsh(InstanceConfig))",
+    "actors": [
+      {
+        "account": "config",
+        "seed": "SHA256(\"/RFP021/attest/config/v1\" ‖ instance_id)",
+        "state": {
+          "defined": "InstanceConfig"
+        }
+      },
+      {
+        "account": "store",
+        "seed": "SHA256(\"/RFP021/attest/store/v1\" ‖ instance_id)",
+        "state": {
+          "defined": "LcSummary"
+        }
+      },
+      {
+        "account": "anchor",
+        "seed": "SHA256(\"/RFP021/attest/anchor/v1\" ‖ instance_id ‖ kind ‖ value) (kind 1 block hash, 2 state root)",
+        "state": {
+          "defined": "AnchorRecord"
+        }
+      },
+      {
+        "account": "job",
+        "seed": "SHA256(\"/RFP021/attest/job/v1\" ‖ job_id), job_id = SHA256(\"RFP021/job/v1\" ‖ borsh(prev) ‖ SHA256(update))",
+        "state": {
+          "defined": "JobState"
+        }
+      }
+    ],
+    "statements": [
+      {
+        "defined": "StorageStatement"
+      },
+      {
+        "defined": "AccountStatement"
+      },
+      {
+        "defined": "LogStatement"
+      }
+    ],
+    "events": [
+      {
+        "name": "Advanced",
+        "emitted_by": "store",
+        "on": [
+          "Effect::Advance"
+        ]
+      }
+    ],
+    "selector": "SHA256(\"rfp021_attest::\" ‖ name)[..8]",
+    "generated_by": "lez-bridge/attest/idl (eth-attest-idl) with spel-framework-core v0.8.1 (2258072f167dbde78ce0d5566bcc5b06ed8b4675)",
+    "rewrites": [
+      "manifest: the copy names the package alone (attest/core inherits from the lez-bridge workspace and has no path dependency)",
+      "KeyWitnesses.absent: Vec<(u16, G1Uncompressed)> in the program, described as Vec<AbsentKey> (same Borsh bytes)",
+      "events: the names from the program's event(\"<Name>\", …) calls, each the payload struct of that name; the namespace from fn event's literal",
+      "state_types: the four untagged account states (config, store, anchor, job), in actor order",
+      "statements: read by a second run (holder IdlStatements, not in the IDL) and merged into types"
+    ],
+    "variant_docs": {
+      "Instruction::Init": "Create an instance: verify `bootstrap` (`/eth/v1/beacon/light_client/bootstrap/{root}`\nSSZ) against `config.checkpoint`, then write the config and the first store. Anyone may\ncreate an instance; it is refused if this config's instance already exists.",
+      "Instruction::Update": "Advance an instance by one update. Permissionless. Verification runs in the submitter's\nown actor (so it can be a private, locally proved execution); only the resulting\n[`Effect::Advance`] reaches the instance. `prev` must be the store's current state, and\nthe committees are the witness for its commitments.",
+      "Instruction::UpdatePublic": "Advance an instance by one finality update in a PUBLIC transaction (branch\n`public-update`, `DESIGN.md` §9.3a): the same Helios checks as [`Instruction::Update`],\nwith the signature checked as the committee's aggregate key minus the non-signers' keys,\ngiven uncompressed in `keys` and bound to the committee witness byte for byte. Only a\nfinality update signed in the store's own period while the next committee is unknown;\nanything else is refused (use [`Instruction::Update`]). Its result is the same\n[`Effect::Advance`], checked by the store exactly as for `Update`. Programs built without\nthe `public-update` feature refuse it.",
+      "Instruction::PeriodBegin": "Step 1 of a PUBLIC period update (one item of `/eth/v1/beacon/light_client/updates`, which\ncarries the next sync committee): every Helios check except the signature, the next\ncommittee's root by direct SHA-256 (vendored Helios, patch 2). Opens the job PDA\n[`job_address`] keyed on `prev` and the whole update; refused if that job exists.",
+      "Instruction::PeriodFinish": "Step 2: the signature check of an open job, with the signing committee's SSZ and the key\nwitnesses. The job then sends `Advance { prev, next }` to the store, which applies it only\nif it still equals `prev`. Anyone may finish a job.",
+      "Instruction::CloseJob": "Close a job whose `prev` is no longer the store's state (finished, failed or stale).\nAnyone may close; a job on the current store cannot be closed.",
+      "Instruction::FinalityBegin": "Step 1 of a FINALITY update split at the pairing seam (low participation): every check of\n`UpdatePublic` up to and including the Miller loop; opens a job holding the Miller value.",
+      "Instruction::FinalityFinish": "Step 2: the final exponentiation of the job's Miller value; if it is one, the job sends the\nstore its `Advance`, applied only if the store still equals the job's `prev`. Anyone may\nfinish.",
+      "Instruction::InitSynthetic": "TEST ONLY, accepted only by a program built with the `synthetic-init` feature (a separate,\nclearly labelled test image): create an instance with the given first store, without a\nbootstrap. For runs on a SYNTHETIC sync committee.",
+      "Effect::Create": "To the config PDA, from an initialiser's actor that verified the bootstrap.",
+      "Effect::Open": "To the store PDA, from the config PDA.",
+      "Effect::Advance": "To the store PDA, from a submitter's actor that verified an update against `prev`.",
+      "Effect::RecordAnchor": "To an anchor PDA, from the store PDA.",
+      "Effect::JobOpen": "To a job PDA, from a submitter's actor that ran step 1 (`PeriodBegin`).",
+      "Effect::JobFinish": "To a job PDA (`PeriodFinish`, after [`Effect::AssertCurrent`] in the same transaction): the\njob PDA checks the signature with the committee's SSZ and the key witnesses, then sends the\nstore its `Advance`.",
+      "Effect::JobClose": "To a job PDA, from any actor (`CloseJob`): the job closes if the store has moved.",
+      "Effect::AssertStale": "To the store PDA, from a job PDA: panics unless the store's state differs from `prev` (an\nempty store counts as moved).",
+      "Effect::JobFinalize": "To a job PDA (`FinalityFinish`): the final exponentiation of the job's Miller value.",
+      "Effect::AssertCurrent": "To the store PDA (`PeriodBegin`, `PeriodFinish`): panics unless the store's state is `prev`,\nso a job opens only on a real instance's current state and a stale Finish stops before the\nsignature check.",
+      "Query::AssertAnchor": "To an anchor PDA: panics unless `anchor` was finalized by `instance_id`, for `evm_chain_id`.",
+      "Query::AssertInstance": "To a config PDA: panics unless the instance exists and is for `evm_chain_id`."
+    }
+  }
+}

@@ -1,0 +1,11 @@
+{
+ "_about": "Inputs of modules/tools/make-attested-claim-vector.py. (not published) Public Sepolia data fetched 2026-12-23: header.json = eth_getBlockByHash(anchor_block_hash) (Tenderly gateway), proof.json = eth_getProof(vault, [keccak256(abi.encode(root, 83))], anchor block) (sepolia.rpc.thirdweb.com; Tenderly and PublicNode refused: proof window), deposits.json = eth_getLogs(vault, Deposit) from its creation block 12143640 to the anchor block (thirdweb, 1000-block windows). The anchor is the mbp soak light client's (anchor PDA 6K7iWrg3Br7Wj5dR5eqZKrJzDkmMeasUSV35qEYjhkTV, beacon slot 11858080). The vault is the v5 Sepolia vault; cfg_id and denoms are its own (deployments.json, tokenConfig).",
+ "anchor_block_hash": "0x997f3b1dda47eea1cde0e0283de9c304ced4b2737af5cd1dd49f3a18ed23529f",
+ "vault": "0xAFbDF192434E9888Bb23DAE6f2D15Eea6246eD10",
+ "cfg_id": "0xc513c0f6a949cd81f7e834d0bcf771fd1e89f7430fa1b713c5aad71e1eb4f7d1",
+ "denoms": {"0x0000000000000000000000000000000000000000": ["10000000000000000", "100000000000000000", "1000000000000000000"]},
+ "leaf_index": 6,
+ "attest_program": "7mtK1XJLdC1621o4FxVE7PZYEgjz1Z5dZsEZyWSUr8n5",
+ "attest_instance": "0xbfc4a847d22783e751dec1160abb08eefac83b6b708b2659bce5bd9943d4c147",
+ "chain_id": 11155111
+}

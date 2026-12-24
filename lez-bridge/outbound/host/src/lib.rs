@@ -308,10 +308,11 @@ pub struct Prepared {
 }
 
 /// Runs the statement natively from `state` over `blocks` (TrustedTip at the last block) and
-/// builds the guest input, with the trusted-tip guest's receipt policy
-/// ([`outbound_core::update::SequencerTrusted`]: private receipts not checked, no assumptions).
+/// builds the guest input, verifying each private transaction's receipt natively against
+/// [`outbound_core::PRIVACY_PRESERVING_CIRCUIT_ID`] and collecting them as prover assumptions
+/// (LEZ v0.4.0 and `outbound_guest_trusted_tip` both use risc0 3.1.0 / recursion 4.1.0).
 pub fn prepare(state: &HostState, blocks: Vec<Vec<u8>>) -> Result<Prepared> {
-    prepare_with_verifier(state, blocks, &mut outbound_core::update::SequencerTrusted)
+    prepare_for_circuit(state, blocks, outbound_core::PRIVACY_PRESERVING_CIRCUIT_ID)
 }
 
 /// [`prepare`] with private receipts checked against `circuit` instead of the pinned one. Tests
@@ -613,7 +614,10 @@ impl Proved {
     }
 }
 
-fn prove_env(env: ExecutorEnv<'_>, g: &Guest) -> Result<Proved> {
+/// OWNER-STARTED: proves `env` with `g` (succinct, in-process prover only: [`prove_gate_env`] first)
+/// and checks the receipt natively against `g`'s image. Other hosts (the accredited route's `l1sig`)
+/// build their own environment and prove through this, under the same gate.
+pub fn prove_env(env: ExecutorEnv<'_>, g: &Guest) -> Result<Proved> {
     prove_gate_env()?;
     let opts = ProverOpts::succinct().with_dev_mode(false);
     let t = std::time::Instant::now();

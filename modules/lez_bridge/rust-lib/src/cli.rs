@@ -52,6 +52,11 @@ impl Cli {
         if let Some(home) = std::env::var_os("HOME") {
             c.env("HOME", home);
         }
+        // LEZ v0.4.0 encrypts wallets by default: forward LEE_WALLET_PASSWORD if the host set it
+        // (never hardcode or persist a password here).
+        if let Some(pw) = std::env::var_os("LEE_WALLET_PASSWORD") {
+            c.env("LEE_WALLET_PASSWORD", pw);
+        }
         c.args(self.argv(args));
         c
     }
@@ -67,8 +72,22 @@ impl Cli {
         if !is_executable(&self.program) {
             return Err(format!("there is no lez-bridge program at {} (set it in Settings)", self.program.display()));
         }
-        if !self.wallet_dir.join("storage.json").exists() {
+        let storage = self.wallet_dir.join("storage.json");
+        if !storage.exists() {
             return Err(format!("there is no wallet in {} (set the wallet folder in Settings)", self.wallet_dir.display()));
+        }
+        // LEZ v0.4.0 encrypted storage (`lez/wallet/src/storage/mod.rs`) holds a JSON object with
+        // a "ciphertext" field; opening it without LEE_WALLET_PASSWORD would fail on a non-TTY stdin.
+        if std::env::var_os("LEE_WALLET_PASSWORD").is_none()
+            && std::fs::read_to_string(&storage)
+                .ok()
+                .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                .is_some_and(|v| v.get("ciphertext").is_some())
+        {
+            return Err(format!(
+                "the wallet in {} is encrypted (LEZ v0.4.0); set LEE_WALLET_PASSWORD in the environment to use it non-interactively",
+                self.wallet_dir.display()
+            ));
         }
         Ok(())
     }

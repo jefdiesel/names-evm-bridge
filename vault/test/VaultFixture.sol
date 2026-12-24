@@ -20,6 +20,7 @@ abstract contract VaultFixture is Test {
 
     bytes32 constant G2 = keccak256("g2-image");
     bytes32 constant G3 = keccak256("g3-image");
+    bytes32 constant G4 = keccak256("g4-image");
     bytes32 constant LEZ_CHAIN = keccak256("lez-chain");
     bytes32 constant ZONE = keccak256("zone");
     bytes32 constant PROGRAM = keccak256("program");
@@ -40,6 +41,7 @@ abstract contract VaultFixture is Test {
             IRiscZeroVerifier(address(mv)),
             G2,
             G3,
+            G4,
             LEZ_CHAIN,
             ZONE,
             PROGRAM,

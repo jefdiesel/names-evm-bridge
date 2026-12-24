@@ -29,15 +29,24 @@
 
 - **This file: an operator's map, complete for what exists, outline for what does not.** It names the real commands
   and where each lives. The detailed journeys of the light-client follower (install, configure, run, monitor, deferral,
-  concurrency, stall detection) are written beside its code on branch `lc-daemon`
-  (`lez-bridge/attest/follower/README.md`), with the module and IDL documents there; the operator reward and update
-  costs in `docs/LC-INCENTIVE.md` and `docs/LC-COSTS.md` (branch `lc-incentive`; the second not written when this was); the bridge services' operations in
+  concurrency, stall detection) are written beside its code (`lez-bridge/attest/follower/README.md`, written on branch
+  `lc-daemon` and imported into this branch on 2026-12-23). The headless Logos modules, `lez_bridge_operator` (jobs
+  `outbound_watch`, `outbound_prep`, `claim_relay`) and `lez_light_client` (the follower job), have their operator
+  journey in `docs/OPERATOR.md`: install, configure, run, monitor, stop, upgrade, and run as a service. The operator
+  reward and update costs are in `docs/LC-INCENTIVE.md` and `docs/LC-COSTS.md` (branch `lc-incentive`; the second not
+  written when this was); the bridge services' operations in
   `docs/OPS-V5-V6.md` (branch `v6-ops`, private: it names hosts and paths). This file does not repeat them.
 - **RUN on our public chain:** the light-client loops (`lc-public`, `lc-handoff`), the claim relays (v4–v7), the
   settlement service and the v5 outbound updater (`v5-unattended`).
-- **TESTED, not run against a LEZ chain:** `lc-follower` (branch `lc-daemon`: unit tests and a stand-in chain).
-- **NOT BUILT:** the bridge's relay, settlement and updater as Logos modules with a headless CLI/daemon (RFP-022 U3, M5);
-  a release relayer daemon; a published, packaged operator release of any of them.
+- **TESTED, not run against a LEZ v0.4.1 chain:** the `lc-follower` binary (ported to LEZ v0.4.1 on 2026-12-23: unit
+  tests, a stand-in chain and loopback stand-ins; run before, on LEZ v0.4.0-rc, on a throwaway local chain; its
+  README).
+- **Built as Logos modules and tested headless** (this branch, `docs/OPERATOR.md`): the claim relay
+  (`claim_relay`), the v8 outbound watch and update preparation (`outbound_watch`, `outbound_prep`; they never prove,
+  sign or send) and the light-client follower (`lez_light_client`, the same follower engine as a job). The follower
+  job made a real finality send; `claim_relay` ran a dry run only and posted nothing.
+- **NOT BUILT:** the settlement service and the outbound updater's proving and sending as Logos modules (RFP-022 U3,
+  M5); a release relayer daemon; a published, packaged operator release of any of them.
 
 ## 1. Who may operate, and what for
 
@@ -70,7 +79,8 @@ are the only operator of each on our public chain ([SECURITY-AND-TRUST.md](SECUR
   ```
   Each send is first checked natively with the program's own code; a refusal prints its `RFP021-Enn` code and sends
   nothing (`docs/ERROR-CODES.md` on `public-update`). Exact flags: `lez-bridge attest <command> --help`.
-- **The component (branch `lc-daemon`, TESTED only):** `lc-follower check|run|status --config <file>`; reads Ethereum
+- **The component (TESTED only):** `lc-follower check|once|run|status --config <file>` (`once`: one cycle, then exit;
+  `check`: read everything, print the decision, send nothing); reads Ethereum
   through the Logos `beacon_api_module` when Logos Core answers, else configured beacon endpoints; re-reads the store
   just before each send; defers each update by `SHA256("lc-follower/defer/v1" ‖ operator ‖ instance ‖ target) mod
   (max_defer_s + 1)` seconds (default `max_defer_s` 300: on average 150 s with one operator, 300/(n+1) s with n); stops
@@ -92,7 +102,9 @@ are the only operator of each on our public chain ([SECURITY-AND-TRUST.md](SECUR
 
 - **What it does:** co-signs a public claim, or a public burn to its bridge (RUNBOOK §19), as its fee payer, after strict checks
   (`DESIGN.md` §3.6; caps per deposit, per IP, per UTC day; a payer floor; every decision one JSON log line).
-- **Run it:** `public-demo/relayer/relayer.py` with `lez-bridge relay-cosign`, reached only through the RPC filter
+- **Run it:** `public-demo/relayer/relayer.py` with `lez-bridge relay-cosign` (checks a half-signed public claim and,
+  with `--submit`, co-signs it as `--payer` and sends it) and `lez-bridge relay-payer-key --payer …` (prints the payer's
+  next signing key state for `GET /relay/info`), reached only through the RPC filter
   `public-demo/proxy/lez-rpc-proxy.py --relay <loopback>` (JSON-RPC `bridge_relayInfo`, `bridge_relayClaim`,
   `bridge_relayBurn`); on the build host `public-demo/demo.sh start relayer`. Settings are environment variables
   (`PAYER`, `MAX_GAS`, `MAX_FEE`, `DAILY_MAX`, `IP_DAILY_MAX`, `MIN_PAYER_BALANCE`, `MAX_RELAYS`, `DESK_STATE`,
@@ -162,5 +174,5 @@ are the only operator of each on our public chain ([SECURITY-AND-TRUST.md](SECUR
 
 `AGENTS.md`; `DESIGN.md` §3.6, §4, §9; `public-demo/RUNBOOK.md` (not published) §13, §19, §22, §23; `public-demo/relayer/relayer.py`;
 `public-demo/settle/settle.py`; `public-demo/updater/updater.py`; `vault/src/SeqSigGate.sol`,
-`UpdateGatedVerifier.sol`; `lez-bridge/attest/follower/README.md` (branch `lc-daemon`);
+`UpdateGatedVerifier.sol`; `lez-bridge/attest/follower/README.md`;
 `public-demo/prove/cli-ws-20261117/README.md` (branch `public-update`); `docs/EVIDENCE.md`.

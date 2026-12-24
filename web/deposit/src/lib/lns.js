@@ -1,5 +1,5 @@
 // LNS names as a bridge destination: from a name a person types (`alice`) to the public LEZ
-// account its holder published, read straight from the LEZ 0.4 bridge test network's JSON-RPC.
+// account its holder published, read straight from our test network's JSON-RPC (lez.nameswallet.app).
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //
 // Format facts and their sources: ../../LNS.md. In short (logos-names, branch rc3-port, 045a6fd):
@@ -19,7 +19,7 @@
 // No network at import time, no storage of any kind: every resolve reads the chain again.
 
 export const LNS_RPC = 'https://lez.nameswallet.app/';
-/** The LNS names registry on the LEZ 0.4 bridge test network (rc3-port, deployed 2026-11-13). */
+/** The LNS names registry on our test network (rc3-port, deployed 2026-11-13). */
 export const LNS_PROGRAM = '6Yxj5k8AiuBSuMAYVQFGrYKjJGUSSaWWgoB9D9XXN3gA';
 export const NAME_MAX = 32;
 /** How long after `expires` a name is still held (and then not registered): 30 days, core GRACE_MS. */
@@ -317,7 +317,7 @@ export async function resolve(name, options = {}) {
   try {
     const asked = await lookup(name, ctx);
     if (asked.error) return asked.error;
-    if (!asked.found) return fail('not_found', 'No such name on LEZ 0.4.', asked.at);
+    if (!asked.found) return fail('not_found', 'No such name on our test network.', asked.at);
     let used = asked;
     let usedName = name;
     let forwardedFrom = null;
@@ -359,7 +359,7 @@ export async function resolve(name, options = {}) {
     };
   } catch (e) {
     if (e instanceof UsageError) throw e;
-    return fail('rpc_error', `The LEZ 0.4 network can't be read now: ${e.message}.`);
+    return fail('rpc_error', `Our test network can't be read now: ${e.message}.`);
   }
 }
 
@@ -380,7 +380,7 @@ export async function confirmSame(first, options = {}) {
   }
   const same = again.accountId === first.accountId && again.name === first.name && again.forwardedFrom === first.forwardedFrom && again.channel === first.channel && again.block >= first.block;
   if (!same) {
-    const why = again.channel !== first.channel ? 'the LEZ 0.4 network was reset'
+    const why = again.channel !== first.channel ? 'our test network was reset'
       : again.block < first.block ? 'the network answered from an older block'
         : `it now goes to ${again.account}`;
     return fail('changed', `The LNS name ${asked} changed since you checked it: ${why}. Nothing was sent. Check the name with its holder.`, { before: first, after: again });
@@ -397,5 +397,5 @@ export function shortAccount(account) {
 /** The confirmation line the page shows under the field (LNS.md, "Wording"). */
 export function confirmationLine(result) {
   const from = result.forwardedFrom ? `${result.forwardedFrom} → ${result.name}` : result.name;
-  return `${from} → ${shortAccount(result.account)} on LEZ 0.4. The deposit is bound to this account, not to the name.`;
+  return `${from} → ${shortAccount(result.account)} on our test network. The deposit is bound to this account, not to the name.`;
 }

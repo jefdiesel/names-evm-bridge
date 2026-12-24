@@ -79,6 +79,7 @@ DEPLOYABLE_SPECS=(
   "lez-bridge|bridge_methods|bridge_guest|BRIDGE_GUEST|deployable"
   "lez-bridge|attest_methods|attest_guest|ATTEST_GUEST|deployable"
   "lez-bridge|attest_methods|attest_probe_guest|ATTEST_PROBE_GUEST|deployable"
+  "scripts/repro-attest-public|attest_public_methods|attest_guest_public|ATTEST_GUEST_PUBLIC|deployable"
   "lez-bridge/outbound|outbound_host|outbound_guest|OUTBOUND_GUEST|deployable"
   "lez-bridge/outbound|outbound_host|outbound_guest_trusted_tip|OUTBOUND_GUEST_TRUSTED_TIP|deployable"
   "lez-bridge/outbound|outbound_host|release_guest|RELEASE_GUEST|deployable"
@@ -86,6 +87,8 @@ DEPLOYABLE_SPECS=(
   "lez-bridge/outbound-seqsig|seqsig_host|outbound_guest_seqsig|OUTBOUND_GUEST_SEQSIG|deployable"
   "lez-bridge/outbound-seqsig|seqsig_host|seqsig_evidence_guest|SEQSIG_EVIDENCE_GUEST|deployable"
   "lez-bridge/reclaim|reclaim_host|reclaim_guest|RECLAIM_GUEST|deployable"
+  "lez-bridge/outbound-l1sig|l1sig_host|outbound_guest_l1sig|OUTBOUND_GUEST_L1SIG|deployable"
+  "lez-bridge/outbound-l1sig|l1sig_host|l1sig_aux_guest|L1SIG_AUX_GUEST|deployable"
 )
 
 RESEARCH_SPECS=(

@@ -1,0 +1,15 @@
+# The accredited-checkpoint route (branch seqsig-accredited): the executor-only driver `l1sig` for the
+# two new guests, methods/outbound_guest_l1sig (TrustedTip + accredited endorsements) and
+# methods/l1sig_aux_guest (rotation, equivocation, checkpoint). Its own workspace, like
+# outbound-seqsig/: no existing guest, host or lock is touched. The native check is l1sig_core
+# (lez-bridge/l1sig, its own workspace, pure Rust). Executor only: nothing here proves. Its Cargo.lock
+# is a copy of outbound-seqsig's until the build host's first build rewrites it (RUN-AFTER-3AM.txt).
+[workspace]
+resolver = "3"
+members = ["host"]
+
+[patch.crates-io]
+keccak = { git = "https://github.com/logos-blockchain/sponges", rev = "3a56e99771beedf04946eab21a4a62adc2951377" }
+
+[profile.release]
+opt-level = 3

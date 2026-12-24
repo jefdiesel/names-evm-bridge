@@ -1,0 +1,28 @@
+{
+ "journey": "10-r2-stored",
+ "ok": true,
+ "ms": 20025,
+ "steps": [
+  {
+   "step": "open LEZ Bridge",
+   "ok": true,
+   "ms": 2241
+  },
+  {
+   "step": "Deposits and claims lists both stored deposits, each read from its own deployment",
+   "ok": true,
+   "ms": 17321
+  },
+  {
+   "step": "a deposit from a bridge that is not the active one claims no anchor numbers of its own",
+   "ok": true,
+   "ms": 180
+  },
+  {
+   "step": "Deposit screen top: the no-attestation note shows and no private account is preselected",
+   "ok": true,
+   "ms": 282
+  }
+ ],
+ "skipped": []
+}

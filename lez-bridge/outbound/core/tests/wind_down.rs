@@ -332,8 +332,8 @@ mod full_update_tests {
         wire,
     };
 
-    const PUBLIC_TEMPLATE: &[u8] = include_bytes!("../../fixtures/public9/block-2895.bin");
-    const PRIVATE_TEMPLATE: &[u8] = include_bytes!("../../fixtures/private/block-4998.bin");
+    const PUBLIC_TEMPLATE: &[u8] = include_bytes!("../../fixtures/v040/block-34.bin");
+    const PRIVATE_TEMPLATE: &[u8] = include_bytes!("../../fixtures/v040/block-137.bin");
 
     fn public_tx(root: RootCall) -> wire::LeeTransaction {
         let mut block = wire::Block::try_from_slice(PUBLIC_TEMPLATE).unwrap();
@@ -383,7 +383,7 @@ mod full_update_tests {
     fn seal_block(block_id: u64, prev_hash: [u8; 32], transactions: Vec<wire::LeeTransaction>) -> (Vec<u8>, BlockRef) {
         let mut b = wire::Block {
             header: wire::BlockHeader { block_id, prev_block_hash: prev_hash, hash: [0; 32], timestamp: 1_700_000_000 + block_id },
-            body: wire::BlockBody { transactions, reverted: Vec::new() },
+            body: wire::BlockBody { transactions, receipts: Vec::new() },
             bedrock_status: wire::BedrockStatus::Finalized,
         };
         let raw0 = borsh::to_vec(&b).unwrap();

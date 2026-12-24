@@ -1,0 +1,15 @@
+{
+  "_about": "A throwaway loopback LEZ v0.4.1 chain (scripts/e2e-ci.sh, deploy/test-deploy.sh, judge demo): random channel id per run, so nothing is pinned; the CLI reads channel and zone from the chain.",
+  "name": "local-v041",
+  "lez_protocol": "v0.4.1",
+  "lez_rpc": "http://127.0.0.1:6460",
+  "lez_rpc_forward": "",
+  "channel_id": "",
+  "lez_zone_id": "",
+  "programs": {
+    "bridge": "",
+    "token": "",
+    "attest": "",
+    "attest_probe": ""
+  }
+}

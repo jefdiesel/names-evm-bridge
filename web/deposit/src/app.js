@@ -177,7 +177,7 @@ let draftTimer = null;
 function updateDraft(delay = 0) {
   clearTimeout(draftTimer);
   if (ui.mode !== 'make') return; // a deposit code's state is never replaced by a draft
-  // an LNS name in the account box (LNS.md): resolved on LEZ 0.4 after a longer pause (Argon2id)
+  // an LNS name in the account box (LNS.md): resolved on our test network after a longer pause (Argon2id)
   const typed = ui.dest === 'own' && !DEMO_ACCOUNT ? normalizeName(ui.account) : null;
   const name = typed?.kind === 'name' ? typed.name : null;
   if (!name) lnsSeq++; // a lookup still running is for text that is gone
@@ -201,14 +201,14 @@ const derive = (n) => {
   return derived.get(n);
 };
 let lnsSeq = 0;
-const rpcFailed = (e) => ({ ok: false, code: 'rpc_error', message: `The LEZ 0.4 network can’t be read now: ${e?.message || e}.` });
+const rpcFailed = (e) => ({ ok: false, code: 'rpc_error', message: `Our test network can’t be read now: ${e?.message || e}.` });
 async function lookUpName(name) {
   const seq = ++lnsSeq;
   ui.lns = { name, state: 'looking' };
   ui.lnsCheck = null;
   await flow.setDraft({ token: ui.token, denomIndex: ui.denomIndex, account: '' }).catch(() => {});
   render(S());
-  say(`Checking ${name} on LEZ 0.4…`);
+  say(`Checking ${name} on our test network…`);
   let r;
   try {
     r = await lnsResolve(name, { derive });
@@ -355,26 +355,27 @@ function head(s, { refused, sent }) {
   else if (ui.mode === 'paste') wrap.append(title('Open a deposit code')); // the step says how
   else if (ui.mode === 'request' && s.request && ui.madeHere) wrap.append(title(`Deposit ${amt(s.request.amount)} ${sym(s)}`), h('p', { class: 'sub' }, 'The deposit made on this page, found again from its link.'));
   else if (ui.mode === 'request' && s.request) wrap.append(title(`Deposit ${amt(s.request.amount)} ${sym(s)}`), h('p', { class: 'sub' }, 'From your Names Wallet’s deposit code. This page never sees its secret.'), compareDigits(s.request.commitment));
-  else wrap.append(title('Bridge Sepolia ETH to Logos'), h('p', { class: 'sub' }, 'Send test ETH from Sepolia to an account on the bridge test network.'));
+  else wrap.append(title('Bridge Sepolia ETH to Logos'), h('p', { class: 'sub' }, 'Send test ETH from Sepolia to an account on our test network.'));
   return wrap;
 }
 
 // --- the form: token, amount, LEZ account
 
 // Which account (no demo account, v3): the one rule is that the account's keys must be in the
-// person's LEZ 0.4 wallet (Names Wallet 0.17 keeps one apart from the LEZ 0.3 one), or held by the
-// person for the claim tool. A LEZ 0.4 wallet restored from the same recovery phrase has the same
-// public account ids as LEZ 0.3 (checked by the wallet session, 2026-11-14); one created new has
-// different ones. The words follow what the 0.17 wallet shows: the Wallet page's network switch
+// person's wallet for our test network (the Names Wallet keeps one per network), or held by the
+// person for the claim tool. A wallet restored from the same recovery phrase has the same public
+// account ids (checked by the wallet session, 2026-11-14); one created new has different ones.
+// The old public LEZ 0.3 testnet was shut down by Logos (announced 2026-11-27), so the page no
+// longer mentions it. The words follow what the 0.17 wallet shows: the Wallet page's network switch
 // (LEZ 0.4) and its "Bridge test network" card, whose "Public account" line has Copy (the full id;
 // Settings → Accounts shows ids shortened, without Copy). That build's card can also list LEZ 0.3
 // accounts and the switch does not always refresh it, hence "LEZ 0.4 selected when you copy".
 // Restoring versus making a LEZ 0.4 wallet is the wallet's own flow: the page does not steer
 // people into new keys.
-const ACCOUNT_WHICH = 'Use a public account whose keys are in your LEZ 0.4 wallet (Names Wallet 0.17), or another LEZ 0.4 account whose keys you hold.';
+const ACCOUNT_WHICH = 'Use a public account whose keys are in your Names Wallet on our test network, or another account on our test network whose keys you hold.';
 const ACCOUNT_HINT = DEMO_ACCOUNT
   ? 'The account ID your wallet shows (Public/… or Private/… is fine).'
-  : 'In Names Wallet 0.17: on the Wallet page choose LEZ 0.4, then use Copy next to Public account in the Bridge test network card. Make sure LEZ 0.4 is the network selected when you copy. An account that is only in your LEZ 0.3 wallet cannot claim this deposit. (A LEZ 0.4 wallet restored from the same recovery phrase has the same public accounts; one created new has different ones.)';
+  : 'In Names Wallet: on the Wallet page choose LEZ 0.4 (our test network), then use Copy next to Public account in the Bridge test network card. Make sure LEZ 0.4 is the network selected when you copy. An account from a wallet on another network cannot claim this deposit. (A wallet restored from the same recovery phrase has the same public accounts; one created new has different ones.)';
 // What the page cannot know: it never talks to the wallet. The claim does: the Names Wallet's
 // "Claim a bridge deposit" checks the account against its own, and the lez_bridge module it calls
 // refuses an account the wallet has not given (modules/lez_bridge/rust-lib/src/relayed.rs, relayed_gates).
@@ -390,9 +391,9 @@ const ORDER_NOW = (unit) => `you deposit ${unit} here, on Sepolia.`;
 // "Claim a bridge deposit", a screen of that title, "Choose the claim file", then "Claim").
 const IN_WALLET = 'in the Names Wallet (Wallet → LEZ 0.4 → “Claim a bridge deposit”)';
 const ORDER_LATER = LOGOS_SIDE.selfClaim
-  ? `you claim it into your LEZ 0.4 account on ${LOGOS_SIDE.network}, ${IN_WALLET}.`
-  : `you claim it into your LEZ 0.4 account on ${LOGOS_SIDE.network}, ${IN_WALLET}. That wallet build (0.17) is not released yet.`;
-const DEMO_LINE = DEMO_ACCOUNT ? `The test ETH goes to the team’s demo account, ${DEMO_ACCOUNT.slice(0, 8)}…${DEMO_ACCOUNT.slice(-4)}, on the bridge test network. It shows the whole flow; it is not yours to spend.` : '';
+  ? `you claim it into your account on ${LOGOS_SIDE.network}, ${IN_WALLET}.`
+  : `you claim it into your account on ${LOGOS_SIDE.network}, ${IN_WALLET}. That wallet build (0.17) is not released yet.`;
+const DEMO_LINE = DEMO_ACCOUNT ? `The test ETH goes to the team’s demo account, ${DEMO_ACCOUNT.slice(0, 8)}…${DEMO_ACCOUNT.slice(-4)}, on our test network. It shows the whole flow; it is not yours to spend.` : '';
 // A claim is signed by the receiving account and needs the claim file (review C): nobody else
 // can claim an own-account deposit, and the team can claim a demo deposit only with the file.
 // Secondary facts about an own-account claim (shown small, before and after the deposit).
@@ -408,20 +409,20 @@ const CLAIM_WHEN = (final) =>
 const CLAIM_STEPS = ['Open the Names Wallet in Basecamp.', 'Wallet → LEZ 0.4 → “Claim a bridge deposit”.', '“Choose the claim file”: the one you saved here.', 'Press “Claim” and approve it.'];
 const claimHowto = () => h('ol', { class: 'claim-howto' }, CLAIM_STEPS.map((t) => h('li', {}, t)));
 const DEMO_CLAIM = 'The demo account is the team’s, and a claim needs both your claim file and that account’s signature: the team can claim this deposit only with your claim file. Without it, the deposit stays in the vault.';
-const OWN_TICK_WHICH = 'The keys of this account are in my LEZ 0.4 wallet (Names Wallet 0.17), or I hold them myself.';
+const OWN_TICK_WHICH = 'The keys of this account are in my Names Wallet on our test network, or I hold them myself.';
 // An LNS name gives its holder's published account, which may not be the depositor's: whoever's
 // account it is claims with the claim file.
-const OWN_TICK_NAME = `This is the account the name gives. Its keys are in my LEZ 0.4 wallet (Names Wallet 0.17), or I will give the claim file to the name’s holder. I understand the claim waits for that wallet build.`;
-const LNS_WHICH = 'An LNS name works only if it is registered on LEZ 0.4 and its holder published a public account; the deposit is bound to that account, not to the name.';
+const OWN_TICK_NAME = `This is the account the name gives. Its keys are in my Names Wallet on our test network, or I will give the claim file to the name’s holder. I understand the claim waits for that wallet build.`;
+const LNS_WHICH = 'An LNS name works only if it is registered on our test network and its holder published a public account; the deposit is bound to that account, not to the name.';
 const LNS_PRIVACY = 'The page checks the exact name you type. Names cannot be searched or listed. Checking takes about a second, and only the record’s account is sent to the network, never the name.';
 const OWN_TICK = DEMO_ACCOUNT
   ? (LOGOS_SIDE.selfClaim ? 'This is my account' : 'This is my account. I understand the claim waits for that wallet build.')
   : LOGOS_SIDE.selfClaim ? OWN_TICK_WHICH : `${OWN_TICK_WHICH} I understand the claim waits for that wallet build.`;
 // The deposit desk (bridge fee): the owner's words.
-const FEE_COVERS = 'It covers the claim’s fee on the bridge test network.';
+const FEE_COVERS = 'It covers the claim’s fee on our test network.';
 
 /** The site's network label (partials/README.md §4), once per screen, above the action. */
-const onLabel = () => h('p', { class: 'site-on' }, 'Runs on ', h('b', {}, 'Sepolia'), ' and ', h('b', {}, 'LEZ 0.4'), ' ', h('span', {}, 'bridge test network. Not on LEZ 0.3.'));
+const onLabel = () => h('p', { class: 'site-on' }, 'Runs on ', h('b', {}, 'Sepolia'), ' and ', h('b', {}, 'our test network'), ' ', h('span', {}, 'a demo: test coins only, and our network is reset now and then.'));
 
 function segmented(name, label, options, onPick) {
   return h(
@@ -497,7 +498,7 @@ function stepSummary(s, id) {
   if (id === 'connect') return `Wallet ${shortHex(addr(s.account))}, on Sepolia`;
   if (id === 'amount') return `Amount: ${formatUnits(BigInt(t.denoms[ui.denomIndex]), t.decimals)} ${t.unit || t.symbol}`;
   if (id === 'account' && ui.lns?.state === 'ok' && s.draft?.accountId) return `To: ${ui.lns.r.name} → ${s.draft.accountId.slice(0, 6)}…${s.draft.accountId.slice(-6)}`;
-  if (id === 'account') return ui.dest === 'demo' ? 'To: the team’s demo account' : s.draft?.accountId ? `To: ${s.draft.accountLabel ? s.draft.accountLabel + '/' : ''}${s.draft.accountId.slice(0, 6)}…${s.draft.accountId.slice(-6)}` : 'To: your LEZ 0.4 account';
+  if (id === 'account') return ui.dest === 'demo' ? 'To: the team’s demo account' : s.draft?.accountId ? `To: ${s.draft.accountLabel ? s.draft.accountLabel + '/' : ''}${s.draft.accountId.slice(0, 6)}…${s.draft.accountId.slice(-6)}` : 'To: your account on our test network';
   if (id === 'code') return s.request ? `Deposit code: ${amt(s.request.amount)} ${sym(s)}` : 'Deposit code';
   return '';
 }
@@ -574,13 +575,13 @@ function accountControls() {
     h(
       'div',
       { class: 'own', id: 'own-box', hidden: ui.dest !== 'own' },
-      h('label', { for: 'acct' }, DEMO_ACCOUNT ? 'Your LEZ account' : 'Your LEZ 0.4 account or LNS name'),
+      h('label', { for: 'acct' }, DEMO_ACCOUNT ? 'Your LEZ account' : 'Your account or LNS name on our test network'),
       input,
       h('p', { class: 'hint', id: 'acct-status' }),
       h(
         'div',
         { class: 'callout caution', id: 'unclaimable', role: 'group', 'aria-labelledby': 'unclaimable-h', hidden: true },
-        h('strong', { id: 'unclaimable-h' }, DEMO_ACCOUNT ? '! Check that this is your account' : '! Check that your LEZ 0.4 wallet holds this account’s keys'),
+        h('strong', { id: 'unclaimable-h' }, DEMO_ACCOUNT ? '! Check that this is your account' : '! Check that your wallet for our test network holds this account’s keys'),
         h('p', { id: 'acct-lns', hidden: true }),
         h('p', { class: 'acct-confirm mono', id: 'acct-confirm' }),
         h('label', { class: 'ack' }, h('input', { type: 'checkbox', id: 'unclaimable-ack', onchange: (e) => flow.ackUnclaimable(e.target.checked) }), h('span', { id: 'unclaimable-tick' }, OWN_TICK)),
@@ -678,7 +679,7 @@ function syncAccount(s) {
   const input = $('acct');
   const valid = own && !err && s.draft?.accountId && (!l || l.state === 'ok');
   if (status && input) {
-    status.textContent = err ? err.message : l?.state === 'looking' ? `Checking ${l.name} on LEZ 0.4…` : valid ? `${l ? `${l.r.forwardedFrom ? `${l.r.forwardedFrom} → ` : ''}${l.r.name} → ` : ''}LEZ account ${s.draft.accountLabel ? s.draft.accountLabel + '/' : ''}${s.draft.accountId.slice(0, 8)}…${s.draft.accountId.slice(-4)}.` : '';
+    status.textContent = err ? err.message : l?.state === 'looking' ? `Checking ${l.name} on our test network…` : valid ? `${l ? `${l.r.forwardedFrom ? `${l.r.forwardedFrom} → ` : ''}${l.r.name} → ` : ''}LEZ account ${s.draft.accountLabel ? s.draft.accountLabel + '/' : ''}${s.draft.accountId.slice(0, 8)}…${s.draft.accountId.slice(-4)}.` : '';
     status.hidden = !err && !valid && l?.state !== 'looking';
     status.classList.toggle('error', !!err);
     status.classList.toggle('ok', !!valid);
@@ -805,7 +806,7 @@ function actionPanel(s, { connected, onSepolia, sent, refused }) {
   }
   if (ui.mode === 'make' && ui.makeStep === 'account') {
     const ok = accountOk(s);
-    const why = ok ? null : ui.lns?.state === 'looking' ? `Checking ${ui.lns.name}…` : !s.draft?.accountId ? (DEMO_ACCOUNT ? 'Paste your LEZ account above, or use the demo account.' : 'Paste your LEZ 0.4 account or type an LNS name above.') : 'Tick the box above.';
+    const why = ok ? null : ui.lns?.state === 'looking' ? `Checking ${ui.lns.name}…` : !s.draft?.accountId ? (DEMO_ACCOUNT ? 'Paste your LEZ account above, or use the demo account.' : 'Paste your account on our test network or type an LNS name above.') : 'Tick the box above.';
     p.append(...primary('Continue', () => goStep('save'), { disabled: !ok, why }));
     return p;
   }
@@ -882,7 +883,7 @@ function actionPanel(s, { connected, onSepolia, sent, refused }) {
   if (s.needsApproval) {
     p.append(...primary(`Approve ${amt(total)} ${sym()}`, () => flow.approve(), { disabled: blockedByAck, why: blockedByAck ? 'Tick the box above first.' : null }));
   } else {
-    if (ui.lnsCheck === 'checking') p.append(statusLine('busy', `Checking ${ui.lns?.name} on LEZ 0.4 again…`));
+    if (ui.lnsCheck === 'checking') p.append(statusLine('busy', `Checking ${ui.lns?.name} on our test network again…`));
     else if (ui.lnsCheck?.message) p.append(statusLine('bad', ui.lnsCheck.message));
     p.append(...primary(`Deposit ${amt(total)} ${sym()}`, () => depositNow(), { disabled: blockedByAck || ui.lnsCheck === 'checking' || !!ui.lnsCheck?.message, why: blockedByAck ? 'Tick the box above first.' : ui.lnsCheck?.message ? 'Go back to step 3 to check the name again.' : null }));
   }
@@ -960,7 +961,7 @@ function notes(s, { sent, refused }) {
 const isDemo = (s) => !!DEMO_ACCOUNT && s.draft?.accountId === DEMO_ACCOUNT;
 
 /** The wallet test build: one link text everywhere (src/lib/links.js has the address). */
-const walletLink = () => h('a', { href: WALLET_TEST_BUILD, 'data-link': 'wallet-test-build' }, 'Get the Names Wallet test build for LEZ 0.4');
+const walletLink = () => h('a', { href: WALLET_TEST_BUILD, 'data-link': 'wallet-test-build' }, 'Get the Names Wallet test build for our test network');
 
 /** The side panel: before the deposit what happens and the wallet link; after it the status. */
 function sidePanel(s, { after, sent, connected, onSepolia }) {
@@ -979,7 +980,7 @@ function sidePanel(s, { after, sent, connected, onSepolia }) {
         { class: 'what' },
         h('li', {}, 'You deposit on Sepolia.'),
         h('li', {}, 'It becomes final on Sepolia: up to about 20 minutes.'),
-        h('li', {}, code ? 'Your Names Wallet shows it and offers the claim (LEZ 0.4).' : 'You claim it in your Names Wallet (LEZ 0.4).'),
+        h('li', {}, code ? 'Your Names Wallet shows it and offers the claim (our test network).' : 'You claim it in your Names Wallet (our test network).'),
       ),
     );
     // a visual summary of what the steps already show (hidden from screen readers: said in the card)
@@ -1471,9 +1472,9 @@ function bridgeCodeView(host) {
       h('h2', { id: 'br-h' }, 'Bridge code'),
       codeBox,
       copy,
-      h('div', { class: 'compare', role: 'group', 'aria-labelledby': 'br-words br-line' }, words, h('p', { class: 'compare-line', id: 'br-line' }, 'Your Names Wallet shows the same four words once it has checked the code on Sepolia and on the bridge test network.')),
+      h('div', { class: 'compare', role: 'group', 'aria-labelledby': 'br-words br-line' }, words, h('p', { class: 'compare-line', id: 'br-line' }, 'Your Names Wallet shows the same four words once it has checked the code on Sepolia and on our test network.')),
       more('Details',
-        h('p', {}, 'The code holds only public facts: the vault, its gate and deposit desk, the bridge program and its Config on the bridge test network, the wrapped tokens and their amounts, the proof image ids, and the network address the wallet reads.'),
+        h('p', {}, 'The code holds only public facts: the vault, its gate and deposit desk, the bridge program and its Config on our test network, the wrapped tokens and their amounts, the proof image ids, and the network address the wallet reads.'),
         h('p', {}, 'A bridge code decides where deposits go. Take it only from the bridge’s own page; the same code and words are on ', h('a', { href: 'about/verify/' }, 'Verify this page'), '.')),
     ),
   );

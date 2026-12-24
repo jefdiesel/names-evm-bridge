@@ -18,6 +18,7 @@ contract AdminTimelockTest is VaultFixture {
             IRiscZeroVerifier(address(mv)),
             G2,
             G3,
+            G4,
             LEZ_CHAIN,
             ZONE,
             PROGRAM,

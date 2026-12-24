@@ -1,0 +1,33 @@
+{
+ "journey": "08-admin",
+ "ok": true,
+ "ms": 22687,
+ "steps": [
+  {
+   "step": "open LEZ Bridge and navigate to Admin",
+   "ok": true,
+   "ms": 12154
+  },
+  {
+   "step": "verify Admin loads with no error and Attestation card hidden on v5 (R1)",
+   "ok": true,
+   "ms": 8022
+  },
+  {
+   "step": "verify read-only guardrails on LEZ and Ethereum controls",
+   "ok": true,
+   "ms": 522
+  },
+  {
+   "step": "verify the Ethereum admin planner on v5: the pending list says v5 has no timelock, and a cap change plans as one instant call (read-only eth_calls; nothing is signed)",
+   "ok": true,
+   "ms": 1855
+  },
+  {
+   "step": "capture Admin",
+   "ok": true,
+   "ms": 134
+  }
+ ],
+ "skipped": []
+}

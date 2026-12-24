@@ -87,7 +87,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # Methods a wallet, an app's CLI, a status snapshot or a block scanner uses: every method of
-# lez/sequencer/service/rpc/src/lib.rs (v0.4.0-rc1 to rc3) except the two operator calls below.
+# lez/sequencer/service/rpc/src/lib.rs (v0.4.0-rc1 to v0.4.0) except the operator calls below.
 # Add one with --allow-method NAME.
 ALLOWED = {
     "sendTransaction",
@@ -98,6 +98,7 @@ ALLOWED = {
     "getLastBlockId",
     "getAccountBalance",
     "getTransaction",
+    "getTransactionReceipt",
     "getAccountsNonces",
     "getAccountView",
     "getPublications",
@@ -107,9 +108,12 @@ ALLOWED = {
     "getAccount",
     "getProgramIds",
     "getChannelId",
+    "getZoneId",  # LEZ v0.4.1: the zone every signature is bound to (read-only)
+    "getSequencerStatus",
+    "getSystemProposals",
 }
 # Named here so the refusal is deliberate and testable: operator-only (no auth upstream).
-DENIED = {"getCrossZoneDeadLetters", "requeueCrossZoneDeadLetter"}
+DENIED = {"getCrossZoneDeadLetters", "requeueCrossZoneDeadLetter", "submitSystemApproval"}
 # Served by the proxy itself from the claim relay (--relay), never sent to the sequencer.
 RELAY_METHODS = {"bridge_relayInfo", "bridge_relayClaim", "bridge_relayBurn"}
 # Served by the test-LEZ faucet (--faucet, public-demo/faucet/faucet.py), never sent to the sequencer.
@@ -117,6 +121,9 @@ FAUCET_METHODS = {"bridge_faucetInfo", "bridge_faucet"}
 # Served by the settlement service (--settle, public-demo/settle/settle.py), never sent to the sequencer.
 SETTLE_METHODS = {"bridge_settleInfo", "bridge_settle", "bridge_settleStatus", "bridge_settleBundle"}
 LOOPBACK_METHODS = RELAY_METHODS | FAUCET_METHODS | SETTLE_METHODS
+
+# Shed at the connection limit, before any request is read: a bridge app may send again.
+SHED_BODY = b'{"jsonrpc":"2.0","id":null,"error":{"code":-32005,"message":"server busy; retry later; nothing was sent"}}'
 
 DEFAULTS = dict(
     SEND_MAX=768 * 1024,  # a ~256 KB private transaction is ~342 KB as base64 JSON
@@ -296,7 +303,7 @@ class Server(ThreadingHTTPServer):
             if self.open_conns >= self.cfg["MAX_CONN"]:
                 self.limits.count("shed_conn")
                 try:
-                    request.sendall(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    request.sendall(b"HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nRetry-After: 5\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s" % (len(SHED_BODY), SHED_BODY))
                 except OSError:
                     pass
                 self.shutdown_request(request)
@@ -449,7 +456,7 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True  # the unread body must not be parsed as the next request
             if verdict == "client":
                 return self.reply(429, rpc_error(-32005, "rate limited; slow down"), started=started, extra={"Retry-After": "10", "Connection": "close"})
-            return self.reply(503, rpc_error(-32005, "server busy; retry later"), started=started, extra={"Retry-After": "5"})
+            return self.reply(503, rpc_error(-32005, "server busy; retry later; nothing was sent"), started=started, extra={"Retry-After": "5"})
         raw = self.rfile.read(length)
         try:
             req = json.loads(raw)
@@ -525,7 +532,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def forward(self, body, rid, label, started):
         if not self.server.limits.inflight.acquire(blocking=False):
-            return self.reply(503, rpc_error(-32005, "server busy; retry later", rid), label, started, {"Retry-After": "5"})
+            return self.reply(503, rpc_error(-32005, "server busy; retry later; nothing was sent", rid), label, started, {"Retry-After": "5"})
         try:
             status, data = self.upstream_call(body)
         except (OSError, ValueError, http.client.HTTPException):
@@ -608,6 +615,14 @@ class Handler(BaseHTTPRequestHandler):
             host, port = target
             conn = http.client.HTTPConnection(host, port, timeout=self.server.cfg["RELAY_TIMEOUT"])
             try:
+                # Connect first: a failure here means no byte of the request left, so the caller may simply
+                # send it again. Any failure after this point is ambiguous: the claim, burn or settlement may
+                # have been sent. That answer leaves out the word "relay" on purpose, so bridge apps that read
+                # any 502 naming the relay as "nothing was sent" treat it as maybe sent.
+                try:
+                    conn.connect()
+                except OSError:
+                    return self.reply(502, rpc_error(-32603, what + " unavailable; nothing was sent", rid), method, started)
                 headers = {"Content-Type": "application/json", "CF-Connecting-IP": self.client_ip()}
                 if self.server.relay_auth:
                     headers["X-Relay-Auth"] = self.server.relay_auth
@@ -618,9 +633,9 @@ class Handler(BaseHTTPRequestHandler):
                 conn.close()
             result = json.loads(data) if len(data) <= cap else None
             if not isinstance(result, dict):
-                raise ValueError("bad relay answer")
+                raise ValueError("bad answer")
         except (OSError, ValueError, http.client.HTTPException):
-            return self.reply(502, rpc_error(-32603, what + " unavailable", rid), method, started)
+            return self.reply(502, rpc_error(-32603, "forwarded, but no usable answer came back in time: it may have been sent", rid), method, started)
         finally:
             sem.release()
         return self.reply(200, json.dumps({"jsonrpc": "2.0", "id": rid, "result": result}).encode(), method, started)

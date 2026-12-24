@@ -1,0 +1,18 @@
+{
+  "_provenance": "Shape from eth::probe_eth_module_status when eth_rpc_module is loaded but the active chain is not configured.",
+  "error": null,
+  "success": true,
+  "value": {
+    "chain_id": 11155111,
+    "loaded": true,
+    "chain_configured": false,
+    "verified_proxy": false,
+    "verified_proxy_mode": "off",
+    "verified_proxy_usable": false,
+    "head_block": null,
+    "status": "unconfigured",
+    "summary": "Loaded · chain 11155111 not configured",
+    "detail": "Chain 11155111 isn't configured in the Logos Ethereum module; set its endpoint in the Ethereum RPC app (eth_rpc_ui), or choose JSON-RPC in Settings",
+    "error": "Chain 11155111 isn't configured in the Logos Ethereum module; set its endpoint in the Ethereum RPC app (eth_rpc_ui), or choose JSON-RPC in Settings"
+  }
+}

@@ -30,7 +30,7 @@ contract DemoVaultFlowTest is VaultFixture {
         mv = new MockVerifier();
         dv = new DAV(att, LIFETIME);
         v = new BridgeVault(
-            IRiscZeroVerifier(address(dv)), G2, G3, LEZ_CHAIN, ZONE, PROGRAM, S0, 1 hours, admin, freezer, feeTo, ADMIN_DELAY
+            IRiscZeroVerifier(address(dv)), G2, G3, G4, LEZ_CHAIN, ZONE, PROGRAM, S0, 1 hours, admin, freezer, feeTo, ADMIN_DELAY
         );
         usdc = new TestToken("USDC", 6);
         usdt = new NoReturnToken();
@@ -275,7 +275,7 @@ contract DemoVaultFlowTest is VaultFixture {
     function test_UpdateSignedForAnotherVaultRejected_SeparateVerifiers() public {
         DAV dv2 = new DAV(att, LIFETIME);
         BridgeVault v2 = new BridgeVault(
-            IRiscZeroVerifier(address(dv2)), G2, G3, LEZ_CHAIN, ZONE, PROGRAM, S0, 1 hours, admin, freezer, feeTo, ADMIN_DELAY
+            IRiscZeroVerifier(address(dv2)), G2, G3, G4, LEZ_CHAIN, ZONE, PROGRAM, S0, 1 hours, admin, freezer, feeTo, ADMIN_DELAY
         );
         _registerFixtureTokens(v2);
         _deposit(0, keccak256("c"));
@@ -301,7 +301,7 @@ contract DemoVaultFlowTest is VaultFixture {
     /// the digest includes cfgId.
     function test_UpdateSignedForAnotherVaultRejected_SharedVerifier() public {
         BridgeVault v3 = new BridgeVault(
-            IRiscZeroVerifier(address(dv)), G2, G3, LEZ_CHAIN, ZONE, PROGRAM, S0, 1 hours, admin, freezer, feeTo, ADMIN_DELAY
+            IRiscZeroVerifier(address(dv)), G2, G3, G4, LEZ_CHAIN, ZONE, PROGRAM, S0, 1 hours, admin, freezer, feeTo, ADMIN_DELAY
         );
         _registerFixtureTokens(v3);
         assertTrue(v3.cfgId() != v.cfgId());
@@ -562,10 +562,10 @@ contract DemoVaultFlowTest is VaultFixture {
     function test_GasDemoVsMock() public {
         DAV dvG = new DAV(att, LIFETIME);
         BridgeVault vd = new BridgeVault(
-            IRiscZeroVerifier(address(dvG)), G2, G3, LEZ_CHAIN, ZONE, PROGRAM, S0, 1 hours, admin, freezer, feeTo, ADMIN_DELAY
+            IRiscZeroVerifier(address(dvG)), G2, G3, G4, LEZ_CHAIN, ZONE, PROGRAM, S0, 1 hours, admin, freezer, feeTo, ADMIN_DELAY
         );
         BridgeVault m = new BridgeVault(
-            IRiscZeroVerifier(address(mv)), G2, G3, LEZ_CHAIN, ZONE, PROGRAM, S0, 1 hours, admin, freezer, feeTo, ADMIN_DELAY
+            IRiscZeroVerifier(address(mv)), G2, G3, G4, LEZ_CHAIN, ZONE, PROGRAM, S0, 1 hours, admin, freezer, feeTo, ADMIN_DELAY
         );
         _registerFixtureTokens(m);
         _registerFixtureTokens(vd);

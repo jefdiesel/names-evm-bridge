@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# lez_bridge_idl: the LEZ bridge program's SPEL IDL (format 2, actor programs), generated from
+# lez-bridge/bridge (bridge_core) with SPEL's own generator, SPEL v0.8.1 (which pins LEZ v0.4.1,
+# the LEZ this program targets). Own workspace: nothing here is linked by the program or its
+# guest. The dev-dependencies are only for the tests, which decode real bridge_core bytes
+# through the IDL.
+[package]
+name = "lez_bridge_idl"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace]
+
+[[bin]]
+name = "lez-bridge-idl"
+path = "src/main.rs"
+
+[dependencies]
+spel-framework-core = { git = "https://github.com/logos-co/spel.git", tag = "v0.8.1", package = "spel-framework-core", features = ["idl-gen"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+# Already in the graph through spel-framework-core's idl-gen: reads the variant doc comments
+# format 2 drops.
+syn = { version = "2", features = ["full"] }
+toml = "0.8"
+
+[dev-dependencies]
+bridge_core = { path = ".." }
+bridge_token_core = { path = "../../token" }
+eth_attest_core = { path = "../../attest/core", features = ["testkit"] }
+lee_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1", features = ["host"] }
+borsh = "1.5.7"

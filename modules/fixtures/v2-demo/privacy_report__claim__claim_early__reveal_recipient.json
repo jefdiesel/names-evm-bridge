@@ -11,7 +11,7 @@
       {
         "item": "Timing",
         "where": "both chains",
-        "why": "When you deposit, claim, burn and release is visible. Spreading the steps out is the protection."
+        "why": "When you deposit, claim, burn and release is visible. You chose to skip the random privacy delay, so timing can link this action to the deposit or burn."
       },
       {
         "item": "Your private account, named as the receiver",
@@ -60,12 +60,17 @@
       {
         "chosen": true,
         "key": "claim_early",
-        "leaks": "A claim soon after a deposit, while few other deposits of the same amount have arrived, can be matched to it by timing alone: an observer pairs the two events that sit close together.",
+        "leaks": "Claiming or releasing early leaks timing that links the claim to the deposit (or the release to the burn) among others of the same amount: an observer pairs the two events that sit close together.",
         "needs_confirmation": true,
-        "title": "Claim before the suggested time",
+        "title": "Skip the random privacy delay",
         "who": "anyone comparing the two chains' timestamps"
       }
     ],
+    "privacy_delay": {
+      "active": false,
+      "status": "overridden",
+      "text": "Random claim delay overridden (claim_early). Timing links the claim to the deposit."
+    },
     "requires_confirmation": true,
     "stays_private": [
       "The deposit's secret",
@@ -80,8 +85,8 @@
       },
       {
         "key": "claim_early",
-        "leaks": "A claim soon after a deposit, while few other deposits of the same amount have arrived, can be matched to it by timing alone: an observer pairs the two events that sit close together.",
-        "title": "Claim before the suggested time",
+        "leaks": "Claiming or releasing early leaks timing that links the claim to the deposit (or the release to the burn) among others of the same amount: an observer pairs the two events that sit close together.",
+        "title": "Skip the random privacy delay",
         "who": "anyone comparing the two chains' timestamps"
       }
     ]

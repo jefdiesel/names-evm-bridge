@@ -4,7 +4,7 @@
 //! log or a fixture. Until the CLI derives secrets from the wallet seed (CLI-CONTRACT.md §5),
 //! this file is what lets a deposit be claimed, so the UI says to keep it backed up.
 
-use crate::util::{hex0x, hex32, keccak, now_ms, read_json, sha256, write_private};
+use crate::util::{ensure_writable_json_object, hex0x, hex32, keccak, now_ms, read_json_object_strict, sha256, unreadable_file_error, write_private};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -13,47 +13,98 @@ pub struct Store {
 }
 
 /// Fields of a stored position never shown outside this module.
-const SECRET_FIELDS: [&str; 2] = ["secret", "exit_secrets"];
+const SECRET_FIELDS: [&str; 6] = ["secret", "exit_secrets", "claim_delay_s", "claim_anchored_at", "release_delay_s", "release_base"];
+
+/// Persisted privacy-delay fields on a deposit row preserved across re-imports and row rewrites.
+const DELAY_FIELDS: [&str; 5] = ["claim_after", "claim_delay_s", "claim_anchored_at", "claim_early", "claim_early_at"];
 
 impl Store {
     pub fn at(data: &Path) -> Store {
         Store { path: data.join("positions.json") }
     }
 
-    pub fn load(&self) -> Value {
-        let mut v = read_json(&self.path).unwrap_or_else(|| json!({}));
+    pub fn load(&self) -> Result<Value, String> {
+        let mut v = match read_json_object_strict(&self.path)? {
+            Some(v) => v,
+            None => json!({}),
+        };
         for k in ["deposits", "redeems"] {
-            if !v[k].is_array() {
-                v[k] = json!([]);
+            match v.get(k) {
+                None | Some(Value::Null) => v[k] = json!([]),
+                Some(Value::Array(_)) => {}
+                Some(_) => {
+                    let raw = std::fs::read(&self.path).ok();
+                    return Err(unreadable_file_error(
+                        &self.path,
+                        &format!("\"{k}\" is not a list"),
+                        raw.as_deref(),
+                    ));
+                }
             }
         }
-        v
+        if let Some(sb) = v.get("send_backs") {
+            if !sb.is_null() && !sb.is_array() {
+                let raw = std::fs::read(&self.path).ok();
+                return Err(unreadable_file_error(
+                    &self.path,
+                    "\"send_backs\" is not a list",
+                    raw.as_deref(),
+                ));
+            }
+        }
+        if let Some(cd) = v.get("claim_delays") {
+            if !cd.is_null() && !cd.is_object() {
+                let raw = std::fs::read(&self.path).ok();
+                return Err(unreadable_file_error(
+                    &self.path,
+                    "\"claim_delays\" is not an object",
+                    raw.as_deref(),
+                ));
+            }
+        }
+        Ok(v)
     }
 
     pub fn save(&self, v: &Value) -> Result<(), String> {
+        ensure_writable_json_object(&self.path)?;
         write_private(&self.path, serde_json::to_vec_pretty(v).unwrap_or_default().as_slice()).map_err(|e| format!("cannot save {}: {e}", self.path.display()))
     }
 
-    pub fn deposit(&self, id: &str) -> Result<Value, String> {
-        self.load()["deposits"].as_array().unwrap().iter().find(|d| d["id"] == id).cloned().ok_or_else(|| format!("there is no deposit {id} on this computer"))
+    pub fn find_deposit(&self, id: &str) -> Result<Option<Value>, String> {
+        Ok(self.load()?["deposits"].as_array().unwrap().iter().find(|d| d["id"] == id).cloned())
     }
 
-    pub fn put_deposit(&self, d: Value) -> Result<(), String> {
-        let mut all = self.load();
+    pub fn deposit(&self, id: &str) -> Result<Value, String> {
+        self.find_deposit(id)?.ok_or_else(|| format!("there is no deposit {id} on this computer"))
+    }
+
+    pub fn put_deposit(&self, mut d: Value) -> Result<(), String> {
+        let mut all = self.load()?;
         let list = all["deposits"].as_array_mut().unwrap();
         match list.iter_mut().find(|x| x["id"] == d["id"]) {
-            Some(x) => *x = d,
+            Some(x) => {
+                if let (Some(old), Some(new)) = (x.as_object(), d.as_object_mut()) {
+                    for k in DELAY_FIELDS {
+                        if !new.contains_key(k) {
+                            if let Some(v) = old.get(k) {
+                                new.insert(k.to_owned(), v.clone());
+                            }
+                        }
+                    }
+                }
+                *x = d;
+            }
             None => list.push(d),
         }
         self.save(&all)
     }
 
     pub fn redeem(&self, id: &str) -> Result<Value, String> {
-        self.load()["redeems"].as_array().unwrap().iter().find(|d| d["id"] == id).cloned().ok_or_else(|| format!("there is no redemption plan {id}"))
+        self.load()?["redeems"].as_array().unwrap().iter().find(|d| d["id"] == id).cloned().ok_or_else(|| format!("there is no redemption plan {id}"))
     }
 
     pub fn put_redeem(&self, r: Value) -> Result<(), String> {
-        let mut all = self.load();
+        let mut all = self.load()?;
         let list = all["redeems"].as_array_mut().unwrap();
         match list.iter_mut().find(|x| x["id"] == r["id"]) {
             Some(x) => *x = r,
@@ -74,6 +125,8 @@ pub fn public_view(v: &Value) -> Value {
             for p in pieces {
                 if let Some(po) = p.as_object_mut() {
                     po.remove("secret");
+                    po.remove("release_delay_s");
+                    po.remove("release_base");
                 }
             }
         }
@@ -161,7 +214,7 @@ mod tests {
         let s = Store::at(&dir);
         s.put_deposit(json!({ "id": "dep-1", "secret": "0xaa" })).unwrap();
         s.put_deposit(json!({ "id": "dep-1", "secret": "0xaa", "claimed": true })).unwrap();
-        assert_eq!(s.load()["deposits"].as_array().unwrap().len(), 1);
+        assert_eq!(s.load().unwrap()["deposits"].as_array().unwrap().len(), 1);
         assert_eq!(s.deposit("dep-1").unwrap()["claimed"], true);
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(std::fs::metadata(&s.path).unwrap().permissions().mode() & 0o777, 0o600);

@@ -14,8 +14,8 @@ members = ["common"]
 eth_attest = { path = "../program" }
 eth_attest_core = { path = "../core" }
 lcbench_common = { path = "common" }
-lee_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.0-rc3", features = ["host"] }
-risc0-zkvm = { version = "=3.0.5", features = ["prove"] }
+lee_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1", features = ["host"] }
+risc0-zkvm = { version = "=3.1.0", features = ["prove"] }
 helios-consensus-core = { git = "https://github.com/a16z/helios", rev = "2af9b41887e069144ee56cd710f3ddca195473f8" }
 ethereum_ssz = "0.9"
 tree_hash = "0.10"
@@ -32,7 +32,7 @@ anyhow = "1"
 blst = []
 
 [build-dependencies]
-risc0-build = "=3.0.5"
+risc0-build = "=3.0.7"
 
 [package.metadata.risc0]
 methods = ["../../methods/lc_bench_zk", "../../methods/lc_bench_blst", "../../methods/lc_bench_fast"]

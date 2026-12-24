@@ -80,6 +80,7 @@ contract SepoliaDeploy is Script {
             IRiscZeroVerifier(VERIFIER),
             UPDATE_IMAGE_ID,
             RELEASE_IMAGE_ID,
+            bytes32(0), // reclaimImageId (historical v2 script, kept compilable)
             bytes32(0), // lezChainId: the local LEZ 0.4 test chain has none
             bytes32(0), // zoneId: likewise
             programId,

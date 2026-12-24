@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# eth_attest_idl: the RFP-021 attestation program's SPEL IDL (format 2, actor programs), generated
+# from lez-bridge/attest/core with SPEL's own generator, SPEL v0.8.1 (which pins LEZ v0.4.1, the
+# LEZ this program targets; the same release lez-bridge/bridge/idl uses). Own workspace: nothing
+# here is linked by any program or guest. The dev-dependencies are only for the round-trip tests,
+# which decode real eth_attest_core bytes through the IDL.
+[package]
+name = "eth_attest_idl"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace]
+
+[[bin]]
+name = "eth-attest-idl"
+path = "src/main.rs"
+
+[dependencies]
+spel-framework-core = { git = "https://github.com/logos-co/spel.git", tag = "v0.8.1", package = "spel-framework-core", features = ["idl-gen"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+# Already in the graph through spel-framework-core's idl-gen: reads the variant doc comments
+# format 2 drops.
+syn = { version = "2", features = ["full"] }
+
+[dev-dependencies]
+eth_attest_core = { path = "../core" }
+lee_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1", features = ["host"] }
+borsh = "1.5.7"

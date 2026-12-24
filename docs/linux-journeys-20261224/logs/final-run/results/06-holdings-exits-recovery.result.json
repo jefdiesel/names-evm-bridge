@@ -1,0 +1,33 @@
+{
+ "journey": "06-holdings-exits-recovery",
+ "ok": true,
+ "ms": 10748,
+ "steps": [
+  {
+   "step": "open LEZ Bridge and wait for initial load",
+   "ok": true,
+   "ms": 10101
+  },
+  {
+   "step": "verify Holdings in Names Wallet mode hides contradictory empty box (R15)",
+   "ok": true,
+   "ms": 157
+  },
+  {
+   "step": "verify Exits heading on v5 reflects proof-checked releases (R5)",
+   "ok": true,
+   "ms": 180
+  },
+  {
+   "step": "verify Recovery screen opens cleanly with Scan disabled when empty",
+   "ok": true,
+   "ms": 183
+  },
+  {
+   "step": "capture Recovery screen",
+   "ok": true,
+   "ms": 126
+  }
+ ],
+ "skipped": []
+}

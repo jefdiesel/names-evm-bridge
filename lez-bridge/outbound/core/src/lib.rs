@@ -13,7 +13,7 @@
 //! 2. **Finality.** The finality source accepts the batch. The only implementation that works
 //!    today is [`finality::TrustedTip`] (test only, `trusted-tip` feature); the Logos Blockchain
 //!    light client is a placeholder that refuses.
-//! 3. **Extraction.** Every transaction not listed in the block's `reverted` set is parsed. Those
+//! 3. **Extraction.** Every transaction not marked reverted in the block's `receipts` is parsed. Those
 //!    that reach OUR bridge program (its id is in the state; the vault's `cfgId` binds it) or OUR
 //!    token program (from the bridge's `Init`) give claims, burns, stand-in roots and registry
 //!    changes ([`view`]). A private transaction that reaches them has its privacy-circuit receipt
@@ -48,14 +48,33 @@ pub use claim_acc;
 
 use risc0_zkvm::sha::{Impl, Sha256 as _};
 
-/// Image id of LEZ v0.4.0-rc3's privacy-preserving circuit (`lee::PRIVACY_PRESERVING_CIRCUIT_ID`,
-/// the image id of `artifacts/lee/privacy_preserving_circuit/privacy_preserving_circuit.bin` at
-/// bafd07be), as the 32 bytes of its RISC Zero digest. Pinned: a private transaction's boundary
-/// counts only if its receipt verifies against this image. `0x631f0c96…0c38`: `outbound_host
-/// circuit-id` of the rc3 artifact (the CLI's `circuit_tests` checks LEZ's own constant gives the
-/// same). The circuit changed from rc1 (a program-image witness may claim an account only once).
-pub const PRIVACY_PRESERVING_CIRCUIT_ID: [u8; 32] = [
-    0x63, 0x1f, 0x0c, 0x96, 0x57, 0x2a, 0x86, 0xce, 0x63, 0xd1, 0xb9, 0xc4, 0xe9, 0x8c, 0x83, 0x83, 0xca, 0xbb, 0x01, 0x6b, 0x3c, 0x85, 0x20, 0x17, 0x10, 0x14, 0x52, 0xb9, 0x92, 0xcf, 0x0c, 0x38,
+/// Image id of LEZ's privacy-preserving circuit (`lee::PRIVACY_PRESERVING_CIRCUIT_ID`), as the
+/// 32 bytes of its RISC Zero digest. Pinned: a private transaction's boundary counts only if its
+/// receipt verifies against this image. The guests link it, so a new LEZ circuit is a new update image
+/// (and a new vault): it follows `networks/lez-protocols.json` (`privacy_circuit_id` of the LEZ
+/// release this tree builds for; `tests::the_pinned_circuit_is_the_protocol_tables`).
+///
+/// The LEZ tag `lee_core` is built from (`build.rs`), a key of `networks/lez-protocols.json`.
+pub const LEZ_PROTOCOL: &str = env!("LEZ_PROTOCOL");
+
+/// The circuit of the LEZ tag `lee_core` is built from (`build.rs`: cfg `lez_v040` / `lez_v041`).
+#[cfg(lez_v041)]
+pub const PRIVACY_PRESERVING_CIRCUIT_ID: [u8; 32] = PRIVACY_PRESERVING_CIRCUIT_ID_V041;
+/// The circuit of the LEZ tag `lee_core` is built from (`build.rs`: cfg `lez_v040` / `lez_v041`).
+#[cfg(lez_v040)]
+pub const PRIVACY_PRESERVING_CIRCUIT_ID: [u8; 32] = PRIVACY_PRESERVING_CIRCUIT_ID_V040;
+
+/// LEZ v0.4.1's circuit: `0xd56f31b3…6559` (`lee::PRIVACY_PRESERVING_CIRCUIT_ID` at the tag, from its
+/// build's generated `privacy_preserving_circuit/mod.rs`).
+pub const PRIVACY_PRESERVING_CIRCUIT_ID_V041: [u8; 32] = [
+    0xd5, 0x6f, 0x31, 0xb3, 0xe5, 0x8d, 0x05, 0xdb, 0x8a, 0x8f, 0x86, 0xa6, 0xb5, 0x8c, 0x94, 0xd6, 0xbc, 0xe4, 0xa0, 0x1e, 0x80, 0x52, 0x37, 0x10, 0x24, 0x1a, 0xff, 0xf9, 0x90, 0x09, 0x65, 0x59,
+];
+
+/// LEZ v0.4.0's circuit (tag v0.4.0, a255b42): `0x1fb2b4f9…5577`, the pin of a v0.4.0 build; the
+/// v0.4.0 fixtures in `outbound/fixtures/v040` verify under it natively in either build. rc3's was
+/// `0x631f0c96…0c38`.
+pub const PRIVACY_PRESERVING_CIRCUIT_ID_V040: [u8; 32] = [
+    0x1f, 0xb2, 0xb4, 0xf9, 0xc3, 0xec, 0xe5, 0x2a, 0x52, 0xf7, 0x9a, 0x05, 0x61, 0xec, 0xa4, 0x6d, 0xcf, 0x8e, 0x4f, 0xa6, 0xf6, 0x2c, 0x16, 0x87, 0x64, 0x50, 0x0a, 0x27, 0xd7, 0x3a, 0x55, 0x77,
 ];
 
 /// LEZ v0.4.0-rc1's circuit (`0x8fc948d1…f257`, `outbound_host circuit-id` of the rc1 artifact).

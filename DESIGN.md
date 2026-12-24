@@ -65,6 +65,25 @@ So the design guarantees three things and is explicit about a fourth:
 
 ### Known limits (2026-11-27)
 
+- **Bridge app, sends and the privacy delay (final review of rounds 36-37, 2026-12-24):**
+  - A relayed claim that the relay sent but that did not apply keeps watching LEZ and never ends by itself; an in-app
+    retry returns the same job. Its note names the way out (a self-paid claim with the CLI), and it ends once the
+    nullifier is spent.
+  - After three unconfirmed relay rounds a claim fails with "check the claim again to retry"; while the relay still
+    holds the earlier send as uncertain, each new try spends three more rounds and fails the same way until the
+    operator clears it.
+  - If the Names Wallet never answers a burn proposal, the send-back stays "unanswered"; approving it later does
+    nothing and nothing is burned. Start a new send-back.
+  - A redeem piece's `exits()` and `release()` scan the vault's update logs and read its release time on every call.
+  - A short log read marks the first provider of that read as short, not always the one that was; the next poll
+    tries again. A provider's stated span limit is kept until restart.
+  - A delay drawn too early by a round 32 or 33 build is re-anchored at its first read after the upgrade: the wait can
+    be longer than drawn, never shorter.
+  - A Names claim counts as early once its call is built, so a proposal the wallet then refuses still counts as early.
+  - `positions.json` has no file lock: two module processes writing at once can lose one update (one module instance
+    handles calls one at a time).
+  - If the relay says "already claimed" after an ambiguous post and the nullifier read then fails, the job ends as
+    failed ("claimed already") instead of done; the deposit is claimed either way.
 - **Failsafe (`BridgeVaultFailsafe.sol`, not deployed):** the release-plus-reclaim double-dip (the final fixed before LEZ minting had stopped) is **closed in code, not deployed** (M6, §10): the vault fixes its final only from a G2 state that has read the LEZ bridge's wind-down, which no admin can undo and after which G2 refuses every claim. The CLI step (`lez-bridge wind-down`), the failsafe G2 guest and the M6 e2e are written; the e2e has not run. Forged mints before the final still consume reclaim room (vault solvency holds).
 - **v7 threshold-signature route (`SeqSigGate`):** today's signers check neither privacy receipts nor public execution yet (they re-hash and re-extract blocks). Vault v7 uses our stand-in keys on our one sequencer, so v7 trusts us (§4).
 - **Admin timelock: closed in code for the vault, not deployed; LEZ bridge still open.** `BridgeVault.sol` on main puts every weakening admin action (lifting a freeze, changing the freezer, proposing an admin, changing the fee recipient, raising caps or fees, lowering a cap weight or a release delay, disabling caps) behind `schedule` → `execute` no sooner than the immutable `adminDelay` and within a 7-day grace period; the admin or the freezer can cancel; freezing stays instant, and an unfreeze scheduled before the latest freeze cannot run (`vault/test/AdminTimelock*.t.sol`). The verifier and image ids have no setter at all. No deployed vault (v2–v7) has the timelock: it applies to the next new vault, whose `adminDelay` the owner sets at deploy. Known limit: the freezer's veto has no exception, so a stolen freezer key can keep a vault frozen (no funds move; the remedy is a new vault). The LEZ bridge program still has no timelock on freezer changes or lifting freezes (§6.1, §7).
@@ -498,12 +517,69 @@ Values in code are read from the code; everything marked **proposal** does not e
 | **Inbound finality** | Ethereum finality: a claim needs an anchor the attestation instance recorded from a finalized header (§9.2). Write-once per instance (RFP-021 F9) | **Finalized, no extra depth.** Proposal for M4: an optional per-deployment minimum anchor age the bridge checks, default 0, never applied to a claim that was already valid | Ethereum finalizes a block after about two epochs (2 × 32 × 12 s = 12.8 min, computed from the spec constants); a reorg of a finalized block needs one third of stake slashed. The residual risk is not a reorg but the sync-committee attack (§9.8). An anchor age gives anyone watching time to compare a recorded anchor with Ethereum and freeze minting before claims under it land |
 | **Outbound finality (G2 depth k)** | Not built (G2, §4) | **The Logos Blockchain security parameter in force:** k = 2160 blocks in the spec (about 18 h at f = 1/30), k = 120 in the testnet template (about 1 h) (`research/lez-and-l1-provability.md`). Set in M6, only if M2 says go; admin-set per deployment as a minimum the vault checks, a change never invalidating a release already valid | Below k a Praos-style chain can still reorganise; above it, a reorg needs a stake majority. Even then G2 trusts LEZ block validity (§0) |
 | **Release delay** | `minReleaseDelay` immutable per vault, per-token delay ≥ it (`setReleaseDelay`). v1/v2 Sepolia: 1 day; v3 demo plan: 10 min, a demo setting | The **contest window**, per token: sized in M2 from how fast a conflicting signed block can be shown, proposed in M2 and agreed with Logos (proposed 2026-11-17; before that, 24 h) | Long enough for a watcher to show a conflicting block and for the freezer to act (Soft #3); short for a clean update. A contested update stays frozen until resolved. Longer delays cost every user latency |
-| **Caps** (F11, S4) | Per token and global, deposit and release, rolling window (two-bucket estimate, up to about 2× a cap per window, §6.1). Sepolia demo: 50,000 dUSDC and 5 ETH per token per day, 100,000 USD global | **Window 24 h.** Per-token release cap = 10% of the vault's holdings of that token, and never below 10× its largest denomination; deposit cap the same; global release cap 10% of total holdings by `capWeight`. Re-set by the admin as holdings change (caps do not follow holdings automatically) | Once holdings exceed 100× the largest denomination, the 10% rule binds, and with the 2× estimate at most about 20% of holdings can leave in a day before the freezer acts (a full drain takes at least five days of a working exploit). Below that the floor binds, and a small vault can lose all of a token in one window. The floor keeps a new, small vault usable |
+| **Caps** (F11, S4) | Per token and global, deposit and release, rolling window (two-bucket estimate, up to about 2× a cap per window, §6.1). Sepolia demo: 50,000 dUSDC and 5 ETH per token per day, 100,000 USD global. v8 (`L1SigDeploy.s.sol`, not deployed): the floor of the next column, 100,000 dUSDC and 10 ETH per token per day, 130,000 USD global | **Window 24 h.** Per-token release cap = 10% of the vault's holdings of that token, and never below 10× its largest denomination; deposit cap the same; global release cap 10% of total holdings by `capWeight`. Re-set by the admin as holdings change (caps do not follow holdings automatically) | Once holdings exceed 100× the largest denomination, the 10% rule binds, and with the 2× estimate at most about 20% of holdings can leave in a day before the freezer acts (a full drain takes at least five days of a working exploit). Below that the floor binds, and a small vault can lose all of a token in one window. The floor keeps a new, small vault usable |
 | **Protocol fee** | `depositFee`, `withdrawFee` per token and denomination, each ≤ 2% (`MAX_FEE_BPS` 200), 0 allowed; Sepolia vaults 0; the demo desk 0.3% | No new value here: the fee policy is `research/open-settlement.md` §7 | Same fee per denomination, so it never fingerprints (F13) |
 | **Relay-fee menu** | ≤ 4 non-zero values per denomination (`MAX_RELAY_FEES`), each ≤ 2%, 0 always allowed. Sepolia demo: 0.5% and 1% | **0.5% and 1%** (plus 0) | Few values keep the fee from fingerprinting a release (RFP-022 DR "Fee structure") |
 | **Participation floor** (attestation instance) | `min_participants` ≥ 342 of 512 (`InstanceConfig::validate`) | **427 (5/6) for bridge instances**, set in M3 after checking the participation of every update the beacon API still serves | Raises the seats a colluding committee needs (§9.8). Every update we fetched had 507–509 signers. Trade-off: a period with no update at the floor cannot be crossed, so the instance would have to be replaced (§9.6) |
-| **Claim timing (privacy delay, client side)** | The mini-app suggests a claim time 24 h after the deposit (`plan.rs` `CLAIM_WAIT_S`) and warns below 10 deposits of the same amount (`SMALL_SET`); nothing enforces either | **A random claim time, uniform between 1 h and 24 h after the deposit becomes claimable, drawn per deposit;** releases likewise within 24 h after the exit root's delay ends. Claiming earlier is the `claim_early` override, which needs confirmation (U5). Built in M5 | A fixed offset is itself a pattern; a random one spreads claims across other deposits of the same amount |
+| **Claim timing (privacy delay, client side)** | The bridge app (`modules/lez_bridge`) draws one claim time per deposit, uniform between 1 h and 24 h after it can be claimed (`delay.rs` `CLAIM_DELAY_MIN_S`, `CLAIM_DELAY_MAX_S`), and one release time per exit within 24 h after the vault's own exit delay (`RELEASE_DELAY_MAX_S`); its claim and release paths wait for that time unless the user confirms `claim_early`. The mini-app warns below 10 deposits of the same amount (`plan.rs` `SMALL_SET`). The `lez-bridge` CLI on its own does not wait | **A random claim time, uniform between 1 h and 24 h after the deposit becomes claimable, drawn per deposit;** releases likewise within 24 h after the exit root's delay ends. Claiming earlier is the `claim_early` override, which needs confirmation (U5). Built in M5 | A fixed offset is itself a pattern; a random one spreads claims across other deposits of the same amount |
 | **Token registry** | Decimals checked against the token (`BadDecimals`); ≤ 8 denominations (`MAX_DENOMS`); fee-on-transfer refused at deposit | Rebasing and balance-changing tokens not registrable (§3.1), by policy in the deployer docs (M7) | Not enforceable from the vault |
+
+### 6.1b End-to-end latency (RFP-022 P5)
+
+How long a deposit takes to be claimed on LEZ, and a burn to be paid on Ethereum, stage by stage. Each time is a run record (a log, a receipt README, `vault/DEPLOYMENTS.md`) or a setting in the code. "Not measured" means no file here records it. The totals add only the stages that have a time, taken from different runs and machines; no timed run from end to end exists yet (M7). v5 is the deposit page's default (operator-attested roots, no release delay); v6 and v7 take deposit roots from the RFP-021 light client; v7 and v8 are the signature routes out; v8 is not deployed (§4, `vault/DEPLOYMENTS.md`).
+
+#### Deposit latency: Ethereum deposit → claimable → claimed on LEZ
+
+| Stage | What it waits on | Time | Record |
+|---|---|---|---|
+| Deposit on Ethereum | its transaction's block | not measured | — |
+| Ethereum finality | about two epochs | about 12.8 min (2 × 32 × 12 s) | `lez-bridge/attest/follower/src/codec.rs` `SLOTS_PER_EPOCH`; `docs/lc-costs-data/inputs.json` `seconds_per_slot` |
+| Claimable on LEZ, v5 | the operator's attester reads the vault's root at Sepolia's finalized block and records it on LEZ | at most 60 s until its next read; its LEZ transaction not measured | `public-demo/attester/root-attester.py` `POLL` |
+| Claimable on LEZ, v6 and v7 | the light-client follower's next finality update, whose anchor the claim proves the vault's root under | up to 30 min (it runs every 1,800 s); the follower's own send is measured for RFP-021 in `docs/LC-COSTS.md` P5 | `public-demo/prove/lc-handoff.sh` `INTERVAL` |
+| Privacy delay | the bridge app's random claim time | 1 h to 24 h after the deposit can be claimed; 0 with `claim_early`, or with the CLI, which does not wait | `modules/lez_bridge/rust-lib/src/delay.rs` `CLAIM_DELAY_MIN_S`, `CLAIM_DELAY_MAX_S` |
+| Private claim | the proof on the user's machine, then the send | 569.8 s (an operator-attested root, the kind v5 uses: `run1-20261114`, on the public demo chain with vault v2); 676.0 s (a light-client root, `run2-20261114` on a local rc3 chain) | `public-demo/prove/run1-20261114/out-claim.log`; `public-demo/prove/run2-20261114/out-claim-private.log` |
+| Public claim | the send only: the sequencer runs the claim, no proof | 248.8 ms (a light-client root, `run2-20261114`); not measured on v5 | `public-demo/prove/run2-20261114/out-claim-public.log` |
+| Claim in a LEZ block | the sequencer's next block | not measured on our chain; on the public testnet, blocks came every 15.0 s over the RFP-021 run | `docs/LC-COSTS.md` P5 |
+
+| Route | Shortest | Longest |
+|---|---|---|
+| v5 | 12.8 min + 0 + 0 = 12.8 min (`claim_early`; a public claim, whose send is not measured on v5) | 12.8 min + 60 s + 24 h + 569.8 s = 24 h 23.3 min (a private claim at the end of its delay) |
+| v6, v7 | 12.8 min + 0 + 0 + 248.8 ms = 12.8 min (`claim_early`; a public claim; the update right after finality) | 12.8 min + 30 min + 24 h + 676.0 s = 24 h 54.1 min (a private claim at the end of its delay, after a full follower interval) |
+
+Not in either total: the deposit's block, the attester's or the follower's LEZ transaction, and the claim's block.
+
+#### Redemption latency: LEZ burn → exit in a vault update → released on Ethereum
+
+| Stage | What it waits on | Time | Record |
+|---|---|---|---|
+| Burn on LEZ | the send; from a private account, a proof on the user's machine first | not measured | — |
+| LEZ finality, v4 to v6 | the submitter's choice of LEZ tip, which the update image trusts (G2-lite) | not measured | §4 |
+| LEZ finality, v7 | the signers sign only blocks a set depth under the head | not measured | §4 |
+| LEZ finality, v8 (not deployed) | a quorum of the committee's posts endorsing the update's last block | not measured; a dispute adds at least 1 h (the finality bound) and a fresh contest window | `vault/src/L1SigGate.sol` `MIN_L1_FINALITY_BOUND` |
+| LEZ finality, G2 (designed, M6, only if M2 says go) | k blocks of the Logos Blockchain | about 18 h (k = 2160, the spec) or about 1 h (k = 120, the testnet template) | `research/lez-and-l1-provability.md` |
+| Update proof, v4 | the proof over the blocks since the last update, on the build host (Apple M4) | 526.8 s (97 blocks) and 2,575.1 s (511 blocks) | `public-demo/prove/receipts/v4-update-1/README.md`, `v4-update-2/README.md` |
+| Update proof, v5 and v6 (v4's update image) | the same | 2,412.6 s (494 blocks) to 17,549.1 s (3,799 blocks, v5's first update) | `public-demo/prove/parallel-catchup-20261117/README.md`; `public-demo/prove/receipts/v5-update-1/README.md` |
+| Update proof, v7 and v8 | their own update images | not measured here | — |
+| Update wrap | Groth16 on a GitHub-hosted x86 runner | 164.3 s (v4's update image) | `public-demo/prove/receipts/v4-update-1/README.md` |
+| Updater's schedule; the update's block | when the updater starts after the burn; the update's Sepolia block | not measured | — |
+| Vault delay, v4 | `minReleaseDelay` | 1 h (3,600 s) | `vault/DEPLOYMENTS.md`, v4 |
+| Vault delay, v5 | none | 0 | `vault/DEPLOYMENTS.md`, v5 |
+| Contest window, v7 | the gate's wait before `finalize` | 600 s (a test-only setting) | `vault/DEPLOYMENTS.md`, v6 and v7 |
+| Contest window, v8 (not deployed) | the gate's wait before `finalize` | set at deploy, at least the finality bound + 6 h, so at least 7 h | `vault/src/L1SigGate.sol` `WATCHER_MARGIN` |
+| Privacy delay | the bridge app's random release time | 1 s to 24 h after the exit can be released; 0 with `claim_early`, or with the CLI | `modules/lez_bridge/rust-lib/src/delay.rs` `RELEASE_DELAY_MIN_S`, `RELEASE_DELAY_MAX_S` |
+| Release proof and wrap | the settlement service, which proves and wraps it (no user-side path is packaged yet) | 20.9 s to prove, 243.4 s to wrap (the release image is the same on v4 to v7) | `public-demo/prove/receipts/v4-release-1/README.md` |
+| Release in an Ethereum block | its transaction's block | not measured | — |
+
+| Route | Shortest | Longest |
+|---|---|---|
+| v4 | 526.8 s + 164.3 s + 3,600 s + 0 + 20.9 s + 243.4 s = 1 h 15.9 min | 2,575.1 s + 164.3 s + 3,600 s + 24 h + 20.9 s + 243.4 s = 25 h 50.1 min |
+| v5 | 2,412.6 s + 164.3 s + 0 + 0 + 20.9 s + 243.4 s = 47.4 min | 17,549.1 s + 164.3 s + 0 + 24 h + 20.9 s + 243.4 s = 28 h 59.6 min |
+| v7 | 600 s + 0 + 20.9 s + 243.4 s = 14.4 min, before its update proof and its vault delay (not recorded here) | 600 s + 24 h + 20.9 s + 243.4 s = 24 h 14.4 min, before the same |
+| v8 (not deployed) | at least 7 h (its contest window), before its proofs (not measured) | set by the values chosen at deploy (immutable, at or above the gate's floors; not chosen yet) |
+
+Not in any total: the burn, the updater's schedule, and the update's and the release's Ethereum blocks. G2, once built, would add its k-block wait (its row above) to every route.
+
+Shortest and longest run from the smallest to the largest recorded time of each stage, at the scripts' default intervals; neither is a bound (an update's proof grows with the blocks it covers). In the RFP's terms: finality is the Ethereum and LEZ finality rows; proving is the claim, update and release proofs and their wraps; the privacy delay has its own rows; verification on chain happens when each transaction is included (the claim's LEZ block, the update's and the release's Ethereum blocks), which is the part not measured.
 
 ### 6.2 Gas on Ethereum (`research/gas-sepolia-vs-local.md`)
 
@@ -527,13 +603,44 @@ Values in code are read from the code; everything marked **proposal** does not e
 - **Mock verifier in all rows.** Add RISC Zero Groth16 verification, **about 230k execution gas**, to `update` and `release`.
   - It was measured by `estimateGas` on a direct `verify` call with risc0-ethereum's test seal: 250,376 on Sepolia, 256,164 under local Osaka, minus 26,640 intrinsic, so about 229.5k.
   - A one-byte change to the seal reverts.
-  - Nothing has been run through `update`/`release` with a real seal.
+  - These rows use the mock verifier; real seals have since run through `update` and `release` on Sepolia (v4, through the update gate: §4, and §12's P3 row).
 - **State growth per steady deposit:** 2 new slots (`commitmentUsed[c]`, `isDepositRoot[root]`). Under Glamsterdam they are 54% of a deposit's gas.
 - **Two options, documented, not implemented:**
   - (A) a ring of recent roots instead of permanent `isDepositRoot`: about −98k per deposit under Glamsterdam, but it changes R4;
   - (B) move the duplicate-commitment check into G2: about −108k.
 - **Creation fits** both rule sets: Glamsterdam's per-transaction 2^24 cap applies to execution gas only.
 - **Tooling:** Foundry ≥ 1.9.0 is needed for `--hardfork amsterdam`; the installed 1.5.1 panics. `Gas.t.sol`'s `gasleft()` deltas do not see Glamsterdam state gas.
+
+### 6.2a State growth at 1M and 10M operations (RFP-022 P7)
+
+This is arithmetic from the code and the EIP figures, not a measurement: nothing has run a million operations. The new slots per operation are the ones `BridgeVault.sol` writes (§6.2). A new slot costs 22,100 gas under mainnet rules and 110,020 under Glamsterdam, and EIP-8037 counts it as 64 state bytes (`research/gas-sepolia-vs-local.md` §1). Ethereum charges for a slot once, when it is created, and nothing for keeping it. That gas is part of each operation's gas in §6.2, not extra, and it is gas, not a price in ETH.
+
+**Ethereum (the vault):**
+
+| Operations | 1,000,000 deposits | 10,000,000 deposits | 1,000,000 releases | 10,000,000 releases |
+|---|---:|---:|---:|---:|
+| New slots (a deposit 2: `commitmentUsed`, `isDepositRoot`; a release 1: `releaseNullifierSpent`) | 2,000,000 | 20,000,000 | 1,000,000 | 10,000,000 |
+| State bytes (64 a slot) | 128,000,000 | 1,280,000,000 | 64,000,000 | 640,000,000 |
+| One-time gas, mainnet rules (22,100 a slot) | 44.2 billion | 442 billion | 22.1 billion | 221 billion |
+| One-time gas, Glamsterdam (110,020 a slot) | 220.04 billion | 2,200.4 billion | 110.02 billion | 1,100.2 billion |
+
+- **A release to an address with no balance of that ERC-20 token yet** also creates the address's balance slot, in the token, not the vault: 1 more slot per release at the same gas, so up to 2,000,000 and 20,000,000 slots for that many releases. An ETH release creates none.
+- **Updates:** an update that records exits adds 1 slot (`exitRootTime`), however many exits it records, so at most one per exit: at most 1,000,000 and 10,000,000 slots for that many exits. How many updates there are follows the updater's schedule, not the number of operations.
+- **A failsafe reclaim** (after a wind-down) adds 1 slot (`reclaimNullifierSpent`).
+- **The update gates** keep no entry per deposit or release: v4's and v5's `UpdateGatedVerifier` has no keyed state, and v7's `SeqSigGate` and v8's `L1SigGate` keep entries only for contests and disputes (refuted updates; on v8 also ejected keys, alarms and resolved heights). They are not projected.
+- **Bounded:** each of the vault's two trees (deposits, and exits from updates) writes a new level slot the first time its count reaches a power of two: 20 by 1,000,000 entries, 24 by 10,000,000, and 32 at most, whatever the count (`vault/src/Sha256IncrementalTree.sol` `DEPTH`). One `counters` entry per token and denomination, on first use.
+
+**LEZ (the bridge program, `lez-bridge/bridge/src/lib.rs`):**
+
+| LEZ state | Grows by | At 1,000,000 operations | At 10,000,000 operations |
+|---|---|---:|---:|
+| Nullifier accounts (`SpendClaim` writes `MARK`, 1 byte) | one per claim | 1,000,000 accounts, 1,000,000 bytes | 10,000,000 accounts, 10,000,000 bytes |
+| Root accounts, operator-attested vaults only (v2 to v5; `RecordRoot` writes `MARK`, 1 byte) | one per root the attester records, at most one per deposit | at most 1,000,000 bytes | at most 10,000,000 bytes |
+| The recipient's token holding (the token program's state) | new for a recipient that holds none, such as a one-time address | not measured | not measured |
+| Burns | nothing new in the bridge: `burn_notice` changes the config's counters in place, and the exit is an event | 0 | 0 |
+
+- On the light-client routes (v6, v7) no roots are kept on LEZ. The light client keeps one anchor record per update, 114 bytes on Gloas, however many deposits there are (`docs/LC-COSTS.md` P7).
+- **LEZ storage cost: not measured.** The bytes above are account data only, without LEZ's per-account overhead, which is not measured either. LEZ's fee schedule (`market.rs`) prices execution and transaction bytes, and `docs/LC-COSTS.md` P7 found no charge for state held.
 
 ### 6.3 Contract size
 
@@ -564,7 +671,7 @@ Values in code are read from the code; everything marked **proposal** does not e
 - A finality update proved in **7,074.7 s** at 9,483 MB (rc1, §9.0) and in **7,283.0 s** at 9,457 MB (rc3, §9.0a) on an Apple M4 (16 GB).
 - So a desktop CPU makes at most one update every ~2 h, and a faster submitter invalidates the work (the store refuses a stale `prev`).
 - Practical updaters need faster hardware or GPU proving, as long as updates are proved privately.
-- The public update (§9.3a) removes the proof: a submitter then pays only gas. On `main` it is measured in the executor only; built on branch `public-update`, it ran unattended on our public chain for seven days as ordinary public transactions (about 9.3–9.6M gas per finality update; six committee handoffs from 2026-11-18 00:36 to 2026-11-25 02:51 UTC, 354 transactions, none refused; `docs/EVIDENCE.md` rows `lc-public`, `lc-handoff` and `public-demo/prove/lc-7day`).
+- The public update (§9.3a, §9.3b) removes the proof: a submitter then pays only gas. Built on branch `public-update` (and merged here), it ran first on a local rc3 chain (9.29M cycles for an in-period finality update, §9.3b) and then unattended on our public chain for seven days as ordinary public transactions (about 9.3–9.6M gas per finality update; six committee handoffs from 2026-11-18 00:36 to 2026-11-25 02:51 UTC, 354 transactions, none refused; `docs/EVIDENCE.md` rows `lc-public`, `lc-handoff` and `public-demo/prove/lc-7day`); period updates at low participation still fall back to the private proof.
 - Nobody is paid for an update today. A reward paid per accepted update, without making the role exclusive (RFP-021 Soft #5), is designed in `research/open-settlement.md` (3), not built.
 
 ## 8. Privacy analysis
@@ -718,30 +825,30 @@ From `attest/program/src/lib.rs` docs:
 
 ### 9.3 Measured cycles (executor)
 
-User cycles, from `lez-bridge/attest/cycles/results/run-20261112T165250Z.txt`:
+User cycles, from `lez-bridge/attest/cycles/results/run-20261112T165250Z.txt` (rc1/rc3; `run-20261114-rc3.txt` for rc3) and LEZ v0.4.1 / risc0 3.1.0 (`attest_cycles`, 2026-12-20):
 
-| Action | User cycles | Segments | ÷ 10M cap |
-|---|---:|---:|---:|
-| Init: bootstrap, Sepolia (Gloas) / mainnet (Fulu) | 9,030,666 / 9,140,689 | 10 / 10 | 0.90 / 0.91 |
-| Update: finality, same period, Sepolia 509/512 | 37,234,879 | 38 | 3.72 |
-| Update: finality, same period, mainnet 507/512 | 39,534,359 | 41 | 3.95 |
-| Update: period update (next committee), Sepolia | 46,323,919 | 48 | 4.63 |
-| Update: finality signed by the next committee (rotates), Sepolia | 37,857,914 | 39 | 3.79 |
-| Store applies `Advance` / anchor PDA records an anchor | 38,488 / 18,269 | 1 / 1 | — |
-| `AssertAnchor` | 15,997 | 1 | — |
-| Statement: storage slot, real Sepolia entry | 245,836 | 1 | 0.025 |
-| Statement: account field, real Sepolia account | 172,039 | 1 | 0.017 |
+| Action | rc1/rc3 user cycles | v0.4.1 user cycles | Segments | v0.4.1 ÷ 10M cap |
+|---|---:|---:|---:|---:|
+| Init: bootstrap, Sepolia (Gloas) / mainnet (Fulu) | 9,031,373 / 9,141,346 | 9,034,951 / 9,145,085 | 10 / 10 | 0.903 / 0.915 |
+| Update: finality, same period, Sepolia 509/512 | 37,235,368 | 37,239,856 | 38 | 3.724 |
+| Update: finality, same period, mainnet 507/512 | 39,535,019 | 39,539,572 | 41 | 3.954 |
+| Update: period update (next committee), Sepolia 1410 | 46,324,578 | 46,329,109 | 48 | 4.633 |
+| Update: finality signed by the next committee (rotates), Sepolia 1411 | 37,858,569 | 37,863,088 | 39 | 3.786 |
+| Store applies `Advance` / anchor PDA records an anchor | 39,085 / 18,258 | 41,332 / 20,720 | 1 / 1 | — |
+| `AssertAnchor` | 16,000 | 17,483 | 1 | — |
+| Statement: storage slot, real Sepolia entry | 264,890 | 267,782 | 1 | 0.027 |
+| Statement: account field, real Sepolia account | 183,916 | 186,821 | 1 | 0.019 |
 
 From `attest-spike/README.md` (bare RISC Zero harness):
 - **Curve operations are 36.19M of 36.27M** in `verify_finality_update`. The pairing is 19.73M; the final exponentiation alone is 10.83M.
   - **Precompile delta (RFP-021 P8):** a BLS precompile would leave about 0.09M, but it is reachable only from public transactions.
 - **Storage-slot statement:** 261K with the keccak accelerator, 1.01M with software keccak. The v1 private attested claim (block 2326) was the first real proof that ran the keccak coprocessor patch inside a private execution, and it went through.
 - **Low participation is a cycle-griefing vector** in unmodified Helios: about 208.6M at 342/512 signers (arithmetic from measured parts). With the witness-based signers' key of §9.3a it is not: about 1.6M for the key at the floor with blst (measured).
-- **The blst backend** is measured (executor only) in §9.3a; it is not in the program.
+- **The blst backend** is measured (executor only) in §9.3a; since 2026-11-17 it is in the program behind the `public-update` feature (§9.3b), not in the deployed program image.
 
-### 9.3a A cheaper verifier, measured in the executor (spike, 2026-11-14; not in the program)
+### 9.3a A cheaper verifier, measured in the executor (spike, 2026-11-14; in the program since 2026-11-17 behind the `public-update` feature, §9.3b)
 
-Source: `research/lc-cycles-2026-11-14.md` (not exported), raw output `lez-bridge/attest/lcbench/results/run-*.txt`. **Executor only** (RISC Zero 3.0.5, user cycles, no proof), in a **benchmark harness**: guests `lez-bridge/methods/lc_bench_{zk,blst,fast}` over a vendored Helios 0.12.0 at `2af9b41` with one hook added (`lez-bridge/attest/vendor/helios-consensus-core/`, `SPIKE-PATCH.diff`). **Not the deployed program, never run through a sequencer or `lee::V03State`.** The program, its message format and its image id are unchanged. Labels: M measured as one executor delta, C composed from measured parts, E estimate.
+Source: `research/lc-cycles-2026-11-14.md` (not exported), raw output `lez-bridge/attest/lcbench/results/run-*.txt`. **Executor only** (RISC Zero 3.0.5, user cycles, no proof), in a **benchmark harness**: guests `lez-bridge/methods/lc_bench_{zk,blst,fast}` over a vendored Helios 0.12.0 at `2af9b41` with one hook added (`lez-bridge/attest/vendor/helios-consensus-core/`, `SPIKE-PATCH.diff`). **Not the deployed program, never run through a sequencer or `lee::V03State`.** The spike left the program, its message format and its image id unchanged; the path it measured was later built into the program behind a feature and run on a local chain (§9.3b). Labels: M measured as one executor delta, C composed from measured parts, E estimate.
 
 | Finality update, one complete verification | Sepolia 509/512 | mainnet 507/512 | Label |
 |---|---:|---:|---|
@@ -752,10 +859,47 @@ Source: `research/lc-cycles-2026-11-14.md` (not exported), raw output `lez-bridg
 
 - **One public transaction is marginal:** a 1–9% margin under the 10M cap at 507–509/512, under 1% for the flat binding on mainnet, and it fills a block (the block cap is also 10M). It holds down to about 469–500/512 signers depending on chain and binding (E).
 - **Do not fit:** period updates (about 18.5M composed with blst; about 11.7M estimated with a second Helios patch that roots the next committee by direct SHA-256), and finality updates near the 342/512 floor (about 10.8–12.5M, C).
-- **So M3 commits to two public steps**, split at the pairing seam: Begin (every Helios check, the key witnesses, signature decode, hash to G2, the shared Miller loop; about 5.7M at 509/512 and about 7.3M at the floor, E) writes a job; Finish (final exponentiation 3.58M and the store write, only if the store still equals the job's `prev`; about 3.7M, E). The job id is a digest of the store and the whole update, signature and participation bits included, so nobody can squat an honest update's job with other data; anyone can finish a valid job; a path to close a failed or stale job is required (storage). Period updates need the second patch and three steps (about 4M, 3.3M, 4M, E). The private path stays as the fallback. None of this is built.
+- **So M3 commits to two public steps**, split at the pairing seam: Begin (every Helios check, the key witnesses, signature decode, hash to G2, the shared Miller loop; about 5.7M at 509/512 and about 7.3M at the floor, E) writes a job; Finish (final exponentiation 3.58M and the store write, only if the store still equals the job's `prev`; about 3.7M, E). The job id is a digest of the store and the whole update, signature and participation bits included, so nobody can squat an honest update's job with other data; anyone can finish a valid job; a path to close a failed or stale job is required (storage). Period updates need the second patch and three steps (about 4M, 3.3M, 4M, E). The private path stays as the fallback. Built since 2026-11-17: the one-transaction finality path (§9.3b) and, for PERIOD updates, a two-step path with a job PDA and a close path (§9.3c) that is NOT split at the pairing seam: Begin runs every Helios check with the signature check stubbed through the hook (and roots the next committee by direct SHA-256), Finish runs the whole signature check. The pairing-seam split for FINALITY updates is built too (`FinalityBegin` / `FinalityFinish`, branch `public-update`): measured 6.55M + 3.78M at 427/512 and 7.49M + 3.78M at 342/512, run on a local chain on a synthetic committee (`public-demo/prove/finality-split-20261117/`); period updates at low participation would need it too (not built). The official consensus-specs light-client sync vectors (v1.6.1, minimal preset) pass natively through Helios, the public blst check and the split (`public-demo/prove/spec-vectors-20261117/`). Catch-up over three consecutive periods (1413 to 1415, then the head in 1416) ran on real Sepolia data through the CLI on a local chain (`public-demo/prove/catchup-20261117/`).
 - **Soundness notes** (the report's §"Soundness notes"): the dropped `sig * r` check is redundant because signature decompression already subgroup-checks (kept: exactly one subgroup check and the infinity check on the signature). Key witnesses are equivalent to decompression (canonical, on-curve, matching the committed bytes). **No per-key G1 subgroup check:** confirmed against `ethereum/consensus-specs` `specs/altair/bls.md` (`eth_aggregate_pubkeys`: `assert all(bls.KeyValidate(pubkey) for pubkey in pubkeys)`), so every sync-committee key is validated when the aggregate is formed; M3 writes up the full key-validation argument for the auditor (not yet audited).
 - **Audit surface (RFP-021 R6):** "no change to Helios" stops being literally true. The hook, the witness check, the blst FFI wrapper and RISC Zero's bigint2 glue in the blst fork become ours to audit; Helios's update logic (slots, periods, branches, apply) stays its own code.
 - **The proved runs (§9.0, §9.0a, about 2 h each) remain the evidence for what runs today.**
+
+### 9.3b The public update path, built and run on a local rc3 chain (branch `public-update`, 2026-11-17)
+
+Source: `public-demo/prove/public-update-20261117/README.md` (commands, logs, ids). (1) on a **local** LEZ v0.4.0-rc3 sequencer, not the public demo chain.
+
+- **What is built:** `Instruction::UpdatePublic` in `eth_attest` behind the feature `public-update` (guest `lez-bridge/methods/attest_guest_public`). Every Helios check runs through the vendored hook; the signature is checked with RISC Zero's blst fork as the committee aggregate minus the non-signers, from uncompressed key witnesses that must compress to the committed bytes of the 24,624-byte committee witness (still bound by today's flat hash, so the store format is unchanged); Helios's store gets an empty committee, so the witness is hashed but never decoded. The result is the same `Effect::Advance`, checked by the store exactly as for `Update` (§9.2 points 4 and 5). As first built it refused a store that knew its next committee and any rotation; since the handoff work (§9.3c) it takes the committee Helios selects by the signature period, so it accepts the rotation too.
+- **Executor** (`attest_cycles public`, user cycles, whole transaction = submitter's actor + store `Advance` + `RecordAnchor`): Sepolia fixture 509/512 **9,252,369** (submitter 9,194,729); mainnet fixture 507/512 **9,530,886** (two anchors). Pinned within 1% and under the cap by `lez-bridge/attest/cycles/tests/public_cycles.rs` (build host).
+- **On the chain:** a real Sepolia finality update (signature slot 11600001, finalized slot 11599936, **506/512** signers) ran as **one public transaction**: block 46, executor sum **9,285,563** user cycles (92.9% of the 10M cap), fee 74,506,688 at base fees 8/8, which with the 27,773 wire bytes read back from the sequencer is exactly that gas; the store moved from slot 11599904 (the `Init` checkpoint, block 35) to 11599936, `updates 1`, the new anchor recorded. A second real update (506/512, 9,285,383) followed in block 71 (slot 11599968, `updates 2`); its fee is again exactly the executor's sum at 27,773 wire bytes, so the sequencer meters the executor's user cycles. A consumer statement under that anchor (the v2 vault's `isDepositRoot[root]` = 1, reference probe) ran publicly in block 72. No proof was made anywhere.
+- **Limits:** about 7% margin at 506/512; low participation (each non-signer adds a key check; the 342/512 floor is about 10.8–12.5M, §9.3a, C) and period updates still need the two-step path or the private one. The no-per-key-subgroup-check assumption of §9.3a rests on the specs validating every sync-committee key when the aggregate is formed (`eth_aggregate_pubkeys` asserts `KeyValidate`, `specs/altair/bls.md`), as cited by a one-pass AI review of the branch (not an audit).
+
+### 9.3c A committee handoff through the public path, run on a local rc3 chain (branch `public-update`, 2026-11-17)
+
+Source: `public-demo/prove/public-handoff-20261117/README.md` (transactions, logs, ids). (1) on a **local** LEZ v0.4.0-rc3 sequencer, real Sepolia data across the period 1415 → 1416 boundary, no proof anywhere.
+
+- **Built** (`lez-bridge/attest/program/src/public.rs`, feature `public-update`): a period update in two public transactions, `PeriodBegin` (every Helios check but the signature; writes a job PDA keyed on the store and the whole update) and `PeriodFinish` (the signature; the job then sends the same `Advance`, applied only if the store still equals the job's `prev`); `CloseJob` empties a job once the store has moved past it; `UpdatePublic` takes the committee Helios selects by the signature period, so it accepts the rotation; Helios patch 2 roots the next committee by direct SHA-256 (equal to `tree_hash_root`, tested). Guest image `160d7581…cfa5`.
+- **On the chain:** `Init` at slot 11599840 (period 1415, block 14); period-1415 update (509/512) Begin **3,160,342** gas (block 16) and Finish **9,052,989** (block 17: next committee learned); the rotation, a finality update signed by the next committee (506/512, finalized slot 11600288, period 1416), **9,348,407** (block 19); `CloseJob` (block 20); an in-period update **9,289,642** (block 29); a probe statement under the newest anchor (block 30). Each gas figure is derived from the fee with the wire length read back from the sequencer, and equals the executor's count exactly.
+- **Tested natively:** the whole handoff, public, equals the private path step by step, including a second handoff on the fixtures (1410 → 1411 → 1412); job replays, stale and forged jobs, wrong committees and tampered branches are refused.
+- **Limits:** one boundary on a chain (beacon nodes serve bootstraps only for recent checkpoints); Finish is a full signature check, so like the finality path it stops fitting at low participation (near 423/512, estimated); `CloseJob` not measured.
+
+### 9.3d Public update path on LEZ v0.4.1 (risc0 3.1.0, 2026-12-20)
+
+Ported onto LEZ `v0.4.1` (`34782113`) and `risc0-zkvm 3.1.0` (guest `attest_guest_public`, image id `3bbbdc162329e0b4444e4f01d32806a9674d0907422bece267c2ff17840b4e37`, 1,102,760-byte ELF).
+
+- **What v0.4.1 changed:** the public execution cap stays **10,000,000 user cycles** per transaction and per block (`MAX_GAS_EXEC = 2 * TARGET_GAS_EXEC`), and base fee minimums stay `8/8`. `ReceiveInput.is_authorized: bool` became `grants: BTreeSet<Actor>` + `is_authorized()`, adding ~1.5K–4.5K user cycles per actor invocation alongside `risc0-zkvm 3.1.0` runtime/codegen. Private transactions now allow a public account of the same wallet to declare and pay the fee (`attest update --fee-payer <public>`), and use `PROOF_BYTES = 223,047` + actual `charged_bytes()`. Signatures are zone-bound (`--network <profile>`). `wallet::DEFAULT_GAS_LIMIT` rose from `2,000,000` to `10,000,000`.
+- **Executor (`attest_cycles public`, whole transaction = submitter + store + anchors / job PDA):**
+  - Sepolia finality 509/512: **9,260,063** (+3,778 vs rc3 pin `9,256,285`; 92.60% of cap, margin 739,937).
+  - Mainnet finality 507/512 (2 anchors): **9,541,255** (+3,965 vs rc3 `9,537,290`; 95.41% of cap, margin 458,745).
+  - Period 1410 Begin / Finish (509/512): **3,197,828** / **9,379,813** (+3,433 / +60,655 vs early rc3 pin `3,194,395` / `9,319,158`; 31.98% / 93.80% of cap).
+  - Rotation into 1411 (509/512): **9,318,777** (+3,749 vs rc3 `9,315,028`; 93.19% of cap, margin 681,223).
+  - Period 1411 Begin / Finish (509/512): **3,196,830** / **9,379,993** (+3,432 / +60,655 vs rc3 `3,193,398` / `9,319,338`).
+  - All 7 fixture scenarios fit under 10M with > 4.5% margin (none within 3% of 10M) and pass `tests/public_cycles.rs` (±1% pin + `split` test).
+- **Participation sweep & cutoffs (`attest_cycles sweep`, synthetic Sepolia committee; `10,935` cycles/missing signer over 512..442):**
+  - `UpdatePublic` (Sepolia 1 tx): fits down to **442/512** (`9,991,593`, 99.92% — within 3% of cap at 442–468/512: sweep points `450` = 9.90M, `445` = 9.96M, `443` = 9.98M, `442` = 9.99M); `441/512` is `10,002,535` (over cap). Mainnet finality (2 anchors): extrapolated cutoff **≥ 466/512**.
+  - `FinalityBegin` / `FinalityFinish` (2-tx split): fits all the way to the **342/512** floor (`cycles-sweep` composed `7,454,100` + `3,642,907`; `cycles-test` actual split passes all rows `512..342` within 1% of rc3).
+  - Rotation (1 tx): extrapolated cutoff **≥ 447/512** (within 3% at ≤ ~474/512).
+  - `PeriodFinish`: extrapolated cutoff **≥ 453/512** in the executor (**≥ 462/512** at the rc3 public-chain Finish slope `12,946`; ~**466/512** on chain, confirming `lc-handoff.sh`'s `MIN_SIGNERS = 470` private-fallback threshold; within 3% at ≤ ~480/512 executor).
+- **End-to-end on local v0.4.1 chain (`scripts/e2e-ci.sh` step 7b, `ALL STEPS PASSED`):** builds and immutably deploys `attest_guest_public` alongside the main `eth_attest` program and verifies every public transaction's sequencer-metered gas under 10,000,000 (recorded Sepolia fixtures, base 8/8): `Init` **9,126,247** (26,331 B, fee 73,220,624), `UpdatePublic` finality **9,263,815** (27,523 B, fee 74,330,704), `PeriodBegin` 1410 **3,201,627** (27,477 B, fee 25,832,832), `PeriodFinish` 1410 **9,385,460** (26,417 B, fee 75,295,016), and rotation into 1411 **9,322,559** (27,555 B, fee 74,800,912), each advancing the store (`attest show`). Also asserts stale weak-subjectivity refusal (`RFP021-E04`) on `update-public` and a private `attest update --fee-payer <public>` on the main program (public payer charged **5,694,800**, private account balance unchanged). Details in `docs/LC-COSTS.md` and `NEON-REPORT-LC2.md`.
 
 ### 9.4 Tests (44, `attest/*/tests/*.rs`)
 
@@ -773,14 +917,13 @@ Source: `research/lc-cycles-2026-11-14.md` (not exported), raw output `lez-bridg
 
 ### 9.5 Not built on RFP-021
 
-Not on `main`. Items marked "branch" are built on a branch and recorded in `docs/EVIDENCE.md` (records on branch `public-update`), not merged:
-- the public update path (§9.3a: two steps, job PDA, close path), the signature hook in the program, and the period-update patch (branch `public-update`; ran unattended on our public chain for seven days, 2026-11-18 00:36 to 2026-11-25 02:51 UTC: six committee handoffs, 354 transactions, none refused; rows `lc-public`, `lc-handoff`, `public-demo/prove/lc-7day`);
+Not built (or built on another branch, noted inline):
+- a third step at the pairing seam for low-participation period updates (the one-transaction finality path §9.3b, the two-step period update with job PDA, close path and period-update patch §9.3c, and the finality pairing-seam split `FinalityBegin`/`FinalityFinish` are merged from branch `public-update`; the public path ran unattended on our public chain for seven days, 2026-11-18 00:36 to 2026-11-25 02:51 UTC: six committee handoffs, 354 transactions, none refused; rows `lc-public`, `lc-handoff`, `public-demo/prove/lc-7day`);
 - checkpoint-verification API (needs the Logos Ethereum core module) [ext];
-- typed error codes and an off-chain verify returning them (branch `public-update`: 13 codes, five on a local chain);
+- (built and merged from branch `public-update`: typed error codes `RFP021-E01`…`E13` on every refusal and the off-chain dry run `eth_attest::check` returning the same codes, `docs/ERROR-CODES.md`, run on a local chain in `public-demo/prove/error-codes-20261117/`; and the weak-subjectivity rule, §9.6);
 - update daemon (check before submit, varied deferral, restart) (branch `lc-daemon`: tested, not on the evidence page);
 - SPEL IDL (branch `lc-daemon`: tested, not on the evidence page);
-- ERC-20 and native-ETH reference consumers (branch `public-update`: run on a local chain on real Sepolia data);
-- receipt-log statements on real data (branch `public-update`: run on a local chain);
+- (built and merged from branch `public-update`, run on a local chain: the ERC-20 and native-ETH reference consumers, `lez-bridge/attest/consumer`, and receipt-log and account-field statements on real Sepolia data, `public-demo/prove/statements-20261117/`);
 - proof size per action;
 - catch-up across two or more period boundaries (branch `public-update`: three periods on a local chain, driven by the CLI alone; see §9.6);
 - any run on LEZ testnet 0.4 (not live).
@@ -806,9 +949,9 @@ The anchors recorded before the stall stay valid throughout (R3; anchor PDAs are
 - The update's finalized header must lie in the same period as its attested header, or the store does not rotate and the next period's update is then refused ("invalid sync committee period"). The spec's `is_better_update` ranks such updates first, and full nodes SHOULD serve the best update of each period (`specs/altair/light-client/full-node.md`), so the served update normally qualifies. A period with no qualifying update would block the catch-up; we have not seen one and have no test for it.
 - At least `min_participants` signers (≥ 342 of 512).
 - Someone must still serve it. Full nodes SHOULD serve each period's best update for the epochs `[current − compute_min_epochs_for_block_requests(), current]` (`full-node.md`). With mainnet constants that is 256 + 65,536 / 2 = **33,024 epochs, about 146.8 days**, by the phase-0 formula (`specs/phase0/p2p-interface.md`), and **14,299 epochs, about 63.6 days**, by the Gloas formula (`specs/gloas/p2p-interface.md`; `CHURN_LIMIT_QUOTIENT_GLOAS` 32,768 and `CONSOLIDATION_CHURN_LIMIT_QUOTIENT` 65,536 from `configs/mainnet.yaml`). Computed by us from consensus-specs at `313cbfe` (2026-11-13). It is a SHOULD, so a provider may keep less.
-- **The weak-subjectivity period bounds a safe catch-up.** Beyond it, members of old committees may have exited and could sign another chain at no cost; RFP-021 F10 then asks for a new instance. Electra's guide (the rule mainnet runs today) gives **3,532 epochs, about 15.7 days**, for a total active balance of 8.4M ETH or more at the default safety decay of 10 (`specs/electra/weak-subjectivity.md`, reference table). Gloas's guide (the rule Sepolia runs) gives **1,348 to 1,611 epochs, about 6 to 7 days**, for 4.2M to 67M ETH (`specs/gloas/weak-subjectivity.md`, reference table). Which value applies depends on the chain's fork and active balance. The program enforces it (3,532 epochs on mainnet, 1,348 elsewhere): an update signed at or past the store's finalized slot plus the bound is refused with E04, and the bound ends every update's timestamp window. Branch `public-update` (the image behind v6 and v7) and, since 2026-11-27, `main` (`attest/program/src/lc.rs` `ws_check`; native tests).
+- **The weak-subjectivity period bounds a safe catch-up.** Beyond it, members of old committees may have exited and could sign another chain at no cost; RFP-021 F10 then asks for a new instance. Electra's guide (the rule mainnet runs today) gives **3,532 epochs, about 15.7 days**, for a total active balance of 8.4M ETH or more at the default safety decay of 10 (`specs/electra/weak-subjectivity.md`, reference table). Gloas's guide (the rule Sepolia runs) gives **1,348 to 1,611 epochs, about 6 to 7 days**, for 4.2M to 67M ETH (`specs/gloas/weak-subjectivity.md`, reference table). Which value applies depends on the chain's fork and active balance. The program enforces it (3,532 epochs on mainnet, 1,348 elsewhere; below, "The weak-subjectivity rule"): an update signed at or past the store's finalized slot plus the bound is refused with E04, and the bound ends every update's timestamp window (`attest/program/src/lc.rs` `ws_check`; native tests).
 
-**Cost.** One private proof per missed period. A period update is 46.3M executor cycles (§9.3) and has never been proved. Scaled from the rc3 finality update (37.2M cycles, 7,283.0 s), it would take about 2.5 h on our desktop CPU: **an estimate**. So a stall of n periods costs about n × 2.5 h of proving before a new anchor appears, at today's cycle counts. With M3's public path (§9.3a, not built) each missed period would instead be three public transactions (about 4M, 3.3M and 4M cycles, estimated, with the second Helios patch), paid in gas.
+**Cost.** One private proof per missed period. A period update is 46.3M executor cycles (§9.3) and has never been proved. Scaled from the rc3 finality update (37.2M cycles, 7,283.0 s), it would take about 2.5 h on our desktop CPU: **an estimate**. So a stall of n periods costs about n × 2.5 h of proving before a new anchor appears, at today's cycle counts. With the public path (§9.3c, built on branch `public-update` and run once across one boundary on a local chain) each missed period is two public transactions (about 3.2M and 9.1M gas at high participation, measured) plus the rotation (about 9.3M), paid in gas, no proof.
 
 **What is tested.**
 - (2) One boundary, natively: `committee_handoff_period_update_then_finality_signed_by_the_next_committee` (`attest/program/tests/instance.rs`). A store in period 1410 refuses the finality update signed in 1411, accepts the period-1410 update (next committee learned), then accepts that finality update and rotates.
@@ -818,6 +961,35 @@ The anchors recorded before the stall stay valid throughout (R3; anchor PDAs are
 **The CLI on `main` picks the wrong update for a long stall** (the CLI of branch `public-update` drove a three-period catch-up by itself: `public-demo/prove/catchup-20261117/README.md` there). When the beacon node's finality update is not usable, `fetch_update` (`lez-bridge/cli/src/attest.rs`) asks for the period update of the store's own period. That is right while the store does not know its next committee. Once it does, the store needs period P+1's update, and re-asking for P's gives one that does not advance it. An operator can submit the right file by hand (`attest update --update-file … --kind period`); that path is not tested either.
 
 **M3 changes:** the updater asks for period P while the next committee is unknown and P+1 once it is known; a catch-up test over at least three consecutive Sepolia periods (fixtures fetched from a beacon API) that rotates through period updates; one deliberate multi-period stall and catch-up on a chain; the weak-subjectivity refusal, so an instance past the bound refuses updates and points consumers to its replacement (F10).
+
+**The weak-subjectivity rule (branch `public-update`; F10).** An update is applied only while the
+store's finalized header is within the bound: `ws_epochs` = 3,532 epochs on mainnet (Electra's guide,
+about 15.7 days) and 1,348 on every other chain (Gloas's guide, lower value, about 6 days)
+(`eth_attest_core::ws_epochs`, `ws_deadline_ms`). Two checks enforce it, on every path (private
+`Update`, `UpdatePublic`, `PeriodFinish`): an update signed at or past the store's deadline is
+refused with `RFP021-E04` before any other check; and the deadline ends the response's timestamp
+window, so the sequencer applies no update once its block time is past it, whatever slot the
+update was signed in (LEZ intersects every message's window into the transaction's and checks it
+per block). Each applied update moves the deadline forward with the store. Tests:
+`e04_an_instance_past_the_weak_subjectivity_bound_refuses_updates`,
+`the_clock_ends_every_update_s_window_at_the_store_s_deadline`
+(`lez-bridge/attest/program/tests/error_codes.rs`). Record: `public-demo/prove/cli-ws-20261117/`.
+
+**Replacement and consumer migration.** An instance past its bound is frozen, not broken: its
+anchors stay recorded and `AssertAnchor` keeps answering for them, so a claim made under an old
+anchor still verifies. To continue:
+1. anyone initialises a **new instance** from a fresh, independently obtained finalized checkpoint
+   (`attest init --checkpoint <root>`, cross-checked against a second beacon node); the instance id
+   is new (the config's checkpoint differs);
+2. each consumer moves to the new instance id: a consumer that binds an instance in its own config
+   (the bridge's `init-attested`, the reference consumers' `Init`) is configured again with the new
+   id: for the reference consumers a new deployment; the bridge has no instruction that changes its
+   root source, so a new bridge instance (a new header, `init-attested` with the new id) and a vault
+   bound to it (§2: the cfgId binds the vault and the bridge);
+3. the updater keeps the new instance current; claims under the old instance's anchors made
+   before the bound remain valid, new ones use the new instance's anchors.
+The program does not choose the new checkpoint: that trust decision stays with whoever initialises
+(Functionality #9).
 
 ### 9.7 Ethereum forks
 
@@ -900,7 +1072,7 @@ The anchors recorded before the stall stay valid throughout (R3; anchor PDAs are
 
 ## 12. Requirement matrix
 
-State: (1) run on a chain (LEZ the local `seq2` unless a row names the public demo chain; Ethereum anvil or Sepolia); (2) simulation/unit tests; (3) designed; (4) not started; "mock-verified" and "in progress" as in the header. **NO TEST** means no test covers the row today. Test names are from `vault/test/*.t.sol` (257 passing, 0 failed and 1 skipped (the Sepolia fork test) in public CI run `45681551916`, 2026-11-25) and the LEZ-side Rust suites (`lez-bridge/**/tests/*.rs` + `token/src/lib.rs`, `bridge_client` and `release_core`: 214 passing in that same CI run; since 2026-11-27 CI also runs the native tests of `claim_acc`, `seqsig_core` and `reclaim_core` (and builds `outbound_core`, which has no tests of its own); the `*_host` crates (`outbound_host`, `release_host`, `seqsig_host`, `reclaim_host`) and the CLI are not in CI). CI is green on main for these unit suites; it runs no e2e. Rows brought to `docs/EVIDENCE.md` on main `5322a30` on 2026-11-18 (branch `rfp-docs`; `docs/REQUIREMENTS.md` re-labels them): **60 of 127** hard requirements have run on a chain (30 on a public network, 30 on a local chain) and **67** have not yet run on any chain (25 tested only, 23 designed, 19 not started). A result the evidence page records counts even when its code is on a branch (named); other branch work is noted, not counted.
+State: (1) run on a chain (LEZ the local `seq2` unless a row names the public demo chain; Ethereum anvil or Sepolia); (2) simulation/unit tests; (3) designed; (4) not started; "mock-verified" and "in progress" as in the header. **NO TEST** means no test covers the row today. Test names are from `vault/test/*.t.sol` (257 passing, 0 failed and 1 skipped (the Sepolia fork test) in public CI run `45681551916`, 2026-11-25) and the LEZ-side Rust suites (`lez-bridge/**/tests/*.rs` + `token/src/lib.rs`, `bridge_client` and `release_core`: 214 passing in that same CI run; since 2026-11-27 CI also runs the native tests of `claim_acc`, `seqsig_core` and `reclaim_core` (and builds `outbound_core`, which has no tests of its own); the `*_host` crates (`outbound_host`, `release_host`, `seqsig_host`, `reclaim_host`) and the CLI are not in CI). CI passes on the public repository's main (`scripts/check-ci-green.sh jefdiesel/names-evm-bridge`); a separate `e2e.yml` runs the end-to-end tests on a local LEZ chain and anvil. Rows brought to `docs/EVIDENCE.md` on main `5322a30` on 2026-11-18 (branch `rfp-docs`; `docs/REQUIREMENTS.md` re-labels them): **60 of 127** hard requirements had run on a chain then (30 on a public network, 30 on a local chain) and **67** had not (25 tested only, 23 designed, 19 not started). On 2026-12-24 `docs/REQUIREMENTS.md` counts **62 of 127** run on a chain (30 public, 32 local) and 65 not yet (59 tested only, 6 not started). A result the evidence page records counts even when its code is on a branch (named); other branch work is noted, not counted.
 
 ### 12.1 RFP-022
 
@@ -924,22 +1096,23 @@ State: (1) run on a chain (LEZ the local `seq2` unless a row names the public de
 | F16 | Multiple independent configurations | 2 isolation between deployments / 3 several configs per program, **NO TEST** | `bridge/tests/isolation.rs` (5), `vault/test/CrossConfig.t.sol` (4) |
 | F17 | USDT-style tokens | 2 | `test_DepositNoReturnTokenLikeUSDT`, `test_UsdtFullPathExactBalances`; branch `erc20-path`: `Erc20Matrix.t.sol` (USDC, USDT, DAI, WETH) |
 | U1–U2 | Core module, mini-app | 1 our public chain, unreleased builds (the bridge app's "Claim a deposit" in Basecamp 0.3.2 with Names Wallet 0.17: LEZ blocks 4852, 5084, 5249, 2026-11-14; a v6 claim from the Names Wallet, LEZ 27401, 2026-11-18) / 2 | `modules/lez_bridge` (`rust-lib` unit tests, fixtures recorded from the real CLI), `modules/lez_bridge_ui` (offscreen renders, `logic.test.mjs`); row `v6-wallet-claim`. Not released, not in a catalog; M5 |
-| U3–U4 | Daemon, SPEL IDL | 4, **NO TEST** | M5 |
-| U5 | Privacy mitigations on by default; leak indicator | 1 one-time recipient + sponsor / 2 indicator in the mini-app / 4 enforced delay | run `private5`, block 2326; `modules/lez_bridge/rust-lib/src/privacy.rs`; M4, M5 |
+| U3 | Daemon | 2 (two Basecamp job modules: `modules/lez_light_client`, the RFP-021 updater as a job, 61 tests; `modules/lez_bridge_operator` with the jobs `outbound_watch` (the port of `deploy/l1sig-watchd.py`), `outbound_prep` (the port of `deploy/l1sig-updater.py prep`, never proves, signs or sends) and `claim_relay` (the port of `public-demo/attester/relayer.py`, the fee payer for public claims and burns; known limit: `lez_core` cannot co-sign given transaction bytes, so the co-sign and post stay in the operator's `lez-bridge relay-cosign`), 128 tests, agreeing with the Python on its recorded cases) / headless runs on the test machine, 2026-12-24, with Sepolia, the Logos Ethereum and beacon modules and a soak LEZ chain: the light client's **first real send**, a 465-signer finality update verified, sent and applied (fee 78,319,504; it needs `lez_core` with PR #90, d3f1f6d9); both outbound jobs paged on the v5 gate's revert and came back by `autostart` after a restart; `claim_relay` bound a fresh payer, served and refused requests in a dry run and posted nothing; with the service templates (launchd and systemd, one daemon per role), the watch role ran as a LaunchAgent and launchd restarted it after `kill -9`. Sends on the official chain wait for v8 | `proposal/u3-probe/jobs/`; `proposal/U3-OPERATOR-MODULE-PLAN.md`; M5 |
+| U4 | SPEL IDL for the bridge program | 2 (`lez-bridge/bridge/idl`, SPEL v0.8.1 = LEZ v0.4.1, 14 tests: every message, event and state type round-trips through the IDL, including the program's own output) | `lez-bridge/bridge/artifacts/lez_bridge-idl.json`; M5 |
+| U5 | Privacy mitigations on by default; leak indicator | 1 one-time recipient + sponsor / 2 indicator in the mini-app / 2 random delay, enforced in the bridge app (each deposit waits a random 1–24 h after it is claimable and each exit a random time within 24 h after the exit delay, from the OS random source, never logged or sent; every claim and release path refuses earlier unless the user confirms `claim_early`, and the indicator shows the delay on or overridden); the time is drawn only once the deposit is claimable or the exit releasable and follows the chain's releasable time; a dry run never draws or records; a re-import keeps the draw (round 34, from the review of round 32) / round 36 (from the review of round 34): a releasable time of 0 (the vault has not seen the root yet) is read again until known, a burned redeem piece explains how it is paid until its time is known, the wait has one text and one stage name everywhere, and early draws from older builds are re-anchored once; known limit: `positions.json` has no lock, as one module instance handles calls one at a time | run `private5`, block 2326; `modules/lez_bridge/rust-lib/src/privacy.rs`, `delay.rs` (its tests); M4, M5 |
 | U6 | Private account pre-selected | 2 (mini-app) | `privacy.rs` (`the_default_is_private_and_needs_nothing`); `lib.rs` account list puts private first; M5 |
 | U7 | Docs on what is public at each step | 3 (document written) | `docs/rfp/USERS.md` §2; §8; M7 |
 | U8 | Clear errors that don't reveal the deposit | 1 | CLI local diagnosis vs program `claim refused`, on chain with v2 (§3.4); `the_refusal_texts_are_these`, `attested_refusals_are_the_one_claim_refusal_and_are_told_apart_natively` |
 | U9 | User can change the Ethereum RPC and the LEZ sequencer | 2 | CLI env `LEZ_BRIDGE_SEQUENCER`; module config (`config.rs`: sequencer, Ethereum RPC per chain); the deposit page's read-RPC setting; M5 |
-| U10 | Modules in our own catalog | 4, **NO TEST** | M5; catalog entries added (not yet released) |
+| U10 | Modules in our own catalog | 2 released: `lez_bridge` 0.1.0 and `lez_bridge_ui` 0.1.0 in our public catalog since 2026-11-28 (darwin-arm64, linux-amd64, linux-arm64; the build before the LEZ 0.4.1 port) / 3 the 0.4.1 build, `lez_light_client` and `lez_bridge_operator`: released once this branch is pushed / **NO TEST** of an install from the catalog | `jefdiesel/logos-modules` index (`lez_bridge-v0.1.0`, `lez_bridge_ui-v0.1.0`); M5 |
 | R1 | Minting atomic | 1 / 2 | v2 repeat claim reverted, counters unchanged (block 2855); `a_mint_refused_after_the_nullifier_effect_undoes_the_claim`, `a_claim_whose_credit_fails_in_its_transaction_is_undone_entirely`, `a_claim_refused_by_a_token_freeze_leaves_the_nullifier_unspent` |
 | R2 | Redemption atomic at each stage | 1 burns and releases (Sepolia, v4–v7) / 2 failure paths | Odd burn reverted (the run public9 log block 2904); Sepolia block 12142503 (§4); `refused_burns_change_nothing`, `test_FailedReleaseKeepsEntitlement` |
 | R3 | No double claim or release, under adversarial retry | 1 claim, within one LEZ chain / 2; across LEZ chains not met (§2 known issue) | Block 2855; `a_claimed_deposit_is_refused_in_every_retry_shape`, `test_ReleaseReplayVariantsAllNullifierSpent`, `test_RevertStaleStateAndReplay`, `test_RevertNoStateAdvance`, `testFuzz_NoStateAdvanceNeverApplies`. A revisited state (A → B → A) is not refused on chain (§4) |
 | R4 | Valid claims stay valid forever | 2 | `a_claim_under_an_old_root_works_after_newer_roots_and_delisting`, `an_attested_claim_under_the_first_anchor_works_after_the_instance_moved_on`, `early_anchors_stay_valid_through_a_committee_rotation`, `test_MenuChangeNeverStrandsExit` |
-| R5 | Complete recovery from credentials | 1 local, public and private accounts (development receipts) | As F9; a restore from the phrase, and a shallow restore with `--account-gap`, matched in run `recovery1`; `privacy-test-20261117` |
-| R6 | Off-chain components resume after RPC failure | 4, **NO TEST** | M5 |
-| R7 | Interrupted user operation is harmless | 3, **NO TEST** | M4 |
+| R5 | Complete recovery from credentials | 1 local, public and private accounts (development receipts); bridge app: (2) | As F9; a restore from the phrase, and a shallow restore with `--account-gap`, matched in run `recovery1`; `privacy-test-20261117`. The bridge app (Names Wallet mode, app round 40): `recover` finds deposits from the phrase alone; `recover_exits` finds burns from the phrase plus the withdrawal address(es), since nothing on chain names the recipient (`modules/lez_bridge/rust-lib/src/tests_sendback.rs` `r40_recover_exits_*`; only the current fee menu is tried) |
+| R6 | Off-chain components resume after RPC failure | 2 (bridge app: every part that polls, scans or waits on Ethereum or LEZ, through timeouts, 429, 5xx, garbage and pruned answers and outages of minutes: nothing saved is lost or moved back, nothing half-read is saved, growing capped backoff, plain outage text; the two job modules back off the same way, `lez_light_client` seen live in its run of 2026-12-24) / after an ambiguous post (a timeout or an answer that may have come after the send), a relayed claim, a send-back burn or a settle is posted again only when the chain shows it did not land and can't any more (its nullifier unspent, and a nonce moved or 5 blocks and 75 s passed), with the mark saved before the post; a short vault log read rolls the cache back; errors are classed by typed flags (round 33, fixing the review of 2026-12-24) / round 35 (from the review of round 33): only an answer saying nothing was sent counts as not sent, the patience counts from the ambiguous answer, ambiguous rounds are capped before the self-paid offer, and the vault cache rollback never drops a verified event / round 37 (from the review of round 35): the relay's "could not confirm the submission" answer counts as in flight, outages before forwarding (the proxy's busy answers, Cloudflare 521-523, 525, 526 and 530) as not sent, and a job that reached its cap ends with the self-paid offer / the final review of rounds 36-37 found every earlier finding fixed; round 38 fixed its two must-fix items (after an ambiguous post a refusal says an earlier send may still land and the job keeps watching the chain; a burn counts as burned only once the account's balance shows it applied, and a reverted burn says nothing was burned); the rest is in the known limits (top of this file). This closes the review of the bridge app's sends | `modules/lez_bridge/rust-lib/src/tests_r6.rs` (10 tests, e.g. `r6_relayed_claim_ambiguous_post_timeout_checks_nullifier_and_never_repeats_send`, `r6_lez_block_scan_preserves_cache_across_outages_short_ranges_and_lagging_tip`); `proposal/u3-probe/jobs/`; M5 |
+| R7 | Interrupted user operation is harmless | 2 (bridge app: an "uncertain" marker is saved before each propose or send, and a restart checks the chain before doing anything again; unreadable state files are kept as a one-time backup and refused, never overwritten) | `modules/lez_bridge/rust-lib/src/tests_r7.rs` (18 tests, e.g. `r7_claim_names_interrupted_mid_propose_restart_landed_and_not_landed`, `r7_unreadable_positions_truncated_refuses_writes_and_copies_once`); M4 |
 | R8 | Mature, audited proof systems | 2 | RISC Zero: the outbound and release provers on risc0-zkvm 3.1.0 and the vaults v4/v5 on `RiscZeroGroth16Verifier` 3.1.0 (advisory GHSA-g6qg-9j8p-7j87); LEZ v0.4.0-rc3 and our LEZ-side builds on 3.0.5; Helios consensus-core at git rev `2af9b418` (recorded as 0.12.0), no Helios patch, with RISC Zero's BLS12-381 and SHA-2 forks in the guest. The RFP-021 spec names r0vm-helios as audited by zkSecurity; whether that audit covers this Helios revision has not been checked, and our use is not audited; v1/v2 bound `RiscZeroGroth16Verifier` v3.0.0 (under the advisory: no honest proof can release either, a forged one could; test ETH only) |
-| R9 | Third-party component outage documented and mitigated | 3 (document written), **NO TEST** | `docs/rfp/SECURITY-AND-TRUST.md` §8; §7; M7 |
+| R9 | Third-party component outage documented and mitigated | 3 (document written) / 2 for the bridge app's part (Sepolia RPC providers fail over per failure kind, including Tenderly's 1,400-block log limit, PublicNode's pruned logs and a missing old `eth_getProof`; all providers down gives a plain note and resumes when any one answers; a user-set RPC comes first; the claim relay down, busy or refusing offers the self-paid path for a public claim and a plain wait for a private one) ; each provider's log-span limit is kept to that provider (round 33) | `docs/rfp/SECURITY-AND-TRUST.md` §8; §7; `modules/lez_bridge/rust-lib/src/tests_r9.rs` (5 tests, e.g. `r9_sepolia_fallbacks_handle_every_failure_kind_and_isolate_provider_spans`, `r9_public_claim_relay_down_busy_or_refusing_offers_self_paid_in_plain_text_and_never_sends_twice`); M7 |
 | R10 | E2E round trip in CI | 1 round trips with real proofs on Sepolia + our public chain (v4, v5 private, v6 public and private, v7; LEZ blocks never proved final) / 1 mock-verified (local; the judge demo) / 4 in CI | `scripts/e2e-local.sh`, `e2e-private-steps.sh` (not published), `e2e-roundtrip.sh`, `scripts/judge-demo.sh` (on demand only); CI runs unit suites only; M6, M7 |
 | R11 | A test per hard requirement | 3 | This matrix; NO TEST rows remain |
 | R12–R14 | Docs: module, CLI/operator, deployer | 4 R12 as one journey / 3 R13, R14 (documents written; R14 an outline) | `docs/rfp/USERS.md`, `docs/rfp/OPERATORS.md`, `docs/rfp/DEPLOYERS.md`; module pieces in `modules/*.md`; M5, M7 |
@@ -947,9 +1120,9 @@ State: (1) run on a chain (LEZ the local `seq2` unless a row names the public de
 | P2 | Extra LEZ-side verification cost, amortised | 1 measured / 3 amortised | `Init` 9.1M; update 7,074.7 s proof (§9.0), 7,283.0 s on rc3 (§9.0a); M7 |
 | P3 | Ethereum gas | 1 (Sepolia receipts, v4–v7 with real seals) / 2 | §6.2; with real seals on Sepolia (v4, through the update gate): updates 899,746 (1 exit) and 671,254 (2 exits), release 447,552 (§4) |
 | P4 | User proving practical; laptop and minimum spec | 1 one machine | Apple M4 (16 GB): private attested claims 666.2 s / 9,374 MB (v1) and 670.9 s / 9,403 MB (v2), 676.0 s / 9,391 MB on rc3 (§9.0a); operator-attested private claim on the rc3 demo chain 569.8 s / 9,537 MB (§3.3a); stand-in claims 615–785 s, ~9.5 GB; laptop and minimum spec NO TEST (M4) |
-| P5 | End-to-end latency breakdown | 3 | M7 |
+| P5 | End-to-end latency breakdown | 3 | Stage tables and totals from run records and code settings, §6.1b (no timed end-to-end run); M7 |
 | P6 | Off-chain component resources | 1 updaters / 4 G2 | Light-client update 7,074.7 s, 9,483 MB (rc1); 7,283.0 s, 9,457 MB (rc3); G2-lite update 526.8 s / 4,699 MB (97 blocks) and 2,575.1 s / 4,746 MB (511 blocks), wrap 164.3 s (§4); an 8 GB desktop 7,925.9 s for 480 blocks (row `two-machines`); PoL check 9,778 s (G2 evidence) |
-| P7 | State growth at 1M and 10M operations | 2 partial | New slots per deposit (§6.2); projections M7 |
+| P7 | State growth at 1M and 10M operations | 2 partial | New slots per operation (§6.2); projection at 1M and 10M, arithmetic from the code, §6.2a; M7 |
 | Sup1 | Public Ethereum testnet and LEZ testnet 0.4 | 1 Ethereum (demo vault on Sepolia) / 4 LEZ testnet | `vault/DEPLOYMENTS.md`; `web/deposit/`; LEZ testnet 0.4 not live; M7 |
 | Sup2 | Linux and macOS | 4 | M5 |
 | Sup3 | Built with `logos-modules-release-action` | 4 | M5; catalog entries added (not yet released) |
@@ -1009,9 +1182,9 @@ State: (1) run on a chain (LEZ the local `seq2` unless a row names the public de
 | R8 | Duplicate update rejected cleanly | 2 | `replayed_older_and_stale_updates_are_refused`; §9.2 point 4 |
 | R11 | Statements independent | 2 | `two_consumers_asserting_one_anchor_are_independent_of_order` |
 | R12 | CI green | 1 unit suites | Green on main; no e2e in CI |
-| P1 | Attestation + predicate in one transaction | 1 public finality update in one transaction (our public chain) / 1 statements | 9.3–9.6M gas per finality update (rows `lc-public`, `lc-handoff`); 263,347 cycles (block 1223); low participation in two steps on a local chain (synthetic committee) |
-| P2 | Cycles, gas, proof time and size per action | 1 cycles, gas, update proof time and memory / 4 proof size | §9.0, §9.3; gas per public update step, row `lc-handoff` |
-| P3 | Amortised tracking cost | 3 | Today ~2 h of desktop proving per update; with M3's public path, gas for two steps (§9.3a); M7 |
+| P1 | Attestation + predicate in one transaction | 1 public finality update in one transaction (our public chain and local chain §9.3b) / 1 statements | 9.3–9.6M gas per finality update (rows `lc-public`, `lc-handoff`; 9,285,563 cycles on local chain, block 46); 263,347 cycles (block 1223); low participation in two steps on a local chain (synthetic committee) |
+| P2 | Cycles, gas, proof time and size per action | 1 cycles, gas, update proof time and memory / 1 proof size (223,047 bytes on every one of the official testnet's 285 private transactions, 2026-12-24) | §9.0, §9.3; gas per public update step, row `lc-handoff`; proof size `public-demo/prove/private-tx-size-20261224/README.md` |
+| P3 | Amortised tracking cost | 3 | Proved: ~2 h of desktop proving per update; public (§9.3b, §9.3c): one transaction of 9.3–9.6M gas per finality update, two steps for period updates (or three at low participation, §9.3a); M7 |
 | P4 | User-device proving, incl. a private attestation | 1 one machine | Private attested claim 666.2 s (rc1), 676.0 s (rc3); minimum spec NO TEST |
 | P5–P7 | Latency, off-chain resources, storage growth | 1 updater resources / 3 rest | M7 |
 | P8 | Precompile delta | 2 | `attest-spike/README.md` |

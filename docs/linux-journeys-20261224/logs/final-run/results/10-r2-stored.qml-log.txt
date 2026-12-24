@@ -1,0 +1,17 @@
+ShortcutBridge: bound 1 QML shortcut(s) on pane QQuickWidget
+Loading UI module: "lez_bridge_ui"
+Loading core dependencies for "lez_bridge_ui" : QList("lez_bridge")
+[2026-12-24 11:31:37.064] [info] [logos] Module loaded: lez_bridge
+RemoteTransportConnection: Connecting to registry: "local:logos_lez_bridge_57864cb0ceb5" at "11:31:37.075"
+RemoteTransportConnection: Registry connect attempt started (no peer contact yet): "local:logos_lez_bridge_57864cb0ceb5"
+logos.basecamp.sandbox: Sandbox configured for plugin=lez_bridge_ui: install="/work/headless/headless-ui-runs/brj-10-r2-stored/user/plugins/lez_bridge_ui" entry="/work/headless/headless-ui-runs/brj-10-r2-stored/user/plugins/lez_bridge_ui/qml" appLibDir=/nix/store/0i2am13dnwbfnxsz65j2xpqwkd4kbzdd-logos-basecamp-bundle-0.4.2/lib untrustedRoots=2
+logos.basecamp.sandbox: Redirected Logos.Theme probe away from plugin tree "/work/headless/headless-ui-runs/brj-10-r2-stored/user/plugins/lez_bridge_ui/qml/Logos/Theme/qmldir" [plugin=lez_bridge_ui]: shared Logos.* modules resolve from the vetted design-system dir.
+logos.basecamp.sandbox: Redirected Logos.Theme probe away from plugin tree "/work/headless/headless-ui-runs/brj-10-r2-stored/user/plugins/lez_bridge_ui/Logos/Theme/qmldir" [plugin=lez_bridge_ui]: shared Logos.* modules resolve from the vetted design-system dir.
+logos.qmlbridge: DEPRECATED: lez_bridge_ui calls logos core from QML (logos.callModuleAsync). Move the call into a backend module ("backend": "module" in metadata.json); QML access to logos core is removed in the next breaking release.
+RemoteTransportConnection: Connecting to registry: "local:logos_lez_bridge_57864cb0ceb5" at "11:31:38.628"
+RemoteTransportConnection: Registry connect attempt started (no peer contact yet): "local:logos_lez_bridge_57864cb0ceb5"
+MainContainer: Added plugin dock to WorkspaceArea: "LEZ Bridge" (module: "lez_bridge_ui" )
+Successfully loaded UI module: "lez_bridge_ui"
+RemoteTransportConnection: Requesting object: "lez_bridge" at "11:31:38.850"
+[LogosObject] RemoteTransportConnection: returning RemoteLogosObject for: "lez_bridge"
+[2026-12-24 11:31:56.280] [warning] [logos] [lez_bridge] Warning: RemoteTransportConnection: no listener at "local:logos_names_57864cb0ceb5" -- request for "names" will block up to 8000 ms and then fail. Is the module loaded?

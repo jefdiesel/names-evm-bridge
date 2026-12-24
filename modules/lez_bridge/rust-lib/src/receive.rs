@@ -27,46 +27,325 @@ use serde_json::{json, Value};
 /// Final roots tried, newest first, for a recorded one (as the relayed check).
 const ROOT_TRIES: usize = 8;
 
+enum ReceiveEvents {
+    Done { events: Vec<DepositEvent>, latest: u64, finalized: u64, calls: u32 },
+    Reading { progress: eth::ScanProgress, calls: u32 },
+}
+
+enum ReceiveErr {
+    EthOutage,
+    LezOutage(Option<u64>),
+    Other(String),
+}
+
+/// Computes the live display `(stage, text)` for a stored receive status given the deposit's
+/// persisted `claim_after` and `claim_early` override. Keeps `positions.json` free of dynamic
+/// "(in X)" countdown strings so `receives()` always shows fresh timing and matches the gate.
+fn apply_receive_delay(stage: &str, base_text: &str, claim_after: Option<u64>, override_recorded: bool, now_s: u64) -> (String, String) {
+    if stage == "claimable" && !override_recorded {
+        if let Some(ready_at) = claim_after {
+            if now_s < ready_at {
+                let when = crate::delay::format_utc_time(ready_at);
+                let rem = util::duration_text(ready_at.saturating_sub(now_s));
+                let text = format!(
+                    "Waiting (privacy), ready at {when} (in {rem}). {}",
+                    crate::delay::CLAIM_DELAY_WHY
+                );
+                return ("waiting".to_owned(), text);
+            }
+        }
+    }
+    (stage.to_owned(), base_text.to_owned())
+}
+
 impl Bridge {
-    /// The vault's deposit events, read again only when `depositCount()` moved. Returns
-    /// (events, latest block, finalized block, Sepolia calls made).
-    fn receive_events(&mut self, d: &crate::config::Deployment) -> Result<(Vec<DepositEvent>, u64, u64, u32), String> {
+    /// The vault's deposit events, read through the shared cached/budgeted reader (with an
+    /// in-memory fast path when `depositCount()` hasn't moved and every cached event is finalized).
+    fn receive_events(&mut self, d: &crate::config::Deployment) -> Result<ReceiveEvents, eth::VaultReadError> {
         let vault = hex0x(&d.vault);
         let cached = self.relayed.log_cache.clone().filter(|(v, _, _)| *v == vault);
-        let (events, latest, finalized, calls, count) = {
-            let eth = self.eth_for(d.chain_id)?;
-            let latest = eth.block("latest")?;
-            let finalized = eth.block("finalized")?;
-            let count = eth::Words(&eth.call(&d.vault, &eth::calldata("depositCount()", &[]))?).u64(0)?;
+        let budget = self.log_budget();
+        let mut reader = std::mem::take(&mut self.relayed.log_reader);
+        let outcome: Result<(ReceiveEvents, Option<(u64, Vec<DepositEvent>)>), eth::VaultReadError> = (|| {
+            let eth = self.eth_for(d.chain_id).map_err(eth::VaultReadError::from_eth_err)?;
+            let _scope = eth::read_scope(eth.as_ref());
+            let finalized = eth.block("finalized").map_err(eth::VaultReadError::from_eth_err)?;
+            let count = eth::Words(
+                &eth.call(&d.vault, &eth::calldata("depositCount()", &[]))
+                    .map_err(eth::VaultReadError::from_eth_err)?,
+            )
+            .u64(0)
+            .map_err(eth::VaultReadError::from_eth_err)?;
+            let latest = eth.block("latest").map_err(eth::VaultReadError::from_eth_err)?;
             match cached {
-                Some((_, n, ev)) if n == count => (ev, latest.number, finalized.number, 3, count),
-                _ => (eth::deposit_events(eth.as_ref(), &d.vault, d.vault_create_block, latest.number, count)?, latest.number, finalized.number, 4, count),
+                Some((_, n, ev)) if n == count && ev.iter().all(|e| e.block <= finalized.number) => {
+                    Ok((ReceiveEvents::Done { events: ev, latest: latest.number, finalized: finalized.number, calls: 3 }, None))
+                }
+                _ => {
+                    let root_cfg = if !d.tokens.is_empty() && d.tokens.iter().all(|t| !t.denoms.is_empty()) {
+                        util::hex32(&d.cfg_id).ok()
+                    } else {
+                        None
+                    };
+                    let denom_lookup = |token: &[u8; 20], idx: u32| -> Option<u128> {
+                        d.tokens.iter().find(|t| &t.eth_token == token).and_then(|t| t.denoms.get(idx as usize).copied())
+                    };
+                    let root_check = root_cfg.map(|cfg_id| eth::VaultRootCheck { cfg_id, denoms: &denom_lookup });
+                    match eth::read_vault_deposits_typed(
+                        eth.as_ref(),
+                        &self.data,
+                        d.chain_id,
+                        &d.vault,
+                        d.vault_create_block,
+                        finalized.number,
+                        latest.number,
+                        count,
+                        budget,
+                        &mut reader,
+                        root_check.as_ref(),
+                    )? {
+                        eth::DepositRead::Done(ev) => Ok((ReceiveEvents::Done { events: ev.clone(), latest: latest.number, finalized: finalized.number, calls: 4 }, Some((count, ev)))),
+                        eth::DepositRead::Reading(progress) => Ok((ReceiveEvents::Reading { progress, calls: 4 }, None)),
+                    }
+                }
+            }
+        })();
+        self.relayed.log_reader = reader;
+        let (res, update) = outcome?;
+        if let Some((count, ev)) = update {
+            self.relayed.log_cache = Some((vault, count, ev));
+        }
+        Ok(res)
+    }
+
+    /// Whether a local claim job of this install (CLI, Names Wallet, or relayed) confirmed that
+    /// deposit `row` was claimed. A `claimed: true` flag written only from an RPC nullifier read
+    /// can be cleared when a later honest nullifier read finds the PDA empty; a locally confirmed
+    /// claim is kept.
+    pub(crate) fn local_claim_confirmed(&self, row: &Value) -> bool {
+        let id = row["id"].as_str().unwrap_or_default();
+        if !id.is_empty()
+            && self
+                .runner()
+                .list()
+                .iter()
+                .any(|j| j["subject"] == id && j["kind"] == "claim" && j["state"] == "done" && j["dry_run"] == false)
+        {
+            return true;
+        }
+        let Ok(wst) = self.wstate() else {
+            // Fail closed: never clear a stored `claimed` flag if wallet.json cannot be read.
+            return true;
+        };
+        if !id.is_empty()
+            && wst["jobs"]
+                .as_array()
+                .is_some_and(|l| l.iter().any(|j| j["subject"] == id && j["kind"] == "claim" && j["state"] == "done"))
+        {
+            return true;
+        }
+        let nf = row["nullifier"].as_str();
+        let nf_pre = row["nullifier_pre_fix"].as_str();
+        wst["relayed_jobs"].as_array().is_some_and(|l| {
+            l.iter().any(|j| {
+                j["state"] == "done"
+                    && j["meta"]["nullifier"].as_str().is_some_and(|jn| {
+                        nf.is_some_and(|n| jn.eq_ignore_ascii_case(n))
+                            || nf_pre.is_some_and(|n| jn.eq_ignore_ascii_case(n))
+                    })
+            })
+        })
+    }
+
+    fn deposit_nullifier(row: &Value, pre_fix: bool) -> Option<[u8; 32]> {
+        row[if pre_fix { "nullifier_pre_fix" } else { "nullifier" }]
+            .as_str()
+            .and_then(|x| hex32(x).ok())
+            .or_else(|| {
+                let k = row["secret"].as_str().and_then(|x| hex32(x).ok())?;
+                if pre_fix {
+                    Some(crate::relayed::claim_nullifier_pre_fix(&k))
+                } else {
+                    let acct = util::lez_account(row["account"].as_str()?.trim_start_matches("Private/").trim_start_matches("Public/")).ok()?;
+                    let tok = util::eth_address(row["eth_token"].as_str()?).ok()?;
+                    let denom = util::units(row["denom"].as_str()?).ok()?;
+                    Some(crate::relayed::claim_nullifier(&k, &acct, &tok, denom))
+                }
+            })
+    }
+
+    /// Re-reads the claim nullifier PDA on LEZ for a deposit and reconciles `row["claimed"]`:
+    /// - When not yet marked claimed and the nullifier PDA is spent, marks `claimed: true` (and
+    ///   clears any stale non-claimed `receive` cache).
+    /// - When marked `claimed: true`, no local claim job of this install confirmed the claim, and
+    ///   the nullifier PDA is empty, clears `claimed` (and any stale `receive.stage == "claimed"`).
+    /// Returns `true` if `row` changed.
+    pub(crate) fn recheck_claimed_nullifier(&mut self, row: &mut Value, d: &crate::config::Deployment) -> bool {
+        let already_claimed = row["claimed"] == true;
+        if already_claimed && self.local_claim_confirmed(row) {
+            return false;
+        }
+        let Ok(rpc) = self.lez_read_rpc_for(d) else { return false };
+        let Ok(bridge) = util::lez_account(&d.bridge_program) else { return false };
+        let pre_fix = match self.relayed.pre_fix.clone().filter(|(n, _)| *n == d.name) {
+            Some((_, p)) => p,
+            None => {
+                let Ok(Some(cfg)) = lez::bridge_config(rpc.as_ref(), &bridge) else { return false };
+                let p = cfg.pre_fix();
+                self.relayed.pre_fix = Some((d.name.clone(), p));
+                p
             }
         };
-        self.relayed.log_cache = Some((vault, count, events.clone()));
-        Ok((events, latest, finalized, calls))
+        let Some(nf) = Self::deposit_nullifier(row, pre_fix) else { return false };
+        match lez::bridge_pda_used(rpc.as_ref(), &bridge, &lez::nullifier_seed(&nf)) {
+            Ok(true) if !already_claimed => {
+                row["claimed"] = json!(true);
+                if row["receive"].is_object() && row["receive"]["stage"] != "claimed" {
+                    row["receive"] = Value::Null;
+                }
+                true
+            }
+            Ok(false) if already_claimed => {
+                row["claimed"] = json!(false);
+                if row["receive"]["stage"] == "claimed" {
+                    row["receive"] = Value::Null;
+                }
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Where a stored deposit stands: `requested` (not in the vault yet), `deposited` (N
     /// confirmations, final in about M minutes), `final` (waiting for the bridge to record a root
-    /// that includes it), `claimable`, `claimed`.
+    /// that includes it), `claimable`, `claimed`, or `reading` while scanning a large block range.
     pub(crate) fn receive_status_now(&mut self, id: &str) -> Result<Value, String> {
-        let v = self.receive_status_read(id)?;
+        let status_key = format!("receive_status:{id}");
+        let retry_now = crate::retry::clock::now_ms();
+        let eth_net = if self.cfg.eth_source == "logos_module" {
+            crate::retry::ETH_MODULE_NETWORK
+        } else {
+            crate::retry::ETH_NETWORK
+        };
+        if let Some((net, rem)) = self.relayed.backoff.active(&status_key, retry_now) {
+            let row = self.store().deposit(id)?;
+            return Ok(self.receive_outage_view(id, &row, &net, rem));
+        }
+        let (mut v, nullifier_spent) = match self.receive_status_read(id) {
+            Ok(ok) => {
+                self.relayed.backoff.reset(&status_key);
+                ok
+            }
+            Err(ReceiveErr::EthOutage) => {
+                let row = self.store().deposit(id)?;
+                let (_, wait_s) = self.relayed.backoff.record_failure(&status_key, retry_now, eth_net, None);
+                return Ok(self.receive_outage_view(id, &row, eth_net, wait_s));
+            }
+            Err(ReceiveErr::LezOutage(ra)) => {
+                let row = self.store().deposit(id)?;
+                let (_, wait_s) = self.relayed.backoff.record_failure(&status_key, retry_now, crate::retry::LEZ_NETWORK, ra);
+                return Ok(self.receive_outage_view(id, &row, crate::retry::LEZ_NETWORK, wait_s));
+            }
+            Err(ReceiveErr::Other(e)) => return Err(e),
+        };
+        if v.get("reading").is_some_and(|r| !r.is_null()) {
+            return Ok(v);
+        }
+        let base_stage = v["stage"].as_str().unwrap_or("unknown").to_owned();
+        let base_text = v["text"].as_str().unwrap_or("").to_owned();
+        if base_stage == "claimable" {
+            let now_s = crate::delay::now_s();
+            let st = crate::delay::ensure_deposit_claim_after(&self.store(), id, now_s)?;
+            v["claim_after"] = json!(st.ready_at);
+            v["claim_delay"] = st.to_claim_json(now_s);
+            let (shown_stage, shown_text) = apply_receive_delay(&base_stage, &base_text, Some(st.ready_at), st.early_override, now_s);
+            v["stage"] = json!(shown_stage);
+            v["text"] = json!(shown_text);
+        }
         // Kept with the deposit, so `receives()` lists the last known stage without a chain read.
+        // Store the base stage/text without any computed "(in X)" wait so `receives()` never goes stale.
         let mut row = self.store().deposit(id)?;
-        row["receive"] = json!({ "stage": v["stage"], "text": v["text"], "leaf": v["leaf"], "block": v["block"], "tx": v["tx"],
+        row["receive"] = json!({ "stage": base_stage, "text": base_text, "leaf": v["leaf"], "block": v["block"], "tx": v["tx"],
                                  "claimed_block": v["claimed_block"], "as_of": v["as_of"] });
-        if v["stage"] == "claimed" {
+        if base_stage == "claimed" {
             row["claimed"] = json!(true);
+        } else if nullifier_spent == Some(false) && row["claimed"] == true && !self.local_claim_confirmed(&row) {
+            row["claimed"] = json!(false);
         }
         self.store().put_deposit(row)?;
         Ok(v)
     }
 
+    /// Plain view returned during an Ethereum or LEZ RPC outage: keeps the last saved stage and
+    /// details intact without touching `positions.json` or leaking raw error text.
+    fn receive_outage_view(&self, id: &str, row: &Value, network: &str, wait_s: u64) -> Value {
+        let kind = row["account_kind"].as_str().unwrap_or("private").to_owned();
+        let own = self.deposit_deployment(row).ok();
+        let d_fallback = self.deployment();
+        let dep = own.as_ref().unwrap_or(d_fallback);
+        let decimals = dep.token(row["symbol"].as_str().unwrap_or_default()).map(|t| t.decimals).unwrap_or(18);
+        let amount = row["denom"].as_str().and_then(|x| util::units(x).ok()).unwrap_or(0);
+        let commitment = row["commitment"].as_str().and_then(|c| hex32(c).ok());
+        let last = &row["receive"];
+        let claimed = row["claimed"] == true || last["stage"] == "claimed";
+        let base_stage = if claimed {
+            "claimed"
+        } else {
+            last["stage"].as_str().unwrap_or("unknown")
+        };
+        let note = crate::retry::plain_outage_note(network, Some(wait_s));
+        let base_text = last["text"]
+            .as_str()
+            .filter(|t| !t.is_empty())
+            .unwrap_or(&note);
+        let now_s = crate::delay::now_s();
+        let claim_after = row["claim_after"].as_u64().filter(|&t| t > 0);
+        let override_recorded = row["claim_early"] == true;
+        let (stage, text) = if claimed {
+            ("claimed".to_owned(), base_text.to_owned())
+        } else {
+            apply_receive_delay(base_stage, base_text, claim_after, override_recorded, now_s)
+        };
+        let claim_delay = claim_after.map(|t| {
+            json!({
+                "waiting": now_s < t,
+                "ready_at": t,
+                "remaining_s": t.saturating_sub(now_s),
+                "why": crate::delay::CLAIM_DELAY_WHY,
+                "override_recorded": override_recorded,
+            })
+        });
+        json!({
+            "id": id,
+            "commitment": row["commitment"],
+            "compare": commitment.map_or(Value::Null, |c| crate::compare::json(&c)),
+            "account": row["account"],
+            "account_kind": kind,
+            "amount_text": format!("{} {}", format_amount(amount, decimals), row["symbol"].as_str().unwrap_or("")),
+            "network": own.as_ref().map(|o| o.network.clone()),
+            "deployment": own.as_ref().map_or(Value::Null, |o| self.deployment_view(o)),
+            "claim": if kind == "public" { "relayed" } else { "private" },
+            "stage": stage,
+            "text": text,
+            "note": note,
+            "busy": true,
+            "leaf": last["leaf"],
+            "block": last["block"],
+            "tx": last["tx"],
+            "confirmations": Value::Null,
+            "final_in_min": Value::Null,
+            "claimed_block": last["claimed_block"],
+            "as_of": last["as_of"],
+            "claim_after": row["claim_after"],
+            "claim_delay": claim_delay,
+            "reads": { "sepolia": 0, "lez": 0 },
+        })
+    }
+
     /// This install's deposits whose secret the Names Wallet makes ("Receive from Ethereum"),
     /// newest first, with the stage `receive_status` last saw: no chain or wallet read.
-    pub(crate) fn receives_now(&self) -> Value {
-        let mut list: Vec<Value> = self.store().load()["deposits"].as_array().cloned().unwrap_or_default().into_iter().filter(|d| d["derivation"] == "names-app").collect();
+    pub(crate) fn receives_now(&self) -> Result<Value, String> {
+        let mut list: Vec<Value> = self.store().load()?["deposits"].as_array().cloned().unwrap_or_default().into_iter().filter(|d| d["derivation"] == "names-app").collect();
         list.sort_by_key(|d| std::cmp::Reverse(d["created"].as_u64().unwrap_or(0)));
         let d = self.deployment().clone();
         let rows: Vec<Value> = list
@@ -78,6 +357,34 @@ impl Bridge {
                 let amount = r["denom"].as_str().and_then(|x| util::units(x).ok()).unwrap_or(0);
                 let last = &r["receive"];
                 let claimed = r["claimed"] == true || last["stage"] == "claimed";
+                let now_s = crate::delay::now_s();
+                let claim_after = r["claim_after"].as_u64().filter(|&t| t > 0);
+                let override_recorded = r["claim_early"] == true;
+                let claim_delay = claim_after.map(|t| {
+                    json!({
+                        "waiting": now_s < t,
+                        "ready_at": t,
+                        "remaining_s": t.saturating_sub(now_s),
+                        "why": crate::delay::CLAIM_DELAY_WHY,
+                        "override_recorded": override_recorded,
+                    })
+                });
+                let base_stage = if claimed {
+                    "claimed"
+                } else {
+                    last["stage"].as_str().unwrap_or("unknown")
+                };
+                let base_text = last["text"].as_str().unwrap_or("");
+                let (shown_stage, shown_text) = if claimed {
+                    ("claimed".to_owned(), base_text.to_owned())
+                } else {
+                    apply_receive_delay(base_stage, base_text, claim_after, override_recorded, now_s)
+                };
+                let text_val = if last["text"].is_null() && shown_text.is_empty() {
+                    Value::Null
+                } else {
+                    Value::from(shown_text)
+                };
                 json!({
                     "id": r["id"], "symbol": r["symbol"], "denom": r["denom"], "denom_text": format_amount(amount, decimals), "decimals": decimals,
                     "amount_text": format!("{} {}", format_amount(amount, decimals), r["symbol"].as_str().unwrap_or("")),
@@ -85,14 +392,17 @@ impl Bridge {
                     "compare": r["commitment"].as_str().and_then(|c| hex32(c).ok()).map_or(Value::Null, |c| crate::compare::json(&c)),
                     "claim": if r["account_kind"] == "public" { "relayed" } else { "private" },
                     "claimed": claimed,
-                    "stage": if claimed { Value::from("claimed") } else { last.get("stage").cloned().filter(|s| !s.is_null()).unwrap_or(Value::from("unknown")) },
-                    "text": last["text"], "leaf": last["leaf"], "block": last["block"], "tx": last["tx"], "claimed_block": last["claimed_block"], "as_of": last["as_of"],
+                    "stage": shown_stage,
+                    "text": text_val, "leaf": last["leaf"], "block": last["block"], "tx": last["tx"], "claimed_block": last["claimed_block"], "as_of": last["as_of"],
+                    "claim_after": claim_after,
+                    "claim_delay": claim_delay,
+                    "claim_early_override": override_recorded,
                     "deployment": own.as_ref().map_or(Value::Null, |o| self.deployment_view(o)),
                     "deployment_problem": own.as_ref().err().map_or(Value::Null, |e| Value::from(e.clone())),
                 })
             })
             .collect();
-        json!({ "receives": rows, "network": d.network, "deployment": d.name })
+        Ok(json!({ "receives": rows, "network": d.network, "deployment": d.name }))
     }
 
     /// The deposit code of stored deposit `id` again (a receive made in an earlier session):
@@ -131,6 +441,20 @@ impl Bridge {
         };
         let last = &row["receive"];
         let claimed = row["claimed"] == true || last["stage"] == "claimed";
+        let now_s = crate::delay::now_s();
+        let claim_after = row["claim_after"].as_u64().filter(|&t| t > 0);
+        let base_stage = if claimed { "claimed" } else { last["stage"].as_str().unwrap_or("unknown") };
+        let base_text = last["text"].as_str().unwrap_or("");
+        let (shown_stage, shown_text) = if claimed {
+            ("claimed".to_owned(), base_text.to_owned())
+        } else {
+            apply_receive_delay(base_stage, base_text, claim_after, row["claim_early"] == true, now_s)
+        };
+        let text_val = if last["text"].is_null() && shown_text.is_empty() {
+            Value::Null
+        } else {
+            Value::from(shown_text)
+        };
         Ok(json!({
             "id": id, "request": code, "link": link, "request_url": link, "request_qr": crate::qr::matrix(&link)?,
             "compare": crate::compare::json(&commitment), "commitment": hex0x(&commitment),
@@ -139,26 +463,40 @@ impl Bridge {
             "network": dep.as_ref().map(|d| d.network.clone()),
             "account": row["account"], "account_kind": row["account_kind"],
             "claimed": claimed,
-            "stage": if claimed { Value::from("claimed") } else { last.get("stage").cloned().filter(|s| !s.is_null()).unwrap_or(Value::from("unknown")) },
-            "text": last["text"], "as_of": last["as_of"],
+            "stage": shown_stage,
+            "text": text_val, "as_of": last["as_of"],
         }))
     }
 
-    fn receive_status_read(&mut self, id: &str) -> Result<Value, String> {
-        let row = self.store().deposit(id)?;
-        let commitment = hex32(row["commitment"].as_str().unwrap_or_default())?;
+    fn receive_status_read(&mut self, id: &str) -> Result<(Value, Option<bool>), ReceiveErr> {
+        let map_eth = |e: String| -> ReceiveErr {
+            if crate::retry::is_eth_outage(&e) {
+                ReceiveErr::EthOutage
+            } else {
+                ReceiveErr::Other(e)
+            }
+        };
+        let map_lez_prob = |p: lez::Problem| -> ReceiveErr {
+            if crate::retry::is_lez_outage(&p) {
+                ReceiveErr::LezOutage(p.retry_after)
+            } else {
+                ReceiveErr::Other(crate::retry::plain_lez_problem(&p))
+            }
+        };
+        let row = self.store().deposit(id).map_err(ReceiveErr::Other)?;
+        let commitment = hex32(row["commitment"].as_str().unwrap_or_default()).map_err(ReceiveErr::Other)?;
         let kind0 = row["account_kind"].as_str().unwrap_or("private").to_owned();
         // Read on the deployment the deposit was made on; none kept: say so, read nothing.
         let d = match self.deposit_deployment(&row) {
             Ok(d) => d,
             Err(why) => {
-                return Ok(json!({
+                return Ok((json!({
                     "id": id, "commitment": hex0x(&commitment), "compare": crate::compare::json(&commitment), "account": row["account"], "account_kind": kind0,
                     "claim": if kind0 == "public" { "relayed" } else { "private" }, "deployment": null, "network": null,
                     "stage": "unknown", "text": why, "action": "recover",
                     "leaf": null, "block": null, "tx": null, "confirmations": null, "final_in_min": null, "claimed_block": null, "as_of": now_ms(),
                     "reads": { "sepolia": 0, "lez": 0 },
-                }));
+                }), None));
             }
         };
         let decimals = d.token(row["symbol"].as_str().unwrap_or_default()).map(|t| t.decimals).unwrap_or(18);
@@ -170,13 +508,28 @@ impl Bridge {
             "network": d.network, "deployment": self.deployment_view(&d), "claim": if kind == "public" { "relayed" } else { "private" },
             "leaf": null, "block": null, "tx": null, "confirmations": null, "final_in_min": null, "claimed_block": null, "as_of": now_ms(),
         });
-        let (events, latest, finalized, eth_calls) = self.receive_events(&d)?;
+        let (events, latest, finalized, mut eth_calls) = match self.receive_events(&d).map_err(|e| {
+            if e.transient {
+                ReceiveErr::EthOutage
+            } else {
+                ReceiveErr::Other(e.message)
+            }
+        })? {
+            ReceiveEvents::Done { events, latest, finalized, calls } => (events, latest, finalized, calls),
+            ReceiveEvents::Reading { progress, calls } => {
+                v["stage"] = json!("reading");
+                v["reading"] = progress.to_json();
+                v["text"] = json!(progress.message());
+                v["reads"] = json!({ "sepolia": calls, "lez": 0 });
+                return Ok((v, None));
+            }
+        };
         let mut lez_reads = 0u32;
         let Some(ev) = events.iter().find(|e| e.commitment == commitment).cloned() else {
             v["stage"] = json!("requested");
             v["text"] = json!("Not deposited yet: open the deposit code on the deposit page.");
             v["reads"] = json!({ "sepolia": eth_calls, "lez": lez_reads });
-            return Ok(v);
+            return Ok((v, None));
         };
         v["leaf"] = json!(ev.leaf_index);
         v["block"] = json!(ev.block);
@@ -194,26 +547,38 @@ impl Bridge {
             v["final_in_min"] = json!(mins);
             v["text"] = json!(format!("Deposited: {conf} confirmations; final on Sepolia in about {mins} min."));
             v["reads"] = json!({ "sepolia": eth_calls, "lez": lez_reads });
-            return Ok(v);
+            return Ok((v, None));
         }
-        let rpc = self.lez_rpc_for(&d).map_err(|r| r.message)?;
-        let bridge = util::lez_account(&d.bridge_program)?;
+        let rpc = self.lez_read_rpc_for(&d).map_err(ReceiveErr::Other)?;
+        let bridge = util::lez_account(&d.bridge_program).map_err(ReceiveErr::Other)?;
         // Claimed? From the nullifier kept with the deposit (the bridge's formula, read once).
         let pre_fix = match self.relayed.pre_fix.clone().filter(|(n, _)| *n == d.name) {
             Some((_, p)) => p,
             None => {
                 lez_reads += 1;
-                let p = lez::bridge_config(rpc.as_ref(), &bridge)?.ok_or_else(|| format!("There is no bridge on {} (the network may have been reset).", d.network))?.pre_fix();
+                let p = lez::bridge_config_detailed(rpc.as_ref(), &bridge)
+                    .map_err(|e| {
+                        if e.transient {
+                            ReceiveErr::LezOutage(e.retry_after)
+                        } else {
+                            ReceiveErr::Other(e.plain)
+                        }
+                    })?
+                    .ok_or_else(|| ReceiveErr::Other(format!("There is no bridge on {} (the network may have been reset).", d.network)))?
+                    .pre_fix();
                 self.relayed.pre_fix = Some((d.name.clone(), p));
                 p
             }
         };
-        let nf = row[if pre_fix { "nullifier_pre_fix" } else { "nullifier" }].as_str().and_then(|x| hex32(x).ok());
+        let mut nullifier_spent = None;
+        let nf = Self::deposit_nullifier(&row, pre_fix);
         if let Some(nf) = nf {
             lez_reads += 1;
-            if lez::bridge_pda_used(rpc.as_ref(), &bridge, &lez::nullifier_seed(&nf)).map_err(|p| p.message)? {
+            let used = lez::bridge_pda_used(rpc.as_ref(), &bridge, &lez::nullifier_seed(&nf)).map_err(&map_lez_prob)?;
+            nullifier_spent = Some(used);
+            if used {
                 // The block is known when this module sent the claim.
-                let job = self.wstate()["relayed_jobs"].as_array().and_then(|l| l.iter().rev().find(|j| j["meta"]["nullifier"] == hex0x(&nf).as_str() && j["state"] == "done").cloned());
+                let job = self.wstate().ok().and_then(|w| w["relayed_jobs"].as_array().and_then(|l| l.iter().rev().find(|j| j["meta"]["nullifier"] == hex0x(&nf).as_str() && j["state"] == "done").cloned()));
                 v["stage"] = json!("claimed");
                 v["claimed_block"] = job.as_ref().map_or(Value::Null, |j| j["block"].clone());
                 v["text"] = json!(match job.as_ref().and_then(|j| j["block"].as_u64()) {
@@ -221,14 +586,159 @@ impl Bridge {
                     None => format!("Claimed on {}.", d.network),
                 });
                 v["reads"] = json!({ "sepolia": eth_calls, "lez": lez_reads });
-                return Ok(v);
+                return Ok((v, Some(true)));
             }
+        }
+        // Light-client bridge (RFP-021, `attest_program` set): a deposit waits for the light
+        // client's anchor on LEZ to pass Ethereum block `ev.block` (not a stand-in root PDA).
+        if !d.attest_program.is_empty() {
+            struct AttestState {
+                anchor_block: u64,
+                anchor_recorded: bool,
+                beacon_slot: Option<u64>,
+                updates: Option<u64>,
+            }
+            enum AttestReadErr {
+                LezOutage(Option<u64>),
+                EthOutage,
+                Permanent(String),
+            }
+            let attest_res: Result<AttestState, AttestReadErr> = if self.cfg.cli.is_none() {
+                match lez::read_light_client_counted_detailed(rpc.as_ref(), &d, &mut lez_reads) {
+                    Ok(lc) => {
+                        let block_num = match lc.anchor_block_number {
+                            Some(n) => Ok(n),
+                            None => {
+                                let h = lez::hex32_text(&lc.anchor_block_hash);
+                                match self.eth_for(d.chain_id).and_then(|e| e.block_by_hash(&h)) {
+                                    Ok(Some(b)) => {
+                                        eth_calls += 1;
+                                        Ok(b.number)
+                                    }
+                                    Ok(None) => {
+                                        eth_calls += 1;
+                                        Err(AttestReadErr::Permanent("the light client's anchor block could not be found on Ethereum".to_owned()))
+                                    }
+                                    Err(e) if crate::retry::is_eth_outage(&e) => Err(AttestReadErr::EthOutage),
+                                    Err(e) => Err(AttestReadErr::Permanent(e)),
+                                }
+                            }
+                        };
+                        block_num.map(|anchor_block| AttestState {
+                            anchor_block,
+                            anchor_recorded: lc.anchor_recorded,
+                            beacon_slot: Some(lc.beacon_slot),
+                            updates: Some(lc.updates),
+                        })
+                    }
+                    Err(e) if e.transient => Err(AttestReadErr::LezOutage(e.retry_after)),
+                    Err(e) => Err(AttestReadErr::Permanent(e.plain)),
+                }
+            } else {
+                match self.wallet_cli().and_then(|c| c.attest_show(&d.attest_program, &d.attest_instance, None)) {
+                    Ok(a) => match a["latest_anchor"]["value"].as_str() {
+                        Some(h) => match self.eth_for(d.chain_id).and_then(|e| e.block_by_hash(h)) {
+                            Ok(Some(b)) => {
+                                eth_calls += 1;
+                                Ok(AttestState {
+                                    anchor_block: b.number,
+                                    anchor_recorded: a["latest_anchor"]["recorded"].as_bool().unwrap_or(true),
+                                    beacon_slot: a["finalized_slot"].as_u64(),
+                                    updates: a["updates"].as_u64(),
+                                })
+                            }
+                            Ok(None) => Err(AttestReadErr::Permanent("the light client's anchor block could not be found on Ethereum".to_owned())),
+                            Err(e) if crate::retry::is_eth_outage(&e) => Err(AttestReadErr::EthOutage),
+                            Err(e) => Err(AttestReadErr::Permanent(e)),
+                        },
+                        None => Err(AttestReadErr::Permanent("the light client has no recorded anchor yet".to_owned())),
+                    },
+                    Err(e) => Err(AttestReadErr::Permanent(e)),
+                }
+            };
+            match attest_res {
+                Ok(st) if ev.block > st.anchor_block => {
+                    v["stage"] = json!("final");
+                    v["light_client"] = json!({
+                        "checked": true,
+                        "anchor_block": st.anchor_block,
+                        "anchor_recorded": st.anchor_recorded,
+                        "beacon_slot": st.beacon_slot,
+                        "updates": st.updates,
+                        "waiting_for_block": ev.block,
+                        "update_cadence": "about every 4 h",
+                        "reason": Value::Null,
+                    });
+                    v["text"] = json!(format!(
+                        "Final on Sepolia; waiting for the light client to pass Ethereum block {} (now at block {}; it updates about every 4 h).",
+                        ev.block, st.anchor_block
+                    ));
+                }
+                Ok(st) if !st.anchor_recorded => {
+                    v["stage"] = json!("final");
+                    v["light_client"] = json!({
+                        "checked": true,
+                        "anchor_block": st.anchor_block,
+                        "anchor_recorded": false,
+                        "beacon_slot": st.beacon_slot,
+                        "updates": st.updates,
+                        "waiting_for_block": ev.block,
+                        "update_cadence": "about every 4 h",
+                        "reason": "the light client's latest anchor is not recorded on LEZ yet",
+                    });
+                    v["text"] = json!(format!(
+                        "Final on Sepolia; the light client reached Ethereum block {}, waiting for its anchor to be recorded on {}.",
+                        st.anchor_block, d.network
+                    ));
+                }
+                Ok(st) => {
+                    v["stage"] = json!("claimable");
+                    v["light_client"] = json!({
+                        "checked": true,
+                        "anchor_block": st.anchor_block,
+                        "anchor_recorded": true,
+                        "beacon_slot": st.beacon_slot,
+                        "updates": st.updates,
+                        "waiting_for_block": Value::Null,
+                        "update_cadence": "about every 4 h",
+                        "reason": Value::Null,
+                    });
+                    v["text"] = json!(format!(
+                        "Arrived: {} is past the light client's anchor (block {}) and ready to claim.",
+                        v["amount_text"].as_str().unwrap_or(""),
+                        st.anchor_block
+                    ));
+                    if nf.is_none() {
+                        v["note"] = json!("This deposit was stored before its nullifier was kept: whether it was claimed elsewhere shows when you check its claim.");
+                    }
+                }
+                Err(AttestReadErr::EthOutage) => return Err(ReceiveErr::EthOutage),
+                Err(AttestReadErr::LezOutage(ra)) => return Err(ReceiveErr::LezOutage(ra)),
+                Err(AttestReadErr::Permanent(why)) => {
+                    // Genuine on-chain absences (like uninitialised light-client store) keep
+                    // reporting `final` with `checked: false` instead of a fake outage note.
+                    v["stage"] = json!("final");
+                    v["light_client"] = json!({
+                        "checked": false,
+                        "anchor_block": Value::Null,
+                        "waiting_for_block": ev.block,
+                        "update_cadence": "about every 4 h",
+                        "reason": why,
+                    });
+                    v["text"] = json!(format!(
+                        "Final on Sepolia; waiting for the light client to pass Ethereum block {} (it updates about every 4 h; {why}).",
+                        ev.block
+                    ));
+                }
+            }
+            v["reads"] = json!({ "sepolia": eth_calls, "lez": lez_reads });
+            return Ok((v, nullifier_spent));
         }
         // A root the bridge recorded that includes the leaf: the newest final ones first.
         let mut recorded = false;
         for e in events.iter().rev().filter(|e| e.leaf_index >= ev.leaf_index && e.block <= finalized).take(ROOT_TRIES) {
             lez_reads += 1;
-            if lez::bridge_pda_used(rpc.as_ref(), &bridge, &lez::root_seed(&e.root)).map_err(|p| p.message)? {
+            if lez::bridge_pda_used(rpc.as_ref(), &bridge, &lez::root_seed(&e.root)).map_err(&map_lez_prob)? {
                 recorded = true;
                 break;
             }
@@ -265,6 +775,6 @@ impl Bridge {
             }
         }
         v["reads"] = json!({ "sepolia": eth_calls, "lez": lez_reads });
-        Ok(v)
+        Ok((v, nullifier_spent))
     }
 }

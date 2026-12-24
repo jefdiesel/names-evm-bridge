@@ -1,0 +1,58 @@
+[package]
+name = "lez_light_client"
+version = "0.2.0"
+edition = "2021"
+
+# Standalone crate: the empty table keeps cargo from adopting a workspace in a parent
+# directory, which the module build cannot see. The vendored lez-bridge crates (vendor/, copied by
+# vendor/sync.sh) are path dependencies under it, so they are members of this workspace.
+[workspace]
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+# LEZ JSON-RPC and beacon API reads of the old methods; the same version lez_bridge and the Names module use.
+ureq = { version = "2", default-features = false, features = ["tls", "json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# PDA derivation and the instance id (SHA-256).
+sha2 = "0.10"
+# LEZ account ids are base58 of 32 bytes.
+bs58 = "0.5"
+borsh = "1.5.7"
+# The follower engine (its decisions), and the attestation program for the native check before
+# every send: the vendored copies of lez-bridge/attest/{follower,program,core}.
+lc_follower = { path = "vendor/lc_follower" }
+eth_attest = { path = "vendor/eth_attest", features = ["public-update"] }
+eth_attest_core = { path = "vendor/eth_attest_core" }
+lee_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
+# The update as Helios reads it (signature slot, participation) before a send, as the CLI does.
+ethereum_ssz = "0.9"
+helios-consensus-core = { path = "vendor/helios-consensus-core" }
+# Staged by the builder from the same logos-rust-sdk revision its code generator comes from.
+logos-rust-sdk = { path = "../logos-rust-sdk-src" }
+
+# The patches lez-bridge/Cargo.toml applies (LEZ v0.4.1's own; its curve25519-dalek one is not in this graph), so the crates resolve as the CLI's do.
+[patch.crates-io]
+keccak = { git = "https://github.com/logos-blockchain/sponges", rev = "3a56e99771beedf04946eab21a4a62adc2951377" }
+crypto-bigint = { git = "https://github.com/risc0/RustCrypto-crypto-bigint", rev = "3ab63a6f1048833f7047d5a50532e4a4cc789384" }
+
+# As lez-bridge: the BLS12-381 and hashing crates optimised even in tests (the native check runs
+# real Sepolia updates).
+[profile.dev.package.bls12_381]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.ethereum_hashing]
+opt-level = 3
+[profile.dev.package.tree_hash]
+opt-level = 3
+[profile.dev.package.ethereum_ssz]
+opt-level = 3
+[profile.dev.package.ssz_types]
+opt-level = 3
+[profile.dev.package.helios-consensus-core]
+opt-level = 3
+[profile.dev.package.blst]
+opt-level = 3

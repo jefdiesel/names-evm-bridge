@@ -11,7 +11,7 @@
       {
         "item": "Timing",
         "where": "both chains",
-        "why": "When you deposit, claim, burn and release is visible. Spreading the steps out is the protection."
+        "why": "When you deposit, claim, burn and release is visible. The random privacy delay (1–24 h) is on: waiting a random time hides which deposit is yours among others of the same amount."
       },
       {
         "item": "Your private account, named as the receiver",
@@ -60,16 +60,22 @@
       {
         "chosen": false,
         "key": "claim_early",
-        "leaks": "A claim soon after a deposit, while few other deposits of the same amount have arrived, can be matched to it by timing alone: an observer pairs the two events that sit close together.",
+        "leaks": "Claiming or releasing early leaks timing that links the claim to the deposit (or the release to the burn) among others of the same amount: an observer pairs the two events that sit close together.",
         "needs_confirmation": true,
-        "title": "Claim before the suggested time",
+        "title": "Skip the random privacy delay",
         "who": "anyone comparing the two chains' timestamps"
       }
     ],
+    "privacy_delay": {
+      "active": true,
+      "status": "on",
+      "text": "Random claim delay (1–24 h) is on. Waiting a random time hides which deposit is yours among others of the same amount."
+    },
     "requires_confirmation": true,
     "stays_private": [
       "The deposit's secret",
-      "Which Ethereum address paid for the deposit (only timing and amount can hint at it)"
+      "Which Ethereum address paid for the deposit (only timing and amount can hint at it)",
+      "Random privacy delay is on (1–24 h): waiting a random time hides which deposit is yours among others of the same amount"
     ],
     "weakened_by": [
       {

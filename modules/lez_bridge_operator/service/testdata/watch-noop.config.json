@@ -1,0 +1,21 @@
+{
+  "chain_id": 11155111,
+  "jobs": {
+    "claim_relay": {
+      "interval_s": 15
+    },
+    "noop": {
+      "interval_s": 5,
+      "autostart": true
+    },
+    "outbound_prep": {
+      "interval_s": 3600
+    },
+    "outbound_watch": {
+      "interval_s": 10800
+    },
+    "probe": {
+      "interval_s": 30
+    }
+  }
+}

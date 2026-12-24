@@ -182,7 +182,7 @@ contract SepoliaV4ScriptTest is Test {
     function test_ConfigureRefusesOtherVaults() public {
         (, BridgeVault v, DemoUSDC usdc) = h.deploy(ANVIL0_PK, _p());
         BridgeVault plain = new BridgeVault(
-            r0, UPDATE_ID, RELEASE_ID, LEZ_CHAIN_ID, ZONE_ID, PROGRAM_ID, G2_STATE0, 0, ANVIL0, ANVIL0, ANVIL0, 2 days
+            r0, UPDATE_ID, RELEASE_ID, bytes32(0), LEZ_CHAIN_ID, ZONE_ID, PROGRAM_ID, G2_STATE0, 0, ANVIL0, ANVIL0, ANVIL0, 2 days
         );
         vm.expectRevert();
         h.configureVault(ANVIL0_PK, plain, address(usdc), 1 hours);

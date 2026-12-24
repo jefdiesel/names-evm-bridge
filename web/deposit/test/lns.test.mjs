@@ -204,7 +204,7 @@ test('a name with a public account resolves to it, read at one block', async () 
   assert.equal(r.channel, CHANNEL);
   assert.equal(r.record.expires, null);
   assert.equal(r.record.payablePrivately, true);
-  assert.equal(confirmationLine(r), 'alice → Public/27rmGq…24oB on LEZ 0.4. The deposit is bound to this account, not to the name.');
+  assert.equal(confirmationLine(r), 'alice → Public/27rmGq…24oB on our test network. The deposit is bound to this account, not to the name.');
   assert.equal(shortAccount(ALICE_ACCOUNT), 'Public/27rmGq…24oB');
   assert.equal(chain.bodies.length, 1, 'one batch');
   assert.ok(!chain.bodies[0].includes('alice'));
@@ -258,7 +258,7 @@ test('a forward is followed one hop and shown; to a missing name it is refused',
   assert.equal(r.name, 'alice');
   assert.equal(r.forwardedFrom, 'brand');
   assert.equal(r.accountId, ALICE_ACCOUNT, 'one hop only');
-  assert.match(confirmationLine(r), /^brand → alice → Public\/27rmGq…24oB on LEZ 0\.4\./);
+  assert.match(confirmationLine(r), /^brand → alice → Public\/27rmGq…24oB on our test network\./);
   await chain.put('dangling', { account: ALICE_ACCOUNT, texts: { forward: 'nobody' } });
   assert.equal((await resolve('dangling', opts)).code, 'forward_not_found');
   await chain.put('selfish', { account: ALICE_ACCOUNT, texts: { forward: 'selfish' } });

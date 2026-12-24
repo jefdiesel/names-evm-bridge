@@ -40,6 +40,7 @@ contract RoundTripDeploy is Script {
             IRiscZeroVerifier(address(mv)),
             updateImageId,
             releaseImageId,
+            vm.envOr("RECLAIM_IMAGE_ID", bytes32(0)),
             lezChainId,
             zoneId,
             programId,

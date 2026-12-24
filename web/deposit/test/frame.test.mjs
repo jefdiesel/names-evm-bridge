@@ -11,7 +11,7 @@ test('the wallet link is one constant, never a dead link: /basecamp/ until the t
   assert.ok(WALLET_TEST_BUILD.startsWith('/basecamp/'));
   const app = read('src/app.js');
   assert.ok(app.includes("import { WALLET_TEST_BUILD, TESTING_PAGE } from './lib/links.js';"));
-  assert.ok(app.includes("'Get the Names Wallet test build for LEZ 0.4'"));
+  assert.ok(app.includes("'Get the Names Wallet test build for our test network'"));
   // every static anchor for it carries the constant (tools/chrome.mjs writes it)
   for (const p of ['about/testing/index.html']) {
     const hrefs = [...read(p).matchAll(/<a href="([^"]*)" data-link="wallet-test-build"/g)].map((m) => m[1]);

@@ -1,0 +1,33 @@
+{
+ "journey": "05-redeem",
+ "ok": true,
+ "ms": 37536,
+ "steps": [
+  {
+   "step": "open LEZ Bridge and navigate to Redeem",
+   "ok": true,
+   "ms": 17339
+  },
+  {
+   "step": "verify PrivacyRail shows real state before planning (R14) and expands",
+   "ok": true,
+   "ms": 15940
+  },
+  {
+   "step": "verify relayer default and self-relay privacy toggle (R14)",
+   "ok": true,
+   "ms": 1912
+  },
+  {
+   "step": "verify default amount valid for ETH (R10) and recipient validation",
+   "ok": true,
+   "ms": 2237
+  },
+  {
+   "step": "capture Redeem",
+   "ok": true,
+   "ms": 108
+  }
+ ],
+ "skipped": []
+}

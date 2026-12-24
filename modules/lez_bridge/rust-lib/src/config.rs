@@ -1,6 +1,6 @@
 //! The module's settings, kept in `<data>/config.json` (0600), and the known deployments.
 
-use crate::util::{eth_address, lez_account, read_json, write_private};
+use crate::util::{ensure_writable_json_object, eth_address, lez_account, read_json_object_strict, write_private};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -66,6 +66,15 @@ pub struct Deployment {
     pub network: String,
     /// The LEZ JSON-RPC endpoint the Names Wallet claim reads (any http(s); it only reads).
     pub lez_rpc: String,
+    /// The LEZ network profile this deployment's chain is (`networks/<name>.json` in the repository:
+    /// `networks/test_lez_protocols.py` checks this entry's protocol and channel id against it), or empty.
+    pub lez_network: String,
+    /// The LEZ release the chain speaks (`networks/lez-protocols.json`: one of [`LEZ_PROTOCOLS`]);
+    /// empty for a deployment added from a bridge code (the code does not carry it).
+    pub lez_protocol: String,
+    /// LEZ v0.4.1's signing zone of the chain (`getZoneId`; not the bridge's root-source `zone_id`),
+    /// 0x + 64 hex, or empty (not pinned; earlier releases sign no zone).
+    pub lez_zone_id: String,
     /// The claim relay: `rpc` (the `lez_rpc` endpoint's `bridge_relayInfo`/`bridge_relayClaim`)
     /// or empty (no relay: no public claim from the Names Wallet).
     pub relay: String,
@@ -86,6 +95,10 @@ pub struct Deployment {
     pub bridge: Value,
 }
 
+/// The LEZ releases a deployment may name: the keys of `networks/lez-protocols.json` (this copy is
+/// pinned to it by `networks/test_lez_protocols.py`; the module build sees only `modules/lez_bridge/`).
+pub const LEZ_PROTOCOLS: [&str; 3] = ["v0.4.0-rc3", "v0.4.0", "v0.4.1"];
+
 /// The deployments this module knows, from ONE file (`rust-lib/deployments.json`): the bridge and
 /// token program ids, the LEZ endpoint and relay, the Sepolia vault and desk. A new bridge
 /// instance is a new entry there, never a constant here.
@@ -97,11 +110,12 @@ pub fn builtin(name: &str) -> Option<Deployment> {
     all["deployments"].as_array()?.iter().find(|d| d["name"] == name).and_then(|d| Deployment::from_json(d).ok())
 }
 
-/// A deployment's short name for people: "bridge v4", "bridge v3", "bridge v2" (the built-ins), else
-/// its own name.
+/// A deployment's short name for people: "bridge v5", "bridge v4", "bridge v3", "bridge v2",
+/// "local demo bridge v2" (the built-ins), else its own name.
 pub fn plain_label(name: &str) -> String {
     match name {
         "bridge-test-network" => "bridge v2".to_owned(),
+        "sepolia-demo-v2" => "local demo bridge v2".to_owned(),
         n => n.strip_prefix("bridge-test-network-").map_or_else(|| n.to_owned(), |v| format!("bridge {v}")),
     }
 }
@@ -139,6 +153,9 @@ impl Deployment {
             "probe_program": self.probe_program,
             "network": self.network,
             "lez_rpc": self.lez_rpc,
+            "lez_network": self.lez_network,
+            "lez_protocol": self.lez_protocol,
+            "lez_zone_id": self.lez_zone_id,
             "relay": self.relay,
             "desk": self.desk,
             "release": self.release,
@@ -192,6 +209,9 @@ impl Deployment {
             notes: v["notes"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect()).unwrap_or_default(),
             network: v["network"].as_str().unwrap_or("LEZ").chars().take(60).collect(),
             lez_rpc: v["lez_rpc"].as_str().unwrap_or_default().trim().to_owned(),
+            lez_network: v["lez_network"].as_str().unwrap_or_default().trim().chars().take(64).collect(),
+            lez_protocol: v["lez_protocol"].as_str().unwrap_or_default().trim().to_owned(),
+            lez_zone_id: v["lez_zone_id"].as_str().unwrap_or_default().trim().to_lowercase(),
             relay: v["relay"].as_str().unwrap_or_default().trim().to_owned(),
             desk: v["desk"].as_str().unwrap_or_default().trim().to_owned(),
             release: v["release"].as_str().unwrap_or("proof").trim().to_owned(),
@@ -210,6 +230,15 @@ impl Deployment {
         }
         if !d.lez_rpc.is_empty() {
             check_url(&d.lez_rpc, "LEZ endpoint")?;
+        }
+        if !d.lez_protocol.is_empty() && !LEZ_PROTOCOLS.contains(&d.lez_protocol.as_str()) {
+            return Err(format!("the deployment's LEZ protocol {:?} is not one this module knows ({})", d.lez_protocol, LEZ_PROTOCOLS.join(", ")));
+        }
+        if !d.lez_zone_id.is_empty() {
+            crate::util::hex32(&d.lez_zone_id)?;
+            if matches!(d.lez_protocol.as_str(), "v0.4.0-rc3" | "v0.4.0") {
+                return Err(format!("LEZ {} signs no zone: the deployment's lez_zone_id must be empty", d.lez_protocol));
+            }
         }
         if !matches!(d.relay.as_str(), "" | "rpc") {
             return Err("the deployment's relay is \"rpc\" (the LEZ endpoint's relay methods) or empty".to_owned());
@@ -278,8 +307,21 @@ impl Config {
         self.eth_rpc.iter().find(|(c, _)| *c == chain_id).map(|(_, u)| u.as_str())
     }
 
+    /// Whether `url` is a PublicNode endpoint (pruned state; cannot serve historical `eth_getProof`).
+    pub fn is_publicnode_rpc(url: &str) -> bool {
+        url.to_ascii_lowercase().contains("publicnode.com")
+    }
+
     pub fn proof_rpc_for(&self, chain_id: u64) -> Option<&str> {
-        self.eth_proof_rpc.iter().find(|(c, _)| *c == chain_id).map(|(_, u)| u.as_str()).or_else(|| self.rpc_for(chain_id))
+        if let Some((_, u)) = self.eth_proof_rpc.iter().find(|(c, _)| *c == chain_id) {
+            if !u.trim().is_empty() && !(chain_id == 11_155_111 && Self::is_publicnode_rpc(u)) {
+                return Some(u.as_str());
+            }
+        }
+        if chain_id == 11_155_111 {
+            return Some(DEFAULT_SEPOLIA_PROOF_RPC);
+        }
+        self.rpc_for(chain_id)
     }
 
     pub fn to_json(&self) -> Value {
@@ -343,12 +385,18 @@ impl Config {
         self.wallet == "names"
     }
 
+    pub fn load_strict(dir: &Path) -> Result<Option<Config>, String> {
+        Ok(read_json_object_strict(&dir.join("config.json"))?.map(|v| Config::from_json(&v)))
+    }
+
     pub fn load(dir: &Path) -> Config {
-        read_json(&dir.join("config.json")).map(|v| Config::from_json(&v)).unwrap_or_default()
+        Self::load_strict(dir).ok().flatten().unwrap_or_default()
     }
 
     pub fn save(&self, dir: &Path) -> Result<(), String> {
-        write_private(&dir.join("config.json"), self.to_json().to_string().as_bytes()).map_err(|e| format!("cannot save the settings: {e}"))
+        let path = dir.join("config.json");
+        ensure_writable_json_object(&path)?;
+        write_private(&path, self.to_json().to_string().as_bytes()).map_err(|e| format!("cannot save the settings: {e}"))
     }
 }
 
@@ -382,6 +430,22 @@ mod tests {
 
     /// Hosted inside the Names app the bridge app may never run: no settings file means v3 (the
     /// default), and a built-in deployment an older build saved is read from this build.
+    #[test]
+    fn a_deployment_names_a_known_lez_protocol_and_a_zone_only_where_one_is_signed() {
+        let mut v = builtin("bridge-test-network-v5").unwrap().to_json();
+        assert_eq!(v["lez_protocol"], "v0.4.0-rc3");
+        v["lez_protocol"] = json!("v9.9.9");
+        assert!(Deployment::from_json(&v).unwrap_err().contains("LEZ protocol"));
+        v["lez_protocol"] = json!("v0.4.0");
+        v["lez_zone_id"] = json!(format!("0x{}", "5a".repeat(32)));
+        assert!(Deployment::from_json(&v).unwrap_err().contains("signs no zone"));
+        v["lez_protocol"] = json!("v0.4.1");
+        let d = Deployment::from_json(&v).unwrap();
+        assert_eq!(Deployment::from_json(&d.to_json()).unwrap().lez_zone_id, d.lez_zone_id);
+        v["lez_zone_id"] = json!("0x12");
+        assert!(Deployment::from_json(&v).is_err());
+    }
+
     #[test]
     fn no_settings_means_the_default_and_a_saved_builtin_is_refreshed() {
         let none = Config::from_json(&serde_json::json!({}));

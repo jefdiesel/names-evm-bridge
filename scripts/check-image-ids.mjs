@@ -186,6 +186,18 @@ export function runImageIdCheck(opts = {}) {
 
   for (const dname of only) {
     const d = deps[dname];
+    // A plan replaced by another before it was deployed (status = "superseded", superseded_by) pins nothing:
+    // its ids are not compared, so stale plan values cannot fail a build. A deployed vault is never superseded.
+    if (d.status === 'superseded') {
+      if (val(d.vault)) {
+        add('FAIL', 'schema', `${dname}: status "superseded" but it records a vault (${val(d.vault)}): a deployed vault is never superseded, only retired`);
+      } else if (!d.superseded_by || !deps[d.superseded_by] || d.superseded_by === dname) {
+        add('FAIL', 'schema', `${dname}: status "superseded" needs superseded_by naming another deployment (has ${JSON.stringify(d.superseded_by ?? null)})`);
+      } else {
+        add('SKIP', 'deployment', `${dname}: superseded by ${d.superseded_by} before it was deployed; its image ids are not compared`);
+      }
+      continue;
+    }
     // Default to true (fail closed) for any deployment that does not explicitly set repro_build = false.
     const isRepro = d.repro_build !== false;
     const updGuest = d.update_guest || 'outbound_guest_trusted_tip';
@@ -195,6 +207,14 @@ export function runImageIdCheck(opts = {}) {
     }
     if (d.release_image) {
       compareDeploymentImage(dname, isRepro, 'release_image', relGuest, val(d.release_image), d.release_image.elf_sha256);
+    }
+    // The accredited-committee route (gate kind "l1sig") also pins the reclaim image (in the vault and the gate)
+    // and the aux image (in the gate).
+    if (d.reclaim_image) {
+      compareDeploymentImage(dname, isRepro, 'reclaim_image', d.reclaim_guest || 'reclaim_guest', val(d.reclaim_image), d.reclaim_image.elf_sha256);
+    }
+    if (d.gate?.aux_image) {
+      compareDeploymentImage(dname, isRepro, 'gate.aux_image', d.gate.aux_guest || 'l1sig_aux_guest', val(d.gate.aux_image), d.gate.aux_image.elf_sha256);
     }
     for (const side of d.lez_side || []) {
       if (side.bridge_image) {
