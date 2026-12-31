@@ -13,7 +13,34 @@ concurrency:
 env:
   KIT_COMMIT: 14d952ae4b316b3fca77b802fd0d77111b6a3df2
   NIXPKGS: github:NixOS/nixpkgs/23bf3288d87fd6d46b0f2ef6e7050b770839f5d6
+  TOOLS: /home/runner/nix-tools
 jobs:
+  # Basecamp with its inspector takes half an hour to build: once, kept in the cache, read by every journeys job.
+  tools:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        id: kept
+        with:
+          path: /home/runner/nix-tools
+          key: tools-basecamp-0.4.2-${{ hashFiles('scripts/run-journeys-linux.sh') }}
+      - uses: logos-co/setup-nix-cache-action@781f072122f4df6af0e33a7d355ebd20283e019e
+        if: steps.kept.outputs.cache-hit != 'true'
+      - name: Build and keep
+        if: steps.kept.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/w" "$RUNNER_TEMP/kit" "$TOOLS"
+          touch "$RUNNER_TEMP/kit/"{bc-run.sh,sway-up.sh,resize.sh,ui.mjs,_env.sh,_env.mjs}
+          cp modules/journeys/kit/journey.mjs "$RUNNER_TEMP/kit/"
+          export RUNTIME=docker KIT="$RUNNER_TEMP/kit" WORK="$RUNNER_TEMP/w" SWAY_FLAKE="$NIXPKGS#sway-unwrapped" WTYPE_FLAKE="$NIXPKGS#wtype"
+          bash scripts/run-journeys-linux.sh modules tools
+          cat "$WORK/tools/env"
+          sed -n 's/^\(BASECAMP_BUNDLE\|QT_MCP\|SWAY_BIN\|WTYPE\)=//p' "$WORK/tools/env" | sed 's#^\(/nix/store/[^/]*\)/.*#\1#' | sort -u > "$TOOLS/paths"
+          nix copy --to "file://$TOOLS/store?compression=zstd" $(cat "$TOOLS/paths")
+          grep -E '^(BASECAMP_BUNDLE|QT_MCP|SWAY_BIN|WTYPE)=' "$WORK/tools/env" > "$TOOLS/env"
+          du -sh "$TOOLS"
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -35,7 +62,7 @@ jobs:
           path: ${{ runner.temp }}/w/out/*
           if-no-files-found: error
   journeys:
-    needs: build
+    needs: [build, tools]
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     strategy:
@@ -49,6 +76,11 @@ jobs:
         with:
           name: lez-bridge-linux-amd64
           path: ${{ runner.temp }}/lgx
+      - uses: actions/cache/restore@v4
+        with:
+          path: /home/runner/nix-tools
+          key: tools-basecamp-0.4.2-${{ hashFiles('scripts/run-journeys-linux.sh') }}
+          fail-on-cache-miss: true
       - name: Room on the disk
         run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc; df -h /
       - name: The headless kit
@@ -58,6 +90,8 @@ jobs:
           cp modules/journeys/kit/journey.mjs "$RUNNER_TEMP/kit/scripts/journey.mjs"
       - name: Basecamp, the packages and the played wallet
         run: |
+          sudo "$(command -v nix)" --extra-experimental-features nix-command copy --no-check-sigs --from "file://$TOOLS/store" $(cat "$TOOLS/paths")
+          set -a; . "$TOOLS/env"; set +a
           export RUNTIME=docker KIT="$RUNNER_TEMP/kit/scripts" WORK="$RUNNER_TEMP/w" LGX_DIR="$RUNNER_TEMP/lgx"
           export SWAY_FLAKE="$NIXPKGS#sway-unwrapped" WTYPE_FLAKE="$NIXPKGS#wtype"
           (cd "$LGX_DIR" && sha256sum -c SHA256SUMS)

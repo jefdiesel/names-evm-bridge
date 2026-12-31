@@ -28,7 +28,7 @@
 // On the first failure the journey stops, takes <journey>.FAIL.png and reports the step and the reason.
 import { readFileSync, writeFileSync, mkdirSync, renameSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { FRAMEWORK } from "./_env.mjs";
 
@@ -120,6 +120,9 @@ const shot = async (name) => {
 };
 // A person clicks what is there; a page just opened gets up to 5 s to draw its buttons.
 const soon = async (a) => { for (let i = 0; i < 20 && !(await findVisible(a)); i++) await new Promise((r) => setTimeout(r, 250)); };
+// A person presses what stands still. The inspector works out where the control is, then queues the press: when the page is laid
+// out in between (a button above it went, a text got shorter), the press lands where the control was.
+const still = async (id) => { for (let i = 0, was = ""; i < 30; i++) { const now = String(await evalOn(id, '(function(){ var p = this.mapToItem(null, 0, 0); return [p.x, p.y, this.width, this.height].map(Math.round).join() }).call(this)')); if (now === was) return; was = now; await sleep(60); } };
 let TIMEOUT = 15000;
 const poll = async (what, fn) => {
   const t0 = Date.now(); let last = "";
@@ -131,7 +134,7 @@ const poll = async (what, fn) => {
 };
 
 const cmds = {
-  click: async (a) => { await inView(a); await soon(a); const r = await insp.send("click", { objectId: await need(a) }); if (r.error) throw new Error(r.error); },
+  click: async (a) => { await inView(a); await soon(a); const id = await need(a); await still(id); const r = await insp.send("click", { objectId: id }); if (r.error) throw new Error(r.error); },
   scrollto: async (a) => { await poll(`${a} to scroll into view`, async () => {
       const id = await findShown(a); if (!id) return false;
       const r = await evalOn(id, SCROLL_INTO_VIEW); if (r !== "ok") throw new Error(`scrollto ${a}: ${r}`);
@@ -208,9 +211,10 @@ const cmds = {
   // tabs <n>: the real Tab key (n < 0: Shift+Tab) through the compositor's keyboard. After each, the control with the focus is on screen.
   tabs: async (a) => { const bin = process.env.WTYPE; if (!bin) throw new Error("no WTYPE: the real keyboard needs Linux");
     const at = '(function(){ var i = this.Window.activeFocusItem; if (!i) return ""; var y = i.mapToItem(null, 0, 0).y; return (i.objectName || i.text || "?") + "|" + (y >= 0 && y + Math.min(i.height, 40) <= this.Window.height) }).call(this)';
-    const root = await need("bridge.nav.settings"); const seen = new Set(), off = [];
-    for (let i = 0; i < Math.abs(+a); i++) { execFileSync(bin, +a < 0 ? ["-M", "shift", "-k", "Tab", "-m", "shift"] : ["-k", "Tab"]); await sleep(150);
-      const r = String(await evalOn(root, at)); seen.add(r.split("|")[0]); if (r.endsWith("|false")) off.push(r); }
+    // One wtype for all of them: its keyboard is the compositor's only one, and the window needs a moment to learn of it.
+    const root = await need("bridge.nav.settings"), seen = new Set(), off = [], keys = Array(Math.abs(+a)).fill([...(+a < 0 ? ["-M", "shift", "-k", "Tab", "-m", "shift"] : ["-k", "Tab"]), "-s", "500"]).flat();
+    const p = spawn(bin, ["-s", "1500", ...keys], { stdio: "ignore" }); let done = false; p.on("exit", () => { done = true; });
+    while (!done) { const r = String(await evalOn(root, at)); await sleep(120); const again = String(await evalOn(root, at)); if (r === again) { seen.add(r.split("|")[0]); if (r.endsWith("|false") && !off.includes(r)) off.push(r); } }
     console.log(`TABS ${a}: ${seen.size} controls, off screen: ${off.join(", ") || "none"}`);
     if (seen.size < Math.min(12, Math.abs(+a) / 2)) throw new Error(`Tab reached only ${[...seen].join(", ")}`); if (off.length) throw new Error(`off screen: ${off.join(", ")}`); },
   timeout: async (a) => { TIMEOUT = +a; },
