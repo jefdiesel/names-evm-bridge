@@ -203,8 +203,8 @@ const cmds = {
     const now = String(await evalOn(id, '(function(){ for (var f = this.parent; f && f.contentY === undefined; f = f.parent) {} return f.contentY }).call(this)'));
     await evalOn(spot.id, "(function(){ this.objectName = ''; this.destroy(); return 'x' }).call(this)"); console.log(`HALFPRESS ${a} ${r}, after the click ${now}`);
     if (Math.abs(+now - +r.slice(5)) > 1) throw new Error(`halfpress ${a}: the page moved from ${r.slice(5)} to ${now} under the mouse`); },
-  // type <text>: the keys go to whatever has the keyboard.
-  type: async (a) => { const r = await insp.send("sendKeys", { text: a }); if (r.error) throw new Error(r.error); },
+  // type <text>: into the text field that has the keyboard, whichever it is (the inspector's own sendKeys types nothing in a window without a screen).
+  type: async (a) => { const r = String(await evalOn(await need("bridge.nav.settings"), `(function(){ var i = this.Window.activeFocusItem; if (!i || i.cursorPosition === undefined) return "no text field has the keyboard"; i.insert(i.cursorPosition, ${JSON.stringify(a)}); return "ok" }).call(this)`)); if (r !== "ok") throw new Error(`type: ${r}`); },
   // tabs <n>: the real Tab key (n < 0: Shift+Tab) through the compositor's keyboard. After each, the control with the focus is on screen.
   tabs: async (a) => { const bin = process.env.WTYPE; if (!bin) throw new Error("no WTYPE: the real keyboard needs Linux");
     const at = '(function(){ var i = this.Window.activeFocusItem; if (!i) return ""; var y = i.mapToItem(null, 0, 0).y; return (i.objectName || i.text || "?") + "|" + (y >= 0 && y + Math.min(i.height, 40) <= this.Window.height) }).call(this)';

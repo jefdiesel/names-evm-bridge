@@ -12,10 +12,8 @@ shot button
 step a choice
 click bridge.nav.settings
 wait 500
-halfpress bridge.settings.ethSourceModule
-expect bridge.nav.settings :: root.cfg.eth_source === "logos_module"
-click bridge.settings.ethSourceRpc
-expect bridge.nav.settings :: root.cfg.eth_source === "rpc"
+halfpress bridge.settings.walletCli
+expect bridge.nav.settings :: root.cfg.wallet === "cli"
 step a text field: it takes the focus on the press already, and typing goes into it
 click bridge.nav.settings
 wait 500
