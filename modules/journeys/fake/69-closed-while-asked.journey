@@ -1,0 +1,97 @@
+# FAKE CHAINS. The app is closed each time the wallet has been asked and the person hasn't answered yet; the answer comes
+# while it is closed. Opened again it knows: a claim approved is done, a burn refused was never sent, a burn approved is
+# one withdrawal, and nothing is asked or sent twice.
+timeout 60000
+include connect.inc
+fake act/others {"count":4}
+step a deposit request, and the app closed before the wallet's yes
+click bridge.nav.deposit
+expectvisible bridge.deposit.account.0
+expect bridge.deposit.plan :: root.canDeposit === true
+scrollto bridge.deposit.plan
+click bridge.deposit.plan
+expectvisible bridge.deposit.planCard
+scrollto bridge.deposit.pieceBtn.0
+click bridge.deposit.pieceBtn.0
+checkfake state.requests.filter(r => r.kind === "secret").length === 1
+reopen
+fake act/approve {"kind":"secret"}
+eval backend.loadUiModule('lez_bridge_ui')
+expect bridge.nav.settings :: root.cfg !== null && root.deposits !== null && root.deposits.deposits.length === 0
+click bridge.nav.deposit
+expect bridge.deposit.plan :: root.canDeposit === true
+scrollto bridge.deposit.plan
+click bridge.deposit.plan
+expectvisible bridge.deposit.planCard
+scrollto bridge.deposit.pieceBtn.0
+click bridge.deposit.pieceBtn.0
+expect bridge.deposit.requestCard :: root.depRequest !== null && root.depRequest.derivation.index === 0
+sendrequest bridge.deposit.requestCard :: root.depRequest.steps
+checkfake state.mine === 1
+step the claim is approved while the app is closed
+fake act/eth_blocks {"count":400}
+fake act/light_client {"age_s":900}
+click bridge.nav.pending
+click bridge.pending.refresh
+expect bridge.pending.refresh :: root.deposits !== null && root.deposits.deposits.length === 1 && ["waiting","claimable"].indexOf(root.deposits.deposits[0].stage) >= 0
+clickid bridge.pending.refresh :: "bridge.pending.planClaim." + root.deposits.deposits[0].id
+expectvisible bridge.walletNeeds.card
+fake act/approve
+expect bridge.claim.timingNow :: root.claimPlan !== null && root.claimPlan.ok === true
+click bridge.claim.timingNow
+scrollto bridge.claim.confirmWeaker
+click bridge.claim.confirmWeaker
+expect bridge.claim.start :: root.claimPrivacy.confirmed === true
+scrollto bridge.claim.start
+click bridge.claim.start
+checkfake state.requests.some(r => r.kind === "call" && r.state === "pending")
+reopen
+fake act/approve
+eval backend.loadUiModule('lez_bridge_ui')
+expect bridge.nav.settings :: root.deposits !== null && root.deposits.deposits.length === 1
+shot claim-reopened
+expect bridge.nav.settings :: root.deposits.deposits[0].stage === "claimed"
+expect bridge.move.title :: this.text.indexOf("Complete: 0.01 ETH") === 0
+shot claimed
+checkfake state.requests.filter(r => r.kind === "call").length === 1
+step a burn refused while the app is closed was never sent
+click bridge.nav.redeem
+set bridge.redeem.recipient 0x37a46E7334Dd061E0C7E2298247EE9278d0d321F
+scrollto bridge.redeem.plan
+click bridge.redeem.plan
+checkfake state.requests.filter(r => r.kind === "secret").length === 2
+fake act/approve
+expect bridge.redeem.planCard :: root.rdmPlan !== null
+scrollto bridge.redeem.burn
+click bridge.redeem.burn
+checkfake state.requests.some(r => r.kind === "call" && r.state === "pending")
+reopen
+fake act/reject
+eval backend.loadUiModule('lez_bridge_ui')
+expect bridge.nav.settings :: root.cfg !== null && root.jobsList.length > 0
+click bridge.nav.exits
+expect bridge.nav.exits :: root.liveExits.length === 0
+shot refused
+click bridge.nav.move
+wait 1500
+shot refused-move
+step a burn approved while the app is closed is one withdrawal
+click bridge.nav.redeem
+set bridge.redeem.recipient 0x37a46E7334Dd061E0C7E2298247EE9278d0d321F
+scrollto bridge.redeem.plan
+click bridge.redeem.plan
+expect bridge.redeem.planCard :: root.rdmPlan !== null
+scrollto bridge.redeem.burn
+click bridge.redeem.burn
+checkfake state.requests.some(r => r.kind === "call" && r.state === "pending")
+reopen
+fake act/approve
+eval backend.loadUiModule('lez_bridge_ui')
+expect bridge.nav.settings :: root.cfg !== null && root.jobsList.length > 0
+click bridge.nav.exits
+expect bridge.nav.exits :: root.liveExits.length === 1 && root.liveExits[0].stage === "burned"
+shot one-withdrawal
+checkfake state.requests.filter(r => r.kind === "call" && r.state === "done").length === 2
+click bridge.nav.move
+expect bridge.move.title :: this.text.indexOf("On its way to Ethereum") === 0
+shot on-its-way

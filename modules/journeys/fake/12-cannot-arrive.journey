@@ -1,0 +1,53 @@
+# FAKE CHAINS. Every reason a deposit could not arrive is said BEFORE anything is typed, Plan is off, and
+# "Check again" brings it back once the reason is gone.
+timeout 60000
+step LEZ is offline when the app opens
+fake set {"lez_offline":true}
+eval backend.loadUiModule('lez_bridge_ui')
+expectvisible bridge.nav.deposit
+click bridge.nav.deposit
+timeout 120000
+expect bridge.deposit.plan :: root.registry !== null && root.canDeposit === false && root.depositsOpen.code === "lez_unreachable"
+expectvisible bridge.deposit.notOpen
+shot lez-offline
+fake set {"lez_offline":false}
+click bridge.deposit.notOpen.action
+expect bridge.deposit.plan :: root.canDeposit === true
+expectgone bridge.deposit.notOpen
+shot open-again
+step LEZ is nine hours behind Ethereum
+fake act/light_client {"age_s":32400}
+click bridge.nav.registry
+expectvisible bridge.registry.refresh
+wait 2500
+click bridge.registry.refresh
+expect bridge.registry.refresh :: root.canDeposit === false && root.depositsOpen.code === "light_client_stale"
+click bridge.nav.deposit
+expectvisible bridge.deposit.notOpen
+shot stale
+click bridge.nav.home
+expectvisible bridge.home.notOpen
+shot stale-home
+fake act/light_client {"age_s":900}
+# (A second press within 2 seconds of a read is answered from that read, so each step waits that out first.)
+step claims are frozen on LEZ
+fake set {"mint_frozen":true}
+wait 2500
+click bridge.home.notOpen.action
+expect bridge.home.notOpen :: root.depositsOpen.code === "mint_frozen"
+step the bridge is winding down
+fake set {"mint_frozen":false,"wound_down":true}
+wait 2500
+click bridge.home.notOpen.action
+expect bridge.home.notOpen :: root.depositsOpen.code === "wound_down"
+step deposits frozen on Ethereum
+fake set {"wound_down":false,"deposits_frozen":true}
+wait 2500
+click bridge.home.notOpen.action
+expect bridge.home.notOpen :: root.depositsOpen.code === "deposits_frozen"
+step no vault at that address
+fake set {"deposits_frozen":false,"vault_empty":true}
+wait 2500
+click bridge.home.notOpen.action
+expect bridge.home.notOpen :: root.depositsOpen.code === "no_vault"
+shot no-vault

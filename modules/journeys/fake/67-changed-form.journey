@@ -1,0 +1,79 @@
+# FAKE CHAINS. What the amount box takes and refuses, and a form changed after its plan was made: a decimal comma ("0,01")
+# is never read as a hundred times more, and the old plan, with its buttons, goes as soon as what it was made for changes.
+timeout 60000
+include connect.inc
+step amounts that can't be moved, each with its reason
+click bridge.nav.deposit
+expectvisible bridge.deposit.account.0
+expect bridge.deposit.plan :: root.canDeposit === true
+scrollto bridge.deposit.amount
+set bridge.deposit.amount 0,01
+expect bridge.deposit.amountProblem :: this.text === "Write decimals with a point, as in 0.01."
+expect bridge.deposit.plan :: this.enabledState === false
+shot comma
+scrollto bridge.deposit.amount
+set bridge.deposit.amount 0.005
+scrollto bridge.deposit.plan
+click bridge.deposit.plan
+expect bridge.deposit.plan :: root.depError.indexOf("the smallest amount the bridge moves is 0.01 ETH") >= 0
+scrollto bridge.deposit.amount
+set bridge.deposit.amount 100000
+expect bridge.deposit.plan :: root.depError === ""
+scrollto bridge.deposit.plan
+click bridge.deposit.plan
+expect bridge.deposit.plan :: root.depError.indexOf("more than 24 deposits") >= 0
+shot too-large
+step a new amount: the old plan goes
+scrollto bridge.deposit.amount
+set bridge.deposit.amount 0.01
+scrollto bridge.deposit.plan
+click bridge.deposit.plan
+expectvisible bridge.deposit.planCard
+scrollto bridge.deposit.amount
+set bridge.deposit.amount 0.1
+expectgone bridge.deposit.planCard
+scrollto bridge.deposit.plan
+click bridge.deposit.plan
+expect bridge.deposit.planCard :: root.depPlan.pieces.length === 1 && root.depPlan.pieces[0].denom_text === "0.1"
+step a real deposit and claim, to have something to send back
+fake act/others {"count":4}
+include deposit.inc
+include claim.inc
+expect bridge.jobs.state :: root.job.state === "done"
+step a withdrawal: a comma is refused with the reason, and a new address needs a new plan
+click bridge.nav.redeem
+scrollto bridge.redeem.recipient
+set bridge.redeem.recipient 0x37a46E7334Dd061E0C7E2298247EE9278d0d321F
+scrollto bridge.redeem.amount
+set bridge.redeem.amount 0,01
+expect bridge.redeem.amountProblem :: this.text === "Write decimals with a point, as in 0.01."
+scrollto bridge.redeem.plan
+expect bridge.redeem.plan :: this.enabledState === false
+scrollto bridge.redeem.amount
+set bridge.redeem.amount 0.01
+scrollto bridge.redeem.plan
+click bridge.redeem.plan
+expect bridge.redeem.planCard :: root.rdmPlan.eth_to.toLowerCase() === "0x37a46e7334dd061e0c7e2298247ee9278d0d321f"
+scrollto bridge.redeem.recipient
+set bridge.redeem.recipient 0x000000000000000000000000000000000000dEaD
+expectgone bridge.redeem.planCard
+shot new-address
+scrollto bridge.redeem.plan
+click bridge.redeem.plan
+expect bridge.redeem.planCard :: root.rdmPlan.eth_to.toLowerCase() === "0x000000000000000000000000000000000000dead"
+shot new-plan
+step deposits close: what is here can still be sent back from Move
+fake set {"deposits_frozen":true}
+click bridge.nav.registry
+wait 2500
+click bridge.registry.refresh
+expect bridge.registry.refresh :: root.canDeposit === false
+click bridge.nav.move
+# The receipt of the claim comes first.
+expect bridge.move.title :: this.text.indexOf("Complete: 0.01 ETH") === 0
+click bridge.move.main
+expect bridge.move.title :: this.text === "The bridge is paused"
+expect bridge.move.secondary :: this.text === "Send back to Ethereum"
+shot closed-send-back
+click bridge.move.secondary
+expect bridge.move.card :: root.moveState.step === "backAmount"

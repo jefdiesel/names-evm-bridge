@@ -1,0 +1,19 @@
+# real chains: built-in
+# REAL, READ-ONLY, and every Ethereum server out of reach: before it, in the test container only, /etc/hosts sends
+# sepolia.gateway.tenderly.co, ethereum-sepolia-rpc.publicnode.com and sepolia.rpc.thirdweb.com to 10.255.255.1, which never answers.
+# The app says that Ethereum can't be reached, within a minute, and never that its module isn't answering.
+timeout 60000
+eval backend.loadUiModule('lez_bridge_ui')
+expectvisible bridge.nav.deposit
+expect bridge.nav.home :: root.moveState.title === "Cannot reach Ethereum" && root.moduleProblem === ""
+shot move
+step it stays so while the app asks again by itself, and when it is asked
+wait 20000
+expect bridge.nav.home :: root.moveState.title === "Cannot reach Ethereum" && root.moduleProblem === ""
+click bridge.move.main
+wait 3000
+expect bridge.nav.home :: root.moveState.title === "Cannot reach Ethereum" && root.moduleProblem === ""
+click bridge.nav.home
+wait 1500
+dump bridge.nav.home :: String(root.registryError) + " | " + (root.registry ? JSON.stringify(root.registry.problems) : "")
+shot home

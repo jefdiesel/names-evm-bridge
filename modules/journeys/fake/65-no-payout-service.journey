@@ -1,0 +1,47 @@
+# deployment: {"settle_rpc": "", "bridge": {"label": "fake", "gate": "0x8888888888888888888888888888888888888803", "config_account": "11111111111111111111111111111117", "min_release_delay": 3600, "genesis_lez_block": 1000, "genesis_g2_state": "0x8888888888888888888888888888888888888888888888888888888888880001", "lez_chain_id": "0x8888888888888888888888888888888888888888888888888888888888880002", "zone_id": "0x52a0e23100000000000000000000000000000000000000000000000000001bcb", "update_image": "0x8888888888888888888888888888888888888888888888888888888888880003", "release_image": "0x8888888888888888888888888888888888888888888888888888888888880004", "settle": false}}
+# FAKE CHAINS: a bridge like v9, which has no payout service. That is said before anyone pays in and before the burn; the way
+# back gives no time for money to arrive, only for the person's own turn, and ends with the proof and how to finish.
+timeout 60000
+eval backend.loadUiModule('lez_bridge_ui')
+expect bridge.move.card :: root.moveState.step === "connect"
+expectvisible bridge.move.noWayBack
+expect bridge.move.card :: root.registry.payout_service.here === false && Logic.noWayBackText(root.registry).indexOf("this bridge has no payout service yet") > 0
+# There is a helper, so there is nothing to look for again.
+expectgone bridge.move.helperAgain.check
+shot before-paying
+step the Deposit page says the same
+click bridge.nav.deposit
+expectvisible bridge.deposit.noWayBack
+shot deposit-before
+click bridge.nav.move
+include move-in.inc
+click bridge.move.secondary
+set bridge.move.backTo 0x37a46E7334Dd061E0C7E2298247EE9278d0d321F
+click bridge.move.main
+step told before anything is sent
+expect bridge.move.card :: root.moveState.step === "backReview"
+expect bridge.move.text :: this.text.indexOf("There is no arrival time yet") === 0 && this.text.indexOf("a planned 24-hour safety check, a planned 1-hour delay and a random wait") > 0 && this.text.indexOf("Pay me out") < 0
+expect bridge.move.card :: root.rdmPlan.warnings.some(function(w) { return w.indexOf("This bridge has no payout service yet.") === 0 })
+shot review
+scrollto bridge.move.main
+click bridge.move.main
+step on its way: no time, then only the person's turn
+expect bridge.move.sent :: this.text === "Logos transaction complete: 0.01 ETH sent"
+expect bridge.move.title :: this.text === "On its way to Ethereum"
+expect bridge.move.next :: this.text.indexOf("you then finish it yourself, on an Intel or AMD Linux computer with Docker") > 0
+shot sent
+fake act/update {}
+click bridge.move.secondary
+expect bridge.move.title :: /^On its way to Ethereum: your turn by about \w+day \d+(:\d\d)?\s(AM|PM)$/.test(this.text)
+shot in-update
+step Ethereum has it: the proof is made here, and then how to finish alone
+fake act/finalize
+click bridge.move.secondary
+expect bridge.move.title :: this.text === "Ethereum has it: you finish it yourself"
+expectvisible bridge.move.finishAlone
+shot yours
+wait 1000
+click bridge.move.main
+expect bridge.move.finishAlone :: this.text.indexOf("Your proof: ") > 0
+shot proof-made
+checkfake state.settled === 0 && state.leaks === 0

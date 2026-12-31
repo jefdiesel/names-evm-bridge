@@ -1,0 +1,23 @@
+# FAKE CHAINS: a whole deposit and private claim against journeys/fake/backend.mjs. The commitment, the deposit
+# tree, the proof input and the claim call are the module's own; the wallet, its proof and both chains are played.
+timeout 60000
+include connect.inc
+fake act/others {"count":4}
+include deposit.inc
+step nothing pressed: the page notices the payment and stops asking for it
+expect bridge.deposit.requestCard :: root.depPaid !== null
+scrollto bridge.deposit.paid
+expect bridge.deposit.pieceWhen.0 :: this.text === "Paid"
+expectvisible bridge.deposit.paidFollow
+expectgone bridge.deposit.copyRequest
+shot paid
+include claim.inc
+step the wallet proves it and LEZ takes it
+expect bridge.jobs.state :: root.job.phase === "prove"
+shot proving
+expect bridge.jobs.state :: root.job.state === "done"
+shot done
+click bridge.nav.pending
+click bridge.pending.refresh
+expect bridge.pending.refresh :: root.deposits.deposits[0].stage === "claimed"
+shot claimed

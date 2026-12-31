@@ -1,0 +1,26 @@
+# FAKE CHAINS: the mouse on controls that are half below the fold. The press does what it says, and the page stays under the hand:
+# a page that moves on a press moves the control away before the release. Up to 0.2.7 the page followed every focus.
+timeout 60000
+eval backend.loadUiModule('lez_bridge_ui')
+expect bridge.nav.settings :: root.cfg !== null && root.registry !== null
+click bridge.nav.settings
+wait 800
+step a button
+halfpress bridge.settings.savePayout
+expect bridge.nav.settings :: root.setNotice.indexOf("Saved") === 0
+shot button
+step a choice
+click bridge.nav.settings
+wait 500
+halfpress bridge.settings.ethSourceModule
+expect bridge.nav.settings :: root.cfg.eth_source === "logos_module"
+click bridge.settings.ethSourceRpc
+expect bridge.nav.settings :: root.cfg.eth_source === "rpc"
+step a text field: it takes the focus on the press already, and typing goes into it
+click bridge.nav.settings
+wait 500
+halfpress bridge.settings.payoutService.input
+expect bridge.nav.settings :: this.Window.activeFocusItem.objectName === "bridge.settings.payoutService.input"
+type https://pay
+expect bridge.nav.settings :: root.setPayout.indexOf("https://pay") >= 0
+shot field

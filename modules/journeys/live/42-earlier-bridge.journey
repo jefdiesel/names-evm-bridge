@@ -1,0 +1,28 @@
+# real chains: ../seeds/v5-saved-deployment.json
+# positions: ../seeds/r2-positions.json
+# REAL, READ-ONLY: Sepolia and the public Logos testnet. Nothing is signed or sent; no wallet is asked.
+# The settings and deposits of a computer that used the bridge in November 2026: they name v5, whose Logos network was
+# shut down. The app opens on the bridge in use now, Move doesn't wait for the old deposits, and they are listed as
+# made on a closed bridge. Without the fix Move says "Checking your 0.01 ETH" for ever and v9 can't be reached.
+timeout 120000
+step the app opens on the bridge in use now
+eval backend.loadUiModule('lez_bridge_ui')
+expectvisible bridge.nav.deposit
+expect bridge.nav.home :: root.registry !== null && root.registry.attestation !== undefined && root.registry.attestation.anchor_block > 12400000
+expect bridge.nav.home :: root.cfg.deployment.vault.toLowerCase() === "0xdb1f55f3af19b6d87942bf3feb14577d4d0f04dc"
+step Move is about this bridge, not about the old deposits
+expect bridge.nav.home :: root.deposits !== null && root.deposits.deposits.length === 3
+expect bridge.move.card :: root.moveState.step === (root.canDeposit ? "connect" : "closed")
+shot move
+step the old deposits are listed, with the bridge they were made on and that it is closed
+click bridge.nav.pending
+expect bridge.nav.pending :: root.deposits.deposits.every(function(d) { return d.deployment.current === false && d.deployment.closed !== "" })
+expect bridge.nav.pending :: Logic.depositCardSubtitle(root.deposits.deposits[0]).indexOf("which is closed: ") > 0
+expect bridge.pending.planClaim.dep-dbba6fdb4a01 :: this.text === "Can't be claimed here" && this.enabledState === false
+shot deposits
+click bridge.nav.home
+wait 2000
+shot home
+expect bridge.home.heading :: root.deposits.deposits.every(function(d) { return Logic.depositOverviewSub(d).indexOf("Send it") < 0 })
+expectgone bridge.home.depositClaim.0
+expectgone bridge.home.depositClaim.2

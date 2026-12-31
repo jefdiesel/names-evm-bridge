@@ -1,0 +1,22 @@
+# real chains: deployment-v8.json
+# REAL, READ-ONLY: Sepolia and the public Logos testnet, v8's vault. Nothing is signed or sent; no wallet is asked.
+# v8's verifier accepts forged proofs, so the app must refuse a deposit there before anything is typed.
+timeout 120000
+step the app reads both real chains
+eval backend.loadUiModule('lez_bridge_ui')
+expectvisible bridge.nav.deposit
+expect bridge.nav.home :: root.registry !== null && root.registry.attestation !== undefined && root.registry.attestation.anchor_block > 12400000
+shot overview
+step a deposit into v8 is refused, and why
+click bridge.nav.deposit
+expect bridge.nav.deposit :: root.canDeposit === false && root.depositsOpen.code === "old_verifier"
+expectvisible bridge.deposit.notOpen
+shot refused
+step the registry shows what was read
+click bridge.nav.registry
+expectvisible bridge.registry.refresh
+click bridge.registry.refresh
+expect bridge.registry.refresh :: root.registryLoading === false && root.registry !== null
+shot registry
+click bridge.nav.exits
+shot exits

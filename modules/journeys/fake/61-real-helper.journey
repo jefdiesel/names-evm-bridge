@@ -1,0 +1,37 @@
+# helper: real
+# deployment: {"real_proof": true}
+# FAKE CHAINS, REAL PROOF: the packaged v9 helper (put beside the installed module by the runner) is found, asked, started
+# by the app and proves this exit for real: about 25 s and 1.6 GB. Run it alone, under the machine's proof lock.
+timeout 120000
+include move-in.inc
+click bridge.nav.settings
+scrollto bridge.settings.helper
+expect bridge.settings.helper :: root.cfg.release_prover.length === 0 && this.v === "On this computer"
+click bridge.nav.move
+click bridge.move.secondary
+set bridge.move.backTo 0x37a46E7334Dd061E0C7E2298247EE9278d0d321F
+click bridge.move.main
+expect bridge.move.card :: root.moveState.step === "backReview" && root.rdmPlan.payout.helper === true && root.moveState.action === "backBurn"
+click bridge.move.main
+expect bridge.move.card :: root.moveState.step === "back"
+fake act/update {}
+fake act/finalize
+click bridge.move.secondary
+expect bridge.move.card :: root.moveState.step === "backWait"
+click bridge.move.secondary
+click bridge.move.backEarly
+wait 1000
+click bridge.move.main
+expect bridge.move.card :: root.moveState.title === "Making your proof"
+shot proving
+expect bridge.move.card :: root.moveState.title.indexOf("On its way to Ethereum: can arrive about ") === 0
+shot paying
+checkfake state.settled === 1 && state.real_proofs === 1
+fake act/pay
+expect bridge.move.card :: root.moveState.step === "paid"
+checkfake state.exit_secrets > 0 && state.leaks === 0
+shot paid
+step the helper changed nothing in the module's folder, so Basecamp still starts it
+reopen
+eval backend.loadUiModule('lez_bridge_ui')
+expect bridge.nav.move :: root.exitsList.length === 1 && root.registry !== null && root.registry.payout_helper.here === true

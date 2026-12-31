@@ -1,0 +1,49 @@
+# 04-claimfile: Claim a deposit validates input and refuses missing/wrong-chain/private-account files read-only (no secrets, no sends).
+# size: 1280 800
+
+step open LEZ Bridge and navigate to Claim a deposit
+timeout 60000
+eval backend.loadUiModule('lez_bridge_ui')
+expectvisible bridge.home.heading
+expectgone bridge.home.loading
+click bridge.nav.claimfile
+expectvisible bridge.claimfile.network
+
+step verify network chip and empty state
+expect bridge.claimfile.network :: !/official/i.test(this.text) && this.text.indexOf("LEZ 0.4") >= 0
+expect bridge.claimfile.check :: this.enabledState === false
+
+step verify inline validation for non-JSON and non-bridge JSON
+set bridge.claimfile.file hello
+expectvisible bridge.claimfile.sourceProblem
+expect bridge.claimfile.check :: this.enabledState === false
+set bridge.claimfile.file {"a":1}
+expectvisible bridge.claimfile.sourceProblem
+expect bridge.claimfile.check :: this.enabledState === false
+
+step verify missing file path refusal
+set bridge.claimfile.file /tmp/does-not-exist-bridge-journey.json
+expectgone bridge.claimfile.sourceProblem
+expect bridge.claimfile.check :: this.enabledState === true
+click bridge.claimfile.check
+expectvisible bridge.claimfile.refusal
+expect bridge.claimfile.refusalTitle :: this.text === "That is not a usable claim file"
+click bridge.claimfile.chooseAnother
+expectgone bridge.claimfile.refusal
+
+step verify wrong-chain refusal (no secret)
+set bridge.claimfile.file {"format":"logos-bridge-claim","version":1,"chainId":1,"vault":"0xAFbDF192434E9888Bb23DAE6f2D15Eea6246eD10","cfgId":"0xc513c0f6a949cd81f7e834d0bcf771fd1e89f7430fa1b713c5aad71e1eb4f7d1","token":"0x0000000000000000000000000000000000000000","denominationIndex":0,"amount":"10000000000000000","logosAccount":"Public/11111111111111111111111111111111","claimKey":"none","commitment":"none"}
+click bridge.claimfile.check
+expectvisible bridge.claimfile.refusal
+expect bridge.claimfile.refusalTitle :: this.text === "This deposit is on another chain"
+click bridge.claimfile.chooseAnother
+expectgone bridge.claimfile.refusal
+
+step verify private-account refusal (no secret)
+set bridge.claimfile.file {"format":"logos-bridge-claim","version":1,"chainId":11155111,"vault":"0xAFbDF192434E9888Bb23DAE6f2D15Eea6246eD10","cfgId":"0xc513c0f6a949cd81f7e834d0bcf771fd1e89f7430fa1b713c5aad71e1eb4f7d1","token":"0x0000000000000000000000000000000000000000","denominationIndex":0,"amount":"10000000000000000","logosAccount":"Private/11111111111111111111111111111111","claimKey":"none","commitment":"none"}
+click bridge.claimfile.check
+expectvisible bridge.claimfile.refusal
+expect bridge.claimfile.refusalTitle :: this.text === "This deposit is for a private account"
+
+step capture Claim a deposit refusal
+shot claimfile

@@ -1,0 +1,19 @@
+# wallet: none
+# FAKE CHAINS. The Names Wallet isn't installed: the app says so where it matters, and what to do.
+timeout 60000
+step the app opens and reads the bridge without a wallet
+eval backend.loadUiModule('lez_bridge_ui')
+expectvisible bridge.nav.deposit
+expect bridge.nav.deposit :: root.registry !== null
+shot home
+step the Deposit page says a wallet is needed before anything is typed
+click bridge.nav.deposit
+wait 2000
+expect bridge.deposit.plan :: root.accountsList.length === 0
+shot deposit
+step Connect ends in a plain answer, not silence
+click bridge.nav.settings
+scrollto bridge.settings.walletConnect
+click bridge.settings.walletConnect
+expect bridge.settings.walletConnect :: !root.walletBusy && (root.walletError !== "" || !!root.walletState.problem)
+shot connect

@@ -1,0 +1,28 @@
+# helper: beside
+# FAKE CHAINS: nothing is set in the config; the proof helper lies in `release-prover/` beside the installed module, as the
+# package ships it. The app finds it by itself, asks whether it fits this bridge, and it makes the payout's proof.
+timeout 60000
+include move-in.inc
+click bridge.nav.settings
+scrollto bridge.settings.helper
+expect bridge.settings.helper :: root.cfg.release_prover.length === 0 && this.v === "On this computer"
+shot settings
+click bridge.nav.move
+click bridge.move.secondary
+set bridge.move.backTo 0x37a46E7334Dd061E0C7E2298247EE9278d0d321F
+click bridge.move.main
+expect bridge.move.card :: root.moveState.step === "backReview" && root.rdmPlan.payout.helper === true && root.moveState.action === "backBurn"
+click bridge.move.main
+expect bridge.move.card :: root.moveState.step === "back"
+fake act/update {}
+fake act/finalize
+click bridge.move.secondary
+expect bridge.move.card :: root.moveState.step === "backWait"
+click bridge.move.secondary
+click bridge.move.backEarly
+wait 1000
+click bridge.move.main
+checkfake state.settled === 1
+fake act/pay
+expect bridge.move.card :: root.moveState.step === "paid"
+checkfake state.exit_secrets > 0 && state.leaks === 0

@@ -1,0 +1,32 @@
+# FAKE CHAINS: the odds are honest when there is nothing to hide among, and are not made up when they can't be read.
+timeout 60000
+step a deposit with nobody else
+eval backend.loadUiModule('lez_bridge_ui')
+expect bridge.move.card :: root.section === "move" && root.moveState.step !== "loading"
+click bridge.move.main
+checkfake state.requests.some(r => r.kind === "access")
+fake act/approve
+expect bridge.move.card :: root.accountsList.length > 0 && root.moveState.step === "amount"
+scrollto bridge.move.main
+fake set {"auto_approve":true}
+click bridge.move.main
+expect bridge.move.main :: root.moveState.step === "send" && root.depRequest !== null
+sendrequest bridge.move.card :: root.depRequest.steps
+fake act/eth_blocks {"count":400}
+fake act/light_client {"age_s":900}
+timeout 90000
+expect bridge.move.card :: root.moveState.step === "waiting"
+showtext bridge.move.odds :: "Nobody else moved this amount in the last 2 days: your claim points at your deposit either way."
+shot nobody
+step Ethereum can't be read after a restart: no number
+fake set {"eth_offline":true}
+reopen
+eval backend.loadUiModule('lez_bridge_ui')
+expect bridge.move.card :: root.section === "move" && root.moveState.step !== "loading"
+wait 6000
+shot offline
+expect bridge.move.card :: (root.deposits === null || root.deposits.deposits.every(function(d) { return d.guess === null || d.guess === undefined }))
+step it can be read again
+fake set {"eth_offline":false}
+expect bridge.move.card :: root.moveState.step === "waiting" && root.deposits.deposits.some(function(d) { return !!d.guess && d.guess.others === 0 })
+shot back

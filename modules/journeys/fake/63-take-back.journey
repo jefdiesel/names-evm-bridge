@@ -1,0 +1,63 @@
+# deployment: {"cfg_id":"0x23f6cb5687b3663a742d31e2e67c6dcc539ee4d35da1aaad357c1954e27033fa"}
+# FAKE CHAINS. A deposit made on the deposit page never arrived, and the bridge is shut down for good. It is taken back on
+# Ethereum with the file that page saved: refused with the reason until the bridge's last update is in, then proved here.
+# The bridge's id is the real one for its five parts, because the proof helper computes it. The proof is a stand-in.
+timeout 60000
+step a deposit from the deposit page, on a bridge that still runs
+fake act/others {"count":3}
+fake act/page_deposit
+fake act/eth_blocks {"count":400}
+eval backend.loadUiModule('lez_bridge_ui')
+expect bridge.move.card :: root.moveState.step !== "loading"
+click bridge.nav.recover
+scrollto bridge.takeback.check
+set bridge.takeback.file /tmp/rfp022-fake-claim.json
+click bridge.takeback.check
+expect bridge.takeback.reason :: root.tbCheck !== null && root.tbCheck.stage === "running" && this.text.indexOf("still running") > 0
+expectgone bridge.takeback.prove
+shot still-running
+step shut down, but the last update is not in yet
+fake act/wind_down {}
+wait 400
+click bridge.takeback.check
+expect bridge.takeback.reason :: root.tbCheck !== null && root.tbCheck.stage === "closing" && this.text.indexOf("stays in the vault") > 0
+expectgone bridge.takeback.prove
+step the last update is in: it can be taken back
+fake act/wind_down {"final":true}
+click bridge.takeback.check
+expect bridge.takeback.reason :: root.tbCheck !== null && root.tbCheck.stage === "ready" && root.tbCheck.helper === true && root.tbCheck.amount_text === "0.01 ETH"
+set bridge.takeback.to 0x37a46E7334Dd061E0C7E2298247EE9278d0d321F
+step a wrong list of claims is refused, and nothing is sent
+set bridge.takeback.state /etc/hosts
+scrollto bridge.takeback.prove
+shot ready
+click bridge.takeback.prove
+expect bridge.takeback.stage.0 :: root.tbList.length === 1 && root.tbList[0].stage === "stopped" && String(root.tbList[0].error).indexOf("final state") > 0
+expect bridge.takeback.file :: root.tbSource === "" && root.tbCheck === null && this.text === ""
+step the right one
+scrollto bridge.takeback.check
+set bridge.takeback.file /tmp/rfp022-fake-claim.json
+click bridge.takeback.check
+expect bridge.takeback.reason :: root.tbCheck !== null && root.tbCheck.stage === "ready"
+set bridge.takeback.state /tmp/rfp022-fake-next-state.bin
+scrollto bridge.takeback.prove
+click bridge.takeback.prove
+expect bridge.takeback.stage.0 :: root.tbList.length === 1 && root.tbList[0].stage === "proved" && root.tbList[0].text.indexOf("No service does this") > 0
+scrollto bridge.takeback.seal.0
+shot proved
+step something that is not a short proof is refused
+set bridge.takeback.seal.0 0x1234
+click bridge.takeback.sealCheck.0
+expect bridge.takeback.item.0 :: String(root.tbSealErrors[root.tbList[0].id]).indexOf("short form") > 0
+step the short proof gives the transaction; paid is what Ethereum says
+set bridge.takeback.seal.0 0x2f34b76207070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707070707
+click bridge.takeback.sealCheck.0
+expect bridge.takeback.item.0 :: root.tbList[0].stage === "sealed" && root.tbList[0].transaction.data.length > 1000
+scrollto bridge.takeback.copyData.0
+click bridge.takeback.copyData.0
+shot ready-to-send
+fake act/reclaimed
+expect bridge.takeback.stage.0 :: root.tbList[0].stage === "paid" && root.tbList[0].paid_to === "0x37a46E7334Dd061E0C7E2298247EE9278d0d321F"
+shot paid
+# No request to any chain or service carried the deposit's secret.
+checkfake state.leaks === 0

@@ -1,0 +1,84 @@
+# LEZ Bridge on Linux: builds the linux-amd64 packages and presses through the app on them, in a real Basecamp 0.4.2.
+# The played journeys talk only to a played chain and wallet inside the runner; the live ones only read public chains.
+# Nothing here signs, sends, releases or holds a secret.
+name: LEZ Bridge Linux
+on:
+  push:
+    branches: [bridge-028-linux]
+permissions:
+  contents: read
+concurrency:
+  group: bridge-linux-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  KIT_COMMIT: 14d952ae4b316b3fca77b802fd0d77111b6a3df2
+  NIXPKGS: github:NixOS/nixpkgs/23bf3288d87fd6d46b0f2ef6e7050b770839f5d6
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: logos-co/setup-nix-cache-action@781f072122f4df6af0e33a7d355ebd20283e019e
+      - name: Screen logic tests
+        run: node modules/lez_bridge_ui/logic.test.mjs | tail -3
+      - name: Build the two packages
+        run: |
+          set -a; . ./build-id.env; set +a
+          mkdir -p "$RUNNER_TEMP/w" "$RUNNER_TEMP/kit"
+          touch "$RUNNER_TEMP/kit/"{bc-run.sh,sway-up.sh,resize.sh,ui.mjs,_env.sh,_env.mjs}
+          cp modules/journeys/kit/journey.mjs "$RUNNER_TEMP/kit/"
+          KIT="$RUNNER_TEMP/kit" WORK="$RUNNER_TEMP/w" bash scripts/run-journeys-linux.sh modules lgx
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lez-bridge-linux-amd64
+          path: ${{ runner.temp }}/w/out/*
+          if-no-files-found: error
+  journeys:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: logos-co/setup-nix-cache-action@781f072122f4df6af0e33a7d355ebd20283e019e
+      - uses: actions/download-artifact@v4
+        with:
+          name: lez-bridge-linux-amd64
+          path: ${{ runner.temp }}/lgx
+      - name: Room on the disk
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc; df -h /
+      - name: The headless kit
+        run: |
+          git clone -q https://github.com/xAlisher/basecamp-headless-kit "$RUNNER_TEMP/kit"
+          git -C "$RUNNER_TEMP/kit" checkout -q "$KIT_COMMIT"
+          cp modules/journeys/kit/journey.mjs "$RUNNER_TEMP/kit/scripts/journey.mjs"
+      - name: Basecamp, the packages and the played wallet
+        run: |
+          export RUNTIME=docker KIT="$RUNNER_TEMP/kit/scripts" WORK="$RUNNER_TEMP/w" LGX_DIR="$RUNNER_TEMP/lgx"
+          export SWAY_FLAKE="$NIXPKGS#sway-unwrapped" WTYPE_FLAKE="$NIXPKGS#wtype"
+          (cd "$LGX_DIR" && sha256sum -c SHA256SUMS)
+          for s in lgx tools setup standin; do bash scripts/run-journeys-linux.sh modules $s; done
+      - name: Journeys, part ${{ matrix.part }}
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          export RUNTIME=docker KIT="$RUNNER_TEMP/kit/scripts" WORK="$RUNNER_TEMP/w"
+          all=$(cd modules/journeys/fake && grep -L -E '^# helper: (real|beside)' *.journey | sed 's/.journey$//')
+          JOURNEYS=$( (echo "$all"; printf '%s\n' live/41-v9 live/42-earlier-bridge live/43-light-client-current) | awk -v p="$PART" 'NR % 3 == p' | paste -sd' ' -)
+          export JOURNEYS; echo "$JOURNEYS"
+          bash scripts/run-journeys-linux.sh modules fake
+      - name: Summary
+        if: always()
+        run: cat "$RUNNER_TEMP"/w/results/latest-fake/SUMMARY.txt >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: journeys-${{ matrix.part }}
+          path: |
+            ${{ runner.temp }}/w/results/
+            ${{ runner.temp }}/w/logs/
+            ${{ runner.temp }}/w/setup/*.png

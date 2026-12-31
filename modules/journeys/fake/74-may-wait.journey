@@ -1,0 +1,25 @@
+# FAKE CHAINS: Ethereum's signers change in 5 h and the light client doesn't know the new ones. Deposits stay open, and before a deposit
+# is planned the pages say that it may wait a day or longer. Once the new ones are known, not a word of it.
+timeout 60000
+fake set {"lc_change_in_s":18000}
+include connect.inc
+click bridge.nav.deposit
+expect bridge.deposit.mayWait :: root.canDeposit === true && root.registry.attestation.signers_change_in_s > 17000 && root.registry.attestation.signers_change_in_s <= 18060
+showtext bridge.deposit.mayWait :: Logic.mayWaitText(root.registry)
+fittext bridge.deposit.mayWait :: Logic.mayWaitText(root.registry)
+shot deposit
+click bridge.nav.move
+expectvisible bridge.move.mayWait
+shot move
+step the new ones are known
+fake set {"lc_change_in_s":0}
+click bridge.nav.registry
+wait 2500
+click bridge.registry.refresh
+expect bridge.registry.refresh :: root.registry.attestation.signers_change_in_s === null && root.canDeposit === true
+click bridge.nav.deposit
+expectgone bridge.deposit.mayWait
+expectvisible bridge.deposit.plan
+click bridge.nav.move
+expectgone bridge.move.mayWait
+shot known

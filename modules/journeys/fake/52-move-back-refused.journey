@@ -1,0 +1,55 @@
+# helper: none
+# FAKE CHAINS: the way back on the one screen when the burn doesn't happen: refused in the wallet, no LEZ for the fee, and the
+# app closed in between. The amount and the address stay, and nothing is ever sent twice.
+timeout 60000
+include move-in.inc
+step refused in the wallet
+fake set {"auto_approve":false}
+click bridge.move.secondary
+set bridge.move.backTo 0x37a46E7334Dd061E0C7E2298247EE9278d0d321F
+click bridge.move.main
+# The wallet asks for this send-back's key first.
+expect bridge.move.card :: root.moveState.step === "approve" && root.moveState.progress.done === 0
+fake act/approve
+expect bridge.move.card :: root.moveState.step === "backReview"
+scrollto bridge.move.backConfirm
+click bridge.move.backConfirm
+click bridge.move.main
+expect bridge.move.card :: root.moveState.step === "backJob" && root.moveState.action === "cancel"
+shot approve
+fake act/reject
+expect bridge.move.card :: root.moveState.title === "Not sent back" && root.moveState.action === "backRetry"
+shot refused
+step the app is closed; the address is still there after Try again
+reopen
+eval backend.loadUiModule('lez_bridge_ui')
+expect bridge.move.card :: root.section === "move" && root.moveState.step !== "loading"
+shot reopened
+expect bridge.move.card :: root.exitsList.every(function(e) { return e.stage !== "burned" })
+click bridge.move.secondary
+expect bridge.move.card :: root.moveState.step === "backAmount"
+set bridge.move.backTo 0x37a46E7334Dd061E0C7E2298247EE9278d0d321F
+step the account has no LEZ for the fee
+fake set {"auto_approve":true,"wallet":"no_lez"}
+click bridge.move.main
+expect bridge.move.card :: root.moveState.step === "backReview"
+expect bridge.move.card :: root.rdmConfirm === false && root.moveState.action === ""
+scrollto bridge.move.backConfirm
+click bridge.move.backConfirm
+click bridge.move.main
+expect bridge.move.card :: root.moveState.title === "Could not send back" && root.moveState.text.indexOf("not have enough LEZ") > 0
+shot no-lez
+step with LEZ it goes, from the same amount and address
+fake set {"wallet":"ready"}
+click bridge.move.main
+expect bridge.move.card :: root.moveState.step === "backAmount" && root.rdmTo === "0x37a46E7334Dd061E0C7E2298247EE9278d0d321F" && root.moveState.action === "backPlan"
+shot again
+click bridge.move.main
+expect bridge.move.card :: root.moveState.step === "backReview"
+scrollto bridge.move.backConfirm
+click bridge.move.backConfirm
+click bridge.move.main
+expect bridge.move.card :: root.moveState.step === "back" && root.moveState.progress.done === 2
+# One burn landed: neither refusal sent anything (exits only counts it after the daily update).
+checkfake state.burns === 1 && state.exits === 0
+shot sent

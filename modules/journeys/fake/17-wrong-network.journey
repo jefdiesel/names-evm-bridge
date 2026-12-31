@@ -1,0 +1,14 @@
+# FAKE CHAINS. The app reaches a LEZ network the bridge isn't on (another one, or a reset one): said before a deposit.
+timeout 120000
+step the network has no such bridge
+fake set {"wrong_network":true}
+eval backend.loadUiModule('lez_bridge_ui')
+expectvisible bridge.nav.deposit
+click bridge.nav.deposit
+expect bridge.deposit.plan :: root.registry !== null && root.canDeposit === false && root.depositsOpen.code === "no_bridge"
+expectvisible bridge.deposit.notOpen
+shot no-bridge
+step on the right network it opens
+fake set {"wrong_network":false}
+click bridge.deposit.notOpen.action
+expect bridge.deposit.plan :: root.canDeposit === true

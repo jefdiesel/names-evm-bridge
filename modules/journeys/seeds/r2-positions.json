@@ -1,0 +1,55 @@
+{
+ "deposits": [
+  {
+   "id": "dep-a50e0f44940e",
+   "eth_token": "0x0000000000000000000000000000000000000000",
+   "symbol": "ETH",
+   "denom_index": 0,
+   "denom": "10000000000000000",
+   "account": "2if1EJVcZwFT3oXxF4uewB2mk2XDXpmCWwTtBwUQ6HUC",
+   "account_kind": "public",
+   "commitment": "0xa50e0f44940eca30735460fa9b657d6ab948fc422b29b1293be0f7e5d6b7ad2e",
+   "secret": "",
+   "created": 1797779701375,
+   "source": "journey-seed-v2-public",
+   "claimed": false,
+   "deployment": "sepolia-demo-v2",
+   "vault": "0x8C8b2664De28e5287158db4DB65D448638871b74",
+   "chain_id": 11155111
+  },
+  {
+   "id": "dep-5e5e5e5e5e5e",
+   "eth_token": "0x0000000000000000000000000000000000000000",
+   "symbol": "ETH",
+   "denom_index": 0,
+   "denom": "10000000000000000",
+   "account": "2if1EJVcZwFT3oXxF4uewB2mk2XDXpmCWwTtBwUQ6HUC",
+   "account_kind": "public",
+   "commitment": "0x5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+   "secret": "",
+   "created": 1797779701375,
+   "source": "journey-seed-v4-not-on-chain",
+   "claimed": false,
+   "deployment": "bridge-test-network-v4",
+   "vault": "0xC2c6A059eAB928966B24FA5549d441A3B17B54Ed",
+   "chain_id": 11155111
+  },
+  {
+   "id": "dep-dbba6fdb4a01",
+   "eth_token": "0x0000000000000000000000000000000000000000",
+   "symbol": "ETH",
+   "denom_index": 0,
+   "denom": "10000000000000000",
+   "account": "2if1EJVcZwFT3oXxF4uewB2mk2XDXpmCWwTtBwUQ6HUC",
+   "account_kind": "public",
+   "commitment": "0xdbba6fdb4a01c38c6304e445b132608727b4a4d8a75877d2c2d37986c529d4a2",
+   "secret": "",
+   "created": 1797779701375,
+   "source": "journey-seed-v5-public",
+   "claimed": false,
+   "deployment": "bridge-test-network-v5",
+   "vault": "0xAFbDF192434E9888Bb23DAE6f2D15Eea6246eD10",
+   "chain_id": 11155111
+  }
+ ]
+}

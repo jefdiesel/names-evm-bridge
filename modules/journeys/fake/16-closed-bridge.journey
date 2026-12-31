@@ -1,0 +1,18 @@
+# deployment: {"closed":"it moved to a new address on 27 December 2026."}
+# FAKE CHAINS. A retired bridge: said at once, and nothing can be sent to it.
+timeout 60000
+step a retired bridge says so
+eval backend.loadUiModule('lez_bridge_ui')
+expectvisible bridge.nav.deposit
+expect bridge.move.title :: this.text === "This bridge is closed"
+expect bridge.move.card :: root.moveState.action === "" && root.moveState.text.indexOf("Why: it moved to a new address on 27 December 2026.") === 0 && root.moveState.text.indexOf("Do not send") > 0
+expect bridge.sidebar.dataMode :: this.text.indexOf("Test data") === 0
+shot move
+click bridge.nav.home
+expectvisible bridge.home.notOpen
+expect bridge.home.notOpen :: root.depositsOpen.code === "closed"
+shot home
+click bridge.nav.deposit
+expectvisible bridge.deposit.notOpen
+expect bridge.deposit.plan :: root.canDeposit === false
+shot deposit

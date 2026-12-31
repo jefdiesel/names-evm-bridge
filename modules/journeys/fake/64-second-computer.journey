@@ -1,0 +1,51 @@
+# FAKE CHAINS: the wallet restored on a second computer, on the same chain: the bridge app there has nothing on its disk. A
+# deposit number the chain has seen is never handed out again; one only shown on the first computer is, and the vault takes it once.
+timeout 60000
+include connect.inc
+fake set {"auto_approve":true}
+step the first computer pays number 0, and shows number 1 without paying it
+click bridge.nav.deposit
+expect bridge.deposit.plan :: root.canDeposit === true
+set bridge.deposit.amount 0.01
+scrollto bridge.deposit.plan
+click bridge.deposit.plan
+expectvisible bridge.deposit.planCard
+scrollto bridge.deposit.pieceBtn.0
+click bridge.deposit.pieceBtn.0
+expect bridge.deposit.requestCard :: root.depRequest !== null && root.depRequest.derivation.index === 0
+sendrequest bridge.deposit.requestCard :: root.depRequest.steps
+checkfake state.mine === 1
+scrollto bridge.deposit.plan
+click bridge.deposit.plan
+expect bridge.deposit.planCard :: root.depPlan !== null && root.depRequest === null
+scrollto bridge.deposit.pieceBtn.0
+click bridge.deposit.pieceBtn.0
+expect bridge.deposit.requestCard :: root.depRequest !== null && root.depRequest.derivation.index === 1
+step the second computer: nothing on disk, the same wallet and chain; it goes on after the paid number
+newcomputer
+eval backend.loadUiModule('lez_bridge_ui')
+expect bridge.nav.settings :: root.cfg !== null && root.deposits !== null && root.deposits.deposits.length === 0
+click bridge.nav.settings
+scrollto bridge.settings.walletConnect
+click bridge.settings.walletConnect
+click bridge.nav.deposit
+expect bridge.deposit.plan :: root.canDeposit === true
+set bridge.deposit.amount 0.01
+scrollto bridge.deposit.plan
+click bridge.deposit.plan
+expectvisible bridge.deposit.planCard
+scrollto bridge.deposit.pieceBtn.0
+click bridge.deposit.pieceBtn.0
+expect bridge.deposit.requestCard :: root.depRequest !== null && root.depRequest.derivation.index === 1
+shot same-number
+step paid from both: the vault takes one and refuses the other, and the next number is new
+sendrequest bridge.deposit.requestCard :: root.depRequest.steps
+refusedrequest CommitmentUsed bridge.deposit.requestCard :: root.depRequest.steps
+checkfake state.mine === 2
+scrollto bridge.deposit.plan
+click bridge.deposit.plan
+expect bridge.deposit.planCard :: root.depPlan !== null && root.depRequest === null
+scrollto bridge.deposit.pieceBtn.0
+click bridge.deposit.pieceBtn.0
+expect bridge.deposit.requestCard :: root.depRequest !== null && root.depRequest.derivation.index === 2
+shot next-number

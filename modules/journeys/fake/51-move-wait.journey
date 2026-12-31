@@ -1,0 +1,34 @@
+# EXPERIMENT, FAKE CHAINS: the one-screen version, no short cut: the random wait is waited out and "Receive" pressed.
+# `waitover` ends the wait stored in this run's own throwaway profile while the app is closed.
+timeout 60000
+step connect, choose, send
+eval backend.loadUiModule('lez_bridge_ui')
+expect bridge.move.card :: root.section === "move" && root.moveState.step !== "loading"
+click bridge.move.main
+checkfake state.requests.some(r => r.kind === "access")
+fake act/others {"count":4}
+fake act/approve
+expect bridge.move.main :: root.accountsList.length > 0
+click bridge.move.main
+checkfake state.requests.some(r => r.kind === "secret")
+fake act/approve
+expect bridge.move.main :: root.moveState.step === "send" && root.depRequest !== null
+sendrequest bridge.move.card :: root.depRequest.steps
+fake act/eth_blocks {"count":400}
+fake act/light_client {"age_s":900}
+timeout 90000
+expect bridge.move.card :: root.moveState.step === "waiting"
+step the wait is over; the app was closed meanwhile
+waitover
+eval backend.loadUiModule('lez_bridge_ui')
+expect bridge.move.card :: root.moveState.step === "claim"
+shot receive
+fake set {"auto_approve":true}
+click bridge.move.main
+wait 3000
+fake act/approve
+shot pressed
+expect bridge.move.card :: ["claim","approve","proving","sent","done"].indexOf(root.moveState.step) >= 0
+shot claiming
+expect bridge.move.card :: root.moveState.step === "done"
+shot done

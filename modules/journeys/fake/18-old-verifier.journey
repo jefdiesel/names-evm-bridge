@@ -1,0 +1,10 @@
+# FAKE CHAINS. The vault's proof checker is a release that accepts forged proofs: no deposit, said on the first screens.
+timeout 120000
+step the vault checks proofs with RISC Zero 3.1.0
+fake set {"verifier_version":"3.1.0"}
+eval backend.loadUiModule('lez_bridge_ui')
+expectvisible bridge.nav.deposit
+click bridge.nav.deposit
+expect bridge.deposit.plan :: root.registry !== null && root.canDeposit === false && root.depositsOpen.code === "old_verifier"
+expectvisible bridge.deposit.notOpen
+shot refused

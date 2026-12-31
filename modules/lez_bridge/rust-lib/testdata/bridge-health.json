@@ -1,0 +1,482 @@
+{
+ "_": "One rule set for 'may a deposit be made now', shared by web/deposit/src/lib/health.js, deploy/bridge-health.py and the app. A state is `healthy` with `set` applied (dotted path to value; {\"missing\":true} removes the field). Only ok:true may show ready.",
+ "limits": {
+  "verifier_versions_ok": [
+   "3.2.0"
+  ],
+  "max_anchor_age_seconds": 28800,
+  "max_anchor_ahead_seconds": 300
+ },
+ "healthy": {
+  "closed": null,
+  "now": 1798349808,
+  "verifier": {
+   "version": "3.2.0"
+  },
+  "gate": {
+   "halted": false,
+   "usable": true,
+   "dead": false,
+   "disputed": false
+  },
+  "vault": {
+   "cfg_id": "0xd32b34bb2e7067bac9f1c8c8eb1633d4756a13885b5e96f6e31c2d17f5a5d1a6",
+   "deposits_frozen": false,
+   "token_frozen": false
+  },
+  "lez": {
+   "cfg_id": "0xd32b34bb2e7067bac9f1c8c8eb1633d4756a13885b5e96f6e31c2d17f5a5d1a6",
+   "mint_frozen": false,
+   "wound_down": false,
+   "root_source": "attest",
+   "attest_instance": "0xf55aff0b2e22008dced7f4b1953fe6fd124f39a63d25005556292f929fc32b25",
+   "token_registered": true,
+   "token_mint_frozen": false
+  },
+  "light_client": {
+   "instance": "0xf55aff0b2e22008dced7f4b1953fe6fd124f39a63d25005556292f929fc32b25",
+   "anchor_time": 1798346208
+  }
+ },
+ "cases": [
+  {
+   "name": "healthy",
+   "set": {},
+   "ok": true,
+   "code": "ok"
+  },
+  {
+   "name": "anchor exactly 8 h old",
+   "set": {
+    "light_client.anchor_time": 1798321008
+   },
+   "ok": true,
+   "code": "ok"
+  },
+  {
+   "name": "marked closed",
+   "set": {
+    "closed": "switched off"
+   },
+   "ok": false,
+   "code": "closed"
+  },
+  {
+   "name": "LEZ unreachable",
+   "set": {
+    "lez": null,
+    "light_client": null
+   },
+   "ok": false,
+   "code": "lez-unreachable"
+  },
+  {
+   "name": "anchor 9 h old",
+   "set": {
+    "light_client.anchor_time": 1798317408
+   },
+   "ok": false,
+   "code": "light-client-old"
+  },
+  {
+   "name": "anchor 8 h and 1 s old",
+   "set": {
+    "light_client.anchor_time": 1798321007
+   },
+   "ok": false,
+   "code": "light-client-old"
+  },
+  {
+   "name": "anchor from the future (a stale Ethereum answer)",
+   "set": {
+    "light_client.anchor_time": 1798350109
+   },
+   "ok": false,
+   "code": "unknown"
+  },
+  {
+   "name": "mint frozen",
+   "set": {
+    "lez.mint_frozen": true
+   },
+   "ok": false,
+   "code": "mint-frozen"
+  },
+  {
+   "name": "this token's mint frozen",
+   "set": {
+    "lez.token_mint_frozen": true
+   },
+   "ok": false,
+   "code": "mint-frozen"
+  },
+  {
+   "name": "verifier 3.1.0",
+   "set": {
+    "verifier.version": "3.1.0"
+   },
+   "ok": false,
+   "code": "verifier-unsafe"
+  },
+  {
+   "name": "verifier 3.0.1",
+   "set": {
+    "verifier.version": "3.0.1"
+   },
+   "ok": false,
+   "code": "verifier-unsafe"
+  },
+  {
+   "name": "verifier version never heard of",
+   "set": {
+    "verifier.version": "9.9.9"
+   },
+   "ok": false,
+   "code": "verifier-unsafe"
+  },
+  {
+   "name": "gate halted",
+   "set": {
+    "gate.halted": true
+   },
+   "ok": false,
+   "code": "gate-stopped"
+  },
+  {
+   "name": "gate dead",
+   "set": {
+    "gate.dead": true
+   },
+   "ok": false,
+   "code": "gate-stopped"
+  },
+  {
+   "name": "gate not usable",
+   "set": {
+    "gate.usable": false
+   },
+   "ok": false,
+   "code": "gate-stopped"
+  },
+  {
+   "name": "gate disputed",
+   "set": {
+    "gate.disputed": true
+   },
+   "ok": false,
+   "code": "gate-stopped"
+  },
+  {
+   "name": "vault deposits frozen",
+   "set": {
+    "vault.deposits_frozen": true
+   },
+   "ok": false,
+   "code": "deposits-frozen"
+  },
+  {
+   "name": "token deposits frozen",
+   "set": {
+    "vault.token_frozen": true
+   },
+   "ok": false,
+   "code": "deposits-frozen"
+  },
+  {
+   "name": "bridge wound down",
+   "set": {
+    "lez.wound_down": true
+   },
+   "ok": false,
+   "code": "wound-down"
+  },
+  {
+   "name": "LEZ side belongs to another vault",
+   "set": {
+    "lez.cfg_id": "0x1111111111111111111111111111111111111111111111111111111111111111"
+   },
+   "ok": false,
+   "code": "wrong-bridge"
+  },
+  {
+   "name": "light client of another instance",
+   "set": {
+    "light_client.instance": "0x2222222222222222222222222222222222222222222222222222222222222222"
+   },
+   "ok": false,
+   "code": "wrong-bridge"
+  },
+  {
+   "name": "token unknown on LEZ",
+   "set": {
+    "lez.token_registered": false
+   },
+   "ok": false,
+   "code": "wrong-bridge"
+  },
+  {
+   "name": "roots from the stand-in attestor",
+   "set": {
+    "lez.root_source": "stand-in"
+   },
+   "ok": false,
+   "code": "wrong-bridge"
+  },
+  {
+   "name": "no status at all",
+   "set": {
+    "": {
+     "missing": true
+    }
+   },
+   "ok": false,
+   "code": "unknown"
+  },
+  {
+   "name": "now missing",
+   "set": {
+    "now": {
+     "missing": true
+    }
+   },
+   "ok": false,
+   "code": "unknown"
+  },
+  {
+   "name": "verifier missing",
+   "set": {
+    "verifier": {
+     "missing": true
+    }
+   },
+   "ok": false,
+   "code": "unknown"
+  },
+  {
+   "name": "gate missing",
+   "set": {
+    "gate": {
+     "missing": true
+    }
+   },
+   "ok": false,
+   "code": "unknown"
+  },
+  {
+   "name": "vault missing",
+   "set": {
+    "vault": {
+     "missing": true
+    }
+   },
+   "ok": false,
+   "code": "unknown"
+  },
+  {
+   "name": "verifier.version missing",
+   "set": {
+    "verifier.version": {
+     "missing": true
+    }
+   },
+   "ok": false,
+   "code": "unknown"
+  },
+  {
+   "name": "gate.halted missing",
+   "set": {
+    "gate.halted": {
+     "missing": true
+    }
+   },
+   "ok": false,
+   "code": "unknown"
+  },
+  {
+   "name": "gate.usable missing",
+   "set": {
+    "gate.usable": {
+     "missing": true
+    }
+   },
+   "ok": false,
+   "code": "unknown"
+  },
+  {
+   "name": "gate.dead missing",
+   "set": {
+    "gate.dead": {
+     "missing": true
+    }
+   },
+   "ok": false,
+   "code": "unknown"
+  },
+  {
+   "name": "gate.disputed missing",
+   "set": {
+    "gate.disputed": {
+     "missing": true
+    }
+   },
+   "ok": false,
+   "code": "unknown"
+  },
+  {
+   "name": "vault.cfg_id missing",
+   "set": {
+    "vault.cfg_id": {
+     "missing": true
+    }
+   },
+   "ok": false,
+   "code": "unknown"
+  },
+  {
+   "name": "vault.deposits_frozen missing",
+   "set": {
+    "vault.deposits_frozen": {
+     "missing": true
+    }
+   },
+   "ok": false,
+   "code": "unknown"
+  },
+  {
+   "name": "vault.token_frozen missing",
+   "set": {
+    "vault.token_frozen": {
+     "missing": true
+    }
+   },
+   "ok": false,
+   "code": "unknown"
+  },
+  {
+   "name": "lez.cfg_id missing",
+   "set": {
+    "lez.cfg_id": {
+     "missing": true
+    }
+   },
+   "ok": false,
+   "code": "unknown"
+  },
+  {
+   "name": "lez.mint_frozen missing",
+   "set": {
+    "lez.mint_frozen": {
+     "missing": true
+    }
+   },
+   "ok": false,
+   "code": "unknown"
+  },
+  {
+   "name": "lez.wound_down missing",
+   "set": {
+    "lez.wound_down": {
+     "missing": true
+    }
+   },
+   "ok": false,
+   "code": "unknown"
+  },
+  {
+   "name": "lez.root_source missing",
+   "set": {
+    "lez.root_source": {
+     "missing": true
+    }
+   },
+   "ok": false,
+   "code": "unknown"
+  },
+  {
+   "name": "lez.attest_instance missing",
+   "set": {
+    "lez.attest_instance": {
+     "missing": true
+    }
+   },
+   "ok": false,
+   "code": "unknown"
+  },
+  {
+   "name": "lez.token_registered missing",
+   "set": {
+    "lez.token_registered": {
+     "missing": true
+    }
+   },
+   "ok": false,
+   "code": "unknown"
+  },
+  {
+   "name": "lez.token_mint_frozen missing",
+   "set": {
+    "lez.token_mint_frozen": {
+     "missing": true
+    }
+   },
+   "ok": false,
+   "code": "unknown"
+  },
+  {
+   "name": "light_client.instance missing",
+   "set": {
+    "light_client.instance": {
+     "missing": true
+    }
+   },
+   "ok": false,
+   "code": "unknown"
+  },
+  {
+   "name": "light_client.anchor_time missing",
+   "set": {
+    "light_client.anchor_time": {
+     "missing": true
+    }
+   },
+   "ok": false,
+   "code": "unknown"
+  },
+  {
+   "name": "lez missing",
+   "set": {
+    "lez": {
+     "missing": true
+    }
+   },
+   "ok": false,
+   "code": "lez-unreachable"
+  },
+  {
+   "name": "light client missing",
+   "set": {
+    "light_client": {
+     "missing": true
+    }
+   },
+   "ok": false,
+   "code": "lez-unreachable"
+  },
+  {
+   "name": "a flag that is text, not true or false",
+   "set": {
+    "gate.halted": "false"
+   },
+   "ok": false,
+   "code": "unknown"
+  },
+  {
+   "name": "anchor time that is not a number",
+   "set": {
+    "light_client.anchor_time": "now"
+   },
+   "ok": false,
+   "code": "unknown"
+  }
+ ]
+}

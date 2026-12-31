@@ -1,0 +1,47 @@
+# FAKE CHAINS: a person with no LEZ at all, on a bridge that pays no fees itself. The bridge's relay pays the claim.
+# Played: both chains, the relay, and a Names Wallet that can hand a proven claim over (no released wallet can yet).
+timeout 60000
+fake set {"sponsor":"0","relay_private":true,"wallet_relay":true,"wallet":"no_lez","relay_busy":1}
+step in, up to the wait
+eval backend.loadUiModule('lez_bridge_ui')
+expect bridge.move.card :: root.section === "move" && root.moveState.step !== "loading"
+click bridge.move.main
+checkfake state.requests.some(r => r.kind === "access")
+fake act/others {"count":4}
+fake act/approve
+expect bridge.move.card :: root.accountsList.length > 0 && root.moveState.step === "amount"
+scrollto bridge.move.main
+fake set {"auto_approve":true}
+click bridge.move.main
+expect bridge.move.main :: root.moveState.step === "send" && root.depRequest !== null
+sendrequest bridge.move.card :: root.depRequest.steps
+fake act/eth_blocks {"count":400}
+fake act/light_client {"age_s":900}
+timeout 90000
+expect bridge.move.card :: root.moveState.step === "waiting"
+step claimed from the own account: it holds no LEZ, and the way out is offered
+waitover
+eval backend.loadUiModule('lez_bridge_ui')
+expect bridge.move.card :: root.moveState.step === "claim"
+click bridge.move.main
+# The wallet's own request from the start: list the bridged tokens.
+wait 2000
+fake act/approve
+# It stops for the choice: nothing is proposed before the person says who pays.
+expectvisible bridge.move.relay
+checkfake state.requests.every(r => r.kind !== "call")
+shot who-pays
+click bridge.move.main
+expect bridge.move.card :: root.job !== null && root.job.state === "failed" && root.moveErrorText !== ""
+expectvisible bridge.move.relay
+shot no-lez
+step the relay pays; it is busy once, and gets the same proof again
+click bridge.move.relay
+expect bridge.move.card :: root.claimRelay === true
+shot relay-chosen
+click bridge.move.errorRetry
+expect bridge.move.card :: root.job !== null && root.job.relayed === true
+shot handed-over
+expect bridge.move.card :: root.moveState.step === "done"
+shot done
+checkfake state.requests.filter(r => r.kind === "call").length === 2

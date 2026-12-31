@@ -1,0 +1,29 @@
+# real chains: built-in
+# REAL, READ-ONLY: Sepolia and the public Logos testnet, v9's vault. Nothing is signed or sent; no wallet is asked.
+# No bridge is set up: this is what a fresh install opens. Deposits are open exactly while the light client keeps up, and otherwise the reason is said
+# (from 30 December 2026 it had lost track of Ethereum). There is no payout service, and that is said.
+timeout 120000
+step the app reads both real chains
+eval backend.loadUiModule('lez_bridge_ui')
+expectvisible bridge.nav.deposit
+expect bridge.nav.home :: root.registry !== null && root.registry.attestation !== undefined && root.registry.attestation.anchor_block > 12400000
+expect bridge.nav.home :: root.registry.vault.cfg_id === root.registry.lez.cfg_id
+expect bridge.nav.home :: root.cfg.deployment.vault.toLowerCase() === "0xdb1f55f3af19b6d87942bf3feb14577d4d0f04dc" && root.registry.vault.min_release_delay_s === 3600 && root.registry.vault.committee_gate.contest_window_s === 86400
+expect bridge.move.card :: root.registry.payout_service.here === false && root.moveState.step === (root.canDeposit ? "connect" : "closed")
+shot overview
+click bridge.nav.home
+expectvisible bridge.nav.home
+shot home
+step deposits are open or the reason is said, with what a person should know first; nothing is asked for
+click bridge.nav.deposit
+expect bridge.nav.deposit :: root.canDeposit === (root.registry.attestation.pace === "ok") && root.canDeposit === root.depositsOpen.ok
+expect bridge.nav.deposit :: root.canDeposit || ({ late: "light_client_stale", stopped: "light_client_stopped" })[root.registry.attestation.pace] === root.depositsOpen.code
+expect bridge.nav.deposit :: Logic.noWayBackText(root.registry).length > 20
+expect bridge.nav.deposit :: root.tokens[root.depToken].symbol === "ETH" && root.depAmount === "0.01"
+shot open
+step the registry shows what was read
+click bridge.nav.registry
+expectvisible bridge.registry.refresh
+click bridge.registry.refresh
+expect bridge.registry.refresh :: root.registryLoading === false && root.registry !== null
+shot registry

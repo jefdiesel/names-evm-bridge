@@ -1,0 +1,219 @@
+# deployment: {"cfg_id":"0x23f6cb5687b3663a742d31e2e67c6dcc539ee4d35da1aaad357c1954e27033fa"}
+# FAKE CHAINS. A claim file from the deposit page that was cut, emptied, swapped, edited or lost: Claim a deposit and Take
+# it back both say what is wrong with it, and neither shows or sends anything of it.
+timeout 45000
+fake act/others {"count":3}
+fake act/page_deposit
+fake act/eth_blocks {"count":400}
+fake act/light_client {"age_s":900}
+eval backend.loadUiModule('lez_bridge_ui')
+expect bridge.move.card :: root.moveState.step !== "loading"
+step cut
+fake act/damage_file {"how":"cut"}
+click bridge.nav.claimfile
+set bridge.claimfile.file x
+set bridge.claimfile.file /tmp/rfp022-fake-claim.json.bad
+wait 300
+click bridge.claimfile.check
+expect bridge.claimfile.refusalMessage :: this.text.indexOf("not a claim file") >= 0
+click bridge.claimfile.chooseAnother
+click bridge.nav.recover
+scrollto bridge.takeback.check
+set bridge.takeback.file x
+set bridge.takeback.file /tmp/rfp022-fake-claim.json.bad
+click bridge.takeback.check
+expect bridge.nav.recover :: (root.tbError || (root.tbCheck ? root.tbCheck.reason : "")).indexOf("not a claim file") >= 0
+step empty
+fake act/damage_file {"how":"empty"}
+click bridge.nav.claimfile
+set bridge.claimfile.file x
+set bridge.claimfile.file /tmp/rfp022-fake-claim.json.bad
+wait 300
+click bridge.claimfile.check
+expect bridge.claimfile.refusalMessage :: this.text.indexOf("not a claim file") >= 0
+click bridge.claimfile.chooseAnother
+click bridge.nav.recover
+scrollto bridge.takeback.check
+set bridge.takeback.file x
+set bridge.takeback.file /tmp/rfp022-fake-claim.json.bad
+click bridge.takeback.check
+expect bridge.nav.recover :: (root.tbError || (root.tbCheck ? root.tbCheck.reason : "")).indexOf("not a claim file") >= 0
+step binary
+fake act/damage_file {"how":"binary"}
+click bridge.nav.claimfile
+set bridge.claimfile.file x
+set bridge.claimfile.file /tmp/rfp022-fake-claim.json.bad
+wait 300
+click bridge.claimfile.check
+expect bridge.claimfile.refusalMessage :: this.text.indexOf("can't be read") >= 0
+click bridge.claimfile.chooseAnother
+click bridge.nav.recover
+scrollto bridge.takeback.check
+set bridge.takeback.file x
+set bridge.takeback.file /tmp/rfp022-fake-claim.json.bad
+click bridge.takeback.check
+expect bridge.nav.recover :: (root.tbError || (root.tbCheck ? root.tbCheck.reason : "")).indexOf("can't be read") >= 0
+step page
+fake act/damage_file {"how":"page"}
+click bridge.nav.claimfile
+set bridge.claimfile.file x
+set bridge.claimfile.file /tmp/rfp022-fake-claim.json.bad
+wait 300
+click bridge.claimfile.check
+expect bridge.claimfile.refusalMessage :: this.text.indexOf("not a claim file") >= 0
+click bridge.claimfile.chooseAnother
+click bridge.nav.recover
+scrollto bridge.takeback.check
+set bridge.takeback.file x
+set bridge.takeback.file /tmp/rfp022-fake-claim.json.bad
+click bridge.takeback.check
+expect bridge.nav.recover :: (root.tbError || (root.tbCheck ? root.tbCheck.reason : "")).indexOf("not a claim file") >= 0
+step no_secret
+fake act/damage_file {"how":"no_secret"}
+click bridge.nav.claimfile
+set bridge.claimfile.file x
+set bridge.claimfile.file /tmp/rfp022-fake-claim.json.bad
+wait 300
+click bridge.claimfile.check
+expect bridge.claimfile.refusalMessage :: this.text.indexOf("has no claimKey") >= 0
+click bridge.claimfile.chooseAnother
+click bridge.nav.recover
+scrollto bridge.takeback.check
+set bridge.takeback.file x
+set bridge.takeback.file /tmp/rfp022-fake-claim.json.bad
+click bridge.takeback.check
+expect bridge.nav.recover :: (root.tbError || (root.tbCheck ? root.tbCheck.reason : "")).indexOf("has no claimKey") >= 0
+step secret
+fake act/damage_file {"how":"secret"}
+click bridge.nav.claimfile
+set bridge.claimfile.file x
+set bridge.claimfile.file /tmp/rfp022-fake-claim.json.bad
+wait 300
+click bridge.claimfile.check
+expect bridge.claimfile.refusalMessage :: this.text.indexOf("private account") >= 0
+click bridge.claimfile.chooseAnother
+click bridge.nav.recover
+scrollto bridge.takeback.check
+set bridge.takeback.file x
+set bridge.takeback.file /tmp/rfp022-fake-claim.json.bad
+click bridge.takeback.check
+expect bridge.nav.recover :: (root.tbError || (root.tbCheck ? root.tbCheck.reason : "")).indexOf("does not follow from its masterSecret: the file is damaged") >= 0
+step amount
+fake act/damage_file {"how":"amount"}
+click bridge.nav.claimfile
+set bridge.claimfile.file x
+set bridge.claimfile.file /tmp/rfp022-fake-claim.json.bad
+wait 300
+click bridge.claimfile.check
+expect bridge.claimfile.refusalMessage :: this.text.indexOf("private account") >= 0
+click bridge.claimfile.chooseAnother
+click bridge.nav.recover
+scrollto bridge.takeback.check
+set bridge.takeback.file x
+set bridge.takeback.file /tmp/rfp022-fake-claim.json.bad
+click bridge.takeback.check
+expect bridge.nav.recover :: (root.tbError || (root.tbCheck ? root.tbCheck.reason : "")).indexOf("the file is damaged") >= 0
+step vault
+fake act/damage_file {"how":"vault"}
+click bridge.nav.claimfile
+set bridge.claimfile.file x
+set bridge.claimfile.file /tmp/rfp022-fake-claim.json.bad
+wait 300
+click bridge.claimfile.check
+expect bridge.claimfile.refusalMessage :: this.text.indexOf("went to another vault") >= 0
+click bridge.claimfile.chooseAnother
+click bridge.nav.recover
+scrollto bridge.takeback.check
+set bridge.takeback.file x
+set bridge.takeback.file /tmp/rfp022-fake-claim.json.bad
+click bridge.takeback.check
+expect bridge.nav.recover :: (root.tbError || (root.tbCheck ? root.tbCheck.reason : "")).indexOf("went to another vault") >= 0
+step newer
+fake act/damage_file {"how":"newer"}
+click bridge.nav.claimfile
+set bridge.claimfile.file x
+set bridge.claimfile.file /tmp/rfp022-fake-claim.json.bad
+wait 300
+click bridge.claimfile.check
+expect bridge.claimfile.refusalMessage :: this.text.indexOf("unknown format or version") >= 0
+click bridge.claimfile.chooseAnother
+click bridge.nav.recover
+scrollto bridge.takeback.check
+set bridge.takeback.file x
+set bridge.takeback.file /tmp/rfp022-fake-claim.json.bad
+click bridge.takeback.check
+expect bridge.nav.recover :: (root.tbError || (root.tbCheck ? root.tbCheck.reason : "")).indexOf("unknown format or version") >= 0
+step big
+fake act/damage_file {"how":"big"}
+click bridge.nav.claimfile
+set bridge.claimfile.file x
+set bridge.claimfile.file /tmp/rfp022-fake-claim.json.bad
+wait 300
+click bridge.claimfile.check
+expect bridge.claimfile.refusalMessage :: this.text.indexOf("too large") >= 0
+click bridge.claimfile.chooseAnother
+click bridge.nav.recover
+scrollto bridge.takeback.check
+set bridge.takeback.file x
+set bridge.takeback.file /tmp/rfp022-fake-claim.json.bad
+click bridge.takeback.check
+expect bridge.nav.recover :: (root.tbError || (root.tbCheck ? root.tbCheck.reason : "")).indexOf("too large") >= 0
+step marked
+fake act/damage_file {"how":"marked"}
+click bridge.nav.claimfile
+set bridge.claimfile.file x
+set bridge.claimfile.file /tmp/rfp022-fake-claim.json.bad
+wait 300
+click bridge.claimfile.check
+expect bridge.claimfile.refusalMessage :: this.text.indexOf("private account") >= 0
+click bridge.claimfile.chooseAnother
+click bridge.nav.recover
+scrollto bridge.takeback.check
+set bridge.takeback.file x
+set bridge.takeback.file /tmp/rfp022-fake-claim.json.bad
+click bridge.takeback.check
+expect bridge.nav.recover :: (root.tbError || (root.tbCheck ? root.tbCheck.reason : "")).indexOf("still running") >= 0
+step gone
+click bridge.nav.claimfile
+set bridge.claimfile.file x
+set bridge.claimfile.file /tmp/rfp022-no-such-file.json
+wait 300
+click bridge.claimfile.check
+expect bridge.claimfile.refusalMessage :: this.text.indexOf("there is no file at") >= 0
+click bridge.claimfile.chooseAnother
+click bridge.nav.recover
+scrollto bridge.takeback.check
+set bridge.takeback.file x
+set bridge.takeback.file /tmp/rfp022-no-such-file.json
+click bridge.takeback.check
+expect bridge.nav.recover :: (root.tbError || (root.tbCheck ? root.tbCheck.reason : "")).indexOf("there is no file at") >= 0
+step a folder
+click bridge.nav.claimfile
+set bridge.claimfile.file x
+set bridge.claimfile.file /tmp
+wait 300
+click bridge.claimfile.check
+expect bridge.claimfile.refusalMessage :: this.text.indexOf("not a file") >= 0
+click bridge.claimfile.chooseAnother
+click bridge.nav.recover
+scrollto bridge.takeback.check
+set bridge.takeback.file x
+set bridge.takeback.file /tmp
+click bridge.takeback.check
+expect bridge.nav.recover :: (root.tbError || (root.tbCheck ? root.tbCheck.reason : "")).indexOf("not a file") >= 0
+step the good one
+click bridge.nav.claimfile
+set bridge.claimfile.file x
+set bridge.claimfile.file /tmp/rfp022-fake-claim.json
+wait 300
+click bridge.claimfile.check
+expect bridge.claimfile.refusalMessage :: this.text.indexOf("can't be made from a claim file yet") >= 0
+click bridge.claimfile.chooseAnother
+click bridge.nav.recover
+scrollto bridge.takeback.check
+set bridge.takeback.file x
+set bridge.takeback.file /tmp/rfp022-fake-claim.json
+click bridge.takeback.check
+expect bridge.nav.recover :: (root.tbError || (root.tbCheck ? root.tbCheck.reason : "")).indexOf("still running") >= 0
+shot good
+checkfake state.exit_secrets > 0 && state.leaks === 0

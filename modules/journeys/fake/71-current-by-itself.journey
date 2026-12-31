@@ -1,0 +1,25 @@
+# FAKE CHAINS. The light client catches up while the app is open, falls behind again, and catches up once more (as on 31 December 2026,
+# when it was current only for hours at a time): every page follows by itself. Nothing is pressed but the menu.
+timeout 90000
+include connect.inc
+step late: no new deposits, and no promise when that ends
+fake act/eth_blocks {"count":400}
+fake act/light_client {"age_s":39600}
+expect bridge.nav.home :: root.moveState.step === "closed" && root.depositsOpen.code === "light_client_stale"
+shot late
+step current: the text goes away by itself
+fake act/light_client {"age_s":900}
+expect bridge.nav.home :: root.canDeposit === true && root.registry.attestation.pace === "ok"
+expect bridge.nav.home :: root.moveState.step !== "closed"
+click bridge.nav.home
+expectgone bridge.home.notOpen
+click bridge.nav.deposit
+expectgone bridge.deposit.notOpen
+shot current
+step late again on the open Deposit page
+fake act/light_client {"age_s":32400}
+expectvisible bridge.deposit.notOpen
+expect bridge.nav.home :: root.moveState.title === "Logos is behind on Ethereum" && root.moveState.text.indexOf("catch") < 0
+step and current again
+fake act/light_client {"age_s":900}
+expectgone bridge.deposit.notOpen

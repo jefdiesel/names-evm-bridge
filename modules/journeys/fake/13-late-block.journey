@@ -1,0 +1,28 @@
+# FAKE CHAINS. LEZ is slow and the wallet gives up waiting for a block: the claim is not called failed, survives a
+# restart of the app, and ends well once the block comes.
+timeout 60000
+include connect.inc
+fake act/others {"count":4}
+include deposit.inc
+fake set {"tx_fails":"not_included"}
+include claim.inc
+expect bridge.jobs.state :: root.job.phase === "prove"
+fake set {"lez_stall":true}
+expect bridge.jobs.state :: root.job.state === "running" && root.job.waiting_for_block === true
+expect bridge.jobs.state :: Logic.jobLook(root.job.state, root.job).word === "Sent, waiting" && root.job.error === null
+scrollto bridge.jobs.sentTx
+expect bridge.jobs.sentTx :: root.job.sent_tx.length === 64
+shot waiting-for-block
+step the app is closed and opened again
+reopen
+eval backend.loadUiModule('lez_bridge_ui')
+expectvisible bridge.nav.deposit
+click bridge.nav.proving
+expect bridge.nav.proving :: root.jobsList.length > 0 && root.jobsList[0].state === "running"
+shot reopened
+step the block comes
+fake set {"lez_stall":false}
+wait 12000
+click bridge.jobs.open.0
+expect bridge.jobs.state :: root.job.state === "done"
+shot landed

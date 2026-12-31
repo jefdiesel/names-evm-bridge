@@ -1,0 +1,75 @@
+# FAKE CHAINS. The person says no in the wallet, to a claim and to a burn, then does it after all. Nothing is lost,
+# nothing is told wrongly on the second try, and a refused early claim gives the choice to wait back (quorum 2026-12-27).
+timeout 60000
+include connect.inc
+fake act/others {"count":4}
+include deposit.inc
+step the deposit arrives
+fake act/eth_blocks {"count":400}
+fake act/light_client {"age_s":900}
+click bridge.nav.pending
+click bridge.pending.refresh
+expect bridge.pending.refresh :: root.deposits !== null && root.deposits.deposits.length === 1 && ["waiting","claimable"].indexOf(root.deposits.deposits[0].stage) >= 0
+clickid bridge.pending.refresh :: "bridge.pending.planClaim." + root.deposits.deposits[0].id
+expectvisible bridge.walletNeeds.card
+fake act/approve
+expect bridge.claim.timingNow :: root.claimPlan !== null && root.claimPlan.ok === true
+click bridge.claim.timingNow
+scrollto bridge.claim.confirmWeaker
+click bridge.claim.confirmWeaker
+expect bridge.claim.start :: root.claimPrivacy.confirmed === true
+click bridge.claim.start
+step it waits for the person, and says so
+checkfake state.requests.some(r => r.kind === "call" && r.state === "pending")
+expect bridge.jobs.state :: root.section === "proving" && Logic.jobLook(root.job.state, root.job).word === "Waiting for you"
+click bridge.nav.home
+expectvisible bridge.home.activeJob
+expect bridge.home.depositsList :: Logic.claimRunning(root.deposits.deposits[0], root.jobsList)
+expectgone bridge.home.depositClaim.0
+shot home-running
+step no, in the wallet
+fake act/reject
+click bridge.home.openJob
+expectvisible bridge.jobs.retry
+click bridge.jobs.retry
+expect bridge.claim.privacy :: root.claimPlan !== null && root.claimPlan.ok === true
+# Nothing was sent, so the choice to wait is back, and nothing claims more privacy than it has.
+expect bridge.claim.timingWait :: root.claimIsEarly && !root.claimNow && root.claimPlan.claim_delay.override_recorded !== true
+expect bridge.claim.privacy :: Logic.privacyLook(root.claimPrivacy.level, root.claimPrivacy).word === "Can be guessed"
+shot claim-again
+step yes, after all
+fake set {"auto_approve":true}
+click bridge.claim.timingNow
+expect bridge.claim.timingNow :: root.claimPrivacy.level === "reduced"
+scrollto bridge.claim.confirmWeaker
+click bridge.claim.confirmWeaker
+expect bridge.claim.start :: root.claimPrivacy.confirmed === true
+scrollto bridge.claim.start
+click bridge.claim.start
+expect bridge.jobs.state :: root.section === "proving" && root.job.state === "done"
+step the way back: no, then yes
+fake set {"auto_approve":false}
+click bridge.nav.redeem
+set bridge.redeem.amount 0.01
+set bridge.redeem.recipient 0x37a46E7334Dd061E0C7E2298247EE9278d0d321F
+scrollto bridge.redeem.plan
+click bridge.redeem.plan
+wait 3000
+fake act/approve
+expect bridge.redeem.planCard :: root.rdmPlan !== null
+scrollto bridge.redeem.burn
+click bridge.redeem.burn
+expect bridge.jobs.state :: root.section === "proving" && root.job.kind === "redeem"
+checkfake state.requests.some(r => r.kind === "call" && r.state === "pending")
+fake act/reject
+expectvisible bridge.jobs.retry
+click bridge.jobs.retry
+step a fresh plan, and the refused burn is not shown as a second withdrawal
+expect bridge.redeem.planCard :: root.section === "redeem" && root.rdmPlan !== null && root.rdmPlan.pieces.every(function(p) { return !p.request })
+fake set {"auto_approve":true}
+scrollto bridge.redeem.burn
+click bridge.redeem.burn
+expect bridge.jobs.state :: root.section === "proving" && root.job.kind === "redeem" && root.job.state === "done"
+click bridge.nav.exits
+expect bridge.nav.exits :: root.liveExits.length === 1 && root.liveExits[0].stage === "burned"
+shot one-withdrawal

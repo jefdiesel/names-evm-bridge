@@ -1,0 +1,22 @@
+# FAKE CHAINS. The account that should pay has no LEZ: the claim ends in the reason, and can be tried again.
+timeout 60000
+include connect.inc
+fake act/others {"count":4}
+include deposit.inc
+fake set {"wallet":"no_lez"}
+include claim.inc
+expect bridge.jobs.state :: root.job.state === "failed"
+expectvisible bridge.jobs.error
+shot no-lez
+step with LEZ it goes through
+fake set {"wallet":"ready"}
+expectvisible bridge.jobs.retryHint
+click bridge.jobs.retry
+expect bridge.claim.privacy :: root.claimPlan !== null && root.claimPlan.ok === true && root.claimPrivacy.level === "reduced"
+shot again
+scrollto bridge.claim.confirmWeaker
+click bridge.claim.confirmWeaker
+expect bridge.claim.confirmWeaker :: root.claimPrivacy.confirmed === true
+scrollto bridge.claim.start
+click bridge.claim.start
+expect bridge.jobs.state :: root.section === "proving" && root.job.state === "done"

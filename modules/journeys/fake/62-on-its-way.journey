@@ -1,0 +1,112 @@
+# FAKE CHAINS: what is complete is said with its chain. No time is given until a bridge update holds the burn, because updates
+# have no fixed times; then the estimate: it follows the bridge, moves when an update is
+# late or cancelled and says so, is gone while Ethereum can't be read or the bridge is paused, and outlives a restart. The
+# payout arrives while the app is closed, and that is said when it opens.
+timeout 90000
+include move-in.inc
+expect bridge.move.title :: this.text.indexOf("Complete: 0.01 ETH is in your Logos account") === 0
+click bridge.move.secondary
+set bridge.move.backTo 0x37a46E7334Dd061E0C7E2298247EE9278d0d321F
+click bridge.move.main
+expect bridge.move.card :: root.moveState.step === "backReview"
+click bridge.move.main
+step in a Logos block: complete there, on its way here
+expect bridge.move.sent :: this.text === "Logos transaction complete: 0.01 ETH sent"
+expect bridge.move.title :: this.text === "On its way to Ethereum"
+expect bridge.move.text :: this.text === "There is no arrival time yet. Your amount goes to Ethereum with the bridge's next update, and updates have no fixed times yet. After that comes a planned 24-hour safety check and a planned 1-hour delay."
+expectgone bridge.move.bar
+expect bridge.move.gets :: this.v === "0.00995 ETH, after the fee"
+expect bridge.move.next :: this.text.indexOf("Your next step: when it is your turn, open this app") === 0 && this.text.indexOf("No rush: it waits for you.") > 0
+expect bridge.nav.move :: this.badge === ""
+shot sent
+click bridge.move.details
+expectvisible bridge.move.stages
+expect bridge.move.stageLabel.2 :: this.text === "planned, for safety"
+expect bridge.move.stageLabel.3 :: this.text === "planned, for your privacy"
+shot details
+click bridge.move.details
+step an update holds it: now there is a time
+fake act/update {}
+click bridge.move.secondary
+expect bridge.move.title :: /^On its way to Ethereum: can arrive by about \w+day \d+\s(AM|PM)$/.test(this.text)
+expect bridge.move.text :: this.text.indexOf("of this wait is a planned 24-hour safety check") > 0
+expect bridge.move.next :: this.text.indexOf("Your next step: when it is your turn (ready by about ") === 0
+expectvisible bridge.move.bar
+shot in-update
+step the update's check ends 27 hours later than first expected: the estimate moves and says so
+fake act/update {"accepted_ago_s":-97200}
+click bridge.move.secondary
+expect bridge.move.moved :: this.text.indexOf("The bridge update finishes later than first expected.") === 0 && this.text.indexOf("Later than before: it was about ") > 0
+shot late
+step its check is over and nobody finished it: nobody knows when, so no time
+fake act/update {"accepted_ago_s":108000}
+click bridge.move.secondary
+expect bridge.move.title :: this.text === "On its way to Ethereum"
+expect bridge.move.text :: this.text.indexOf("There is no arrival time right now. The planned safety check is over, but the bridge's update is not finished") === 0
+expectgone bridge.move.bar
+shot unfinished
+step that update is cancelled
+fake act/cancel_update
+click bridge.move.secondary
+expect bridge.move.moved :: this.text.indexOf("A bridge update was cancelled, so your amount goes in the next one.") >= 0
+expect bridge.move.title :: this.text === "On its way to Ethereum"
+expectgone bridge.move.bar
+# Looked at once more, nothing changes: that is said, and not as "nothing new" beside that news.
+click bridge.move.secondary
+expect bridge.move.checked :: this.text.indexOf("Checked at ") === 0 && this.text.indexOf("Nothing new") < 0
+shot cancelled
+step the next update has it: said, and earlier again; then that one is cancelled too
+fake act/update {}
+click bridge.move.secondary
+expect bridge.move.moved :: this.text.indexOf("A bridge update was cancelled. Your amount is in the new one now. Earlier than before: it was about ") === 0
+shot in-new
+fake act/cancel_update
+click bridge.move.secondary
+expect bridge.move.moved :: this.text.indexOf("goes in the next one. Nobody else can take it.") > 0 && this.text.indexOf("before: it was") < 0
+step the app is closed and opened again: the same, from disk
+reopen
+eval backend.loadUiModule('lez_bridge_ui')
+expect bridge.move.sent :: this.text === "Logos transaction complete: 0.01 ETH sent"
+expect bridge.move.moved :: this.text.indexOf("was cancelled") > 0
+step somebody objects: no time is promised
+fake set {"gate_dispute":true}
+fake act/update {}
+click bridge.move.secondary
+expect bridge.move.title :: this.text === "On its way to Ethereum"
+expect bridge.move.text :: this.text.indexOf("Somebody objected") > 0
+expectgone bridge.move.bar
+shot paused
+fake set {"gate_dispute":false}
+click bridge.move.secondary
+expect bridge.move.title :: this.text.indexOf("can arrive by about") > 0
+step Ethereum took it just now: the vault's own hour can't be skipped, and that is said; the person asks, then closes the app
+fake act/finalize {"ago_s":0}
+click bridge.move.secondary
+expect bridge.move.card :: root.moveState.step === "backWait"
+expect bridge.move.title :: /^On its way to Ethereum: can arrive about /.test(this.text)
+expect bridge.move.text :: this.text.indexOf("First comes the vault's planned 1-hour delay, until ") === 0 && this.text.indexOf("You can skip the random part.") > 0
+shot vault-hour
+# One random wait, whichever record is read: the plan's row and the payout's.
+expect bridge.move.card :: root.payouts[root.exitsList[0].id].release_delay.ready_at === root.exitsList[0].arrival.ready_at
+click bridge.move.secondary
+click bridge.move.backEarly
+wait 1000
+expect bridge.nav.move :: this.badge === "Your turn"
+expect bridge.move.title :: this.text === "Your next step: get your 0.00995 ETH"
+shot your-turn
+click bridge.move.main
+expect bridge.move.title :: /^On its way to Ethereum: can arrive about \w+ \d+(:\d\d)?\s(AM|PM)$/.test(this.text)
+expect bridge.move.text :: this.text.indexOf("The vault's own planned delay is not over yet, and nobody can skip it. That is an estimate: a payout usually takes about 10 minutes after it.") >= 0
+shot payout-clock
+fake act/pay
+reopen
+eval backend.loadUiModule('lez_bridge_ui')
+expect bridge.nav.move :: this.badge === "Arrived"
+expect bridge.move.title :: this.text === "Complete: 0.00995 ETH is in your Ethereum account"
+expectgone bridge.move.sent
+shot arrived
+click bridge.move.main
+expect bridge.nav.move :: this.badge === ""
+reopen
+eval backend.loadUiModule('lez_bridge_ui')
+expect bridge.move.card :: root.exitsList.length === 1 && root.moveState.step === "amount" && root.moveState.step !== "paid"

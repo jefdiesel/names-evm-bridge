@@ -1,0 +1,21 @@
+# FAKE CHAINS. LEZ blocks so big that a full page of them passes the node's 10 MiB reply limit, and then LEZ replaces
+# its newest blocks after the burn: the burn is still found, in its new block, and followed to Ethereum.
+timeout 90000
+fake set {"lez_big_block_bytes":3000000}
+include connect.inc
+fake act/others {"count":4}
+include deposit.inc
+include claim.inc
+expect bridge.jobs.state :: root.job.state === "done"
+include burn.inc
+step LEZ replaces the newest blocks; the burn lands two blocks later
+fake act/replace_head {"depth":3}
+wait 8000
+click bridge.nav.exits
+expect bridge.nav.exits :: root.exitsList.length === 1 && root.exitsList[0].can_follow === true && root.exitsList[0].burn_block > 0
+fake act/update {}
+fake act/finalize
+click bridge.nav.home
+click bridge.nav.exits
+expect bridge.nav.exits :: root.payouts[root.exitsList[0].id] !== undefined && root.payouts[root.exitsList[0].id].stage === "recorded"
+shot recorded

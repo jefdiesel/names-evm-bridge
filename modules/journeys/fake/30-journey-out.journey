@@ -1,0 +1,49 @@
+# FAKE CHAINS: deposit, private claim, then a private withdrawal all the way to the payout. The burn, the exit, the
+# proof path and what the payout service is handed are the module's own; the proofs, both chains, the bridge
+# operator and the service are played.
+timeout 60000
+include connect.inc
+fake act/others {"count":4}
+include deposit.inc
+include claim.inc
+expect bridge.jobs.state :: root.job.state === "done"
+include burn.inc
+step the first page follows it
+click bridge.nav.home
+expectvisible bridge.home.withdrawal.0
+shot home-withdrawal
+click bridge.nav.holdings
+expectvisible bridge.holdings.arrived.ETH
+shot holdings
+step Ethereum has not heard of it yet: nothing to press
+click bridge.nav.exits
+expect bridge.nav.exits :: root.exitsList.length === 1 && root.exitsList[0].can_follow === true
+expect bridge.nav.exits :: root.payouts[root.exitsList[0].id] !== undefined && Logic.payoutStep(root.payouts[root.exitsList[0].id]).act === ""
+shot waiting
+step the operator's update waits out its 24 hours
+fake act/update {}
+click bridge.exits.refresh
+expect bridge.nav.exits :: root.exitsList[0].update_status !== undefined && root.exitsList[0].update_status.stage === "pending"
+shot window
+step it is final, and the random wait is said
+fake act/finalize
+click bridge.exits.refresh
+expect bridge.nav.exits :: root.payouts[root.exitsList[0].id].stage === "recorded"
+expect bridge.nav.exits :: root.payouts[root.exitsList[0].id].release_delay.waiting === true
+shot recorded
+step the person skips it: a second tap at once is not a yes, a real press pays
+clickid bridge.nav.exits :: "bridge.exits.early." + root.exitsList[0].id
+clickid bridge.nav.exits :: "bridge.exits.act." + root.exitsList[0].id
+expect bridge.nav.exits :: root.payoutErrors[root.exitsList[0].id].indexOf("The page just moved") === 0
+wait 1000
+clickid bridge.nav.exits :: "bridge.exits.act." + root.exitsList[0].id
+expect bridge.nav.exits :: root.payouts[root.exitsList[0].id].stage === "proving"
+shot making-proof
+checkfake state.settled === 1
+expect bridge.nav.exits :: root.payouts[root.exitsList[0].id].settle_id !== undefined && root.payouts[root.exitsList[0].id].settle_id !== null
+shot handed-over
+fake act/pay
+# Nothing pressed: the page follows by itself.
+expect bridge.nav.exits :: root.payouts[root.exitsList[0].id].stage === "released"
+shot paid
+checkfake state.exit_secrets > 0 && state.leaks === 0

@@ -1,0 +1,123 @@
+# EXPERIMENT, FAKE CHAINS: the one-screen version. One button all the way: connect, amount, send, claim, done.
+timeout 60000
+step it opens on Move, and the button connects
+eval backend.loadUiModule('lez_bridge_ui')
+expectvisible bridge.nav.deposit
+expect bridge.move.card :: root.section === "move" && root.moveState.step !== "loading"
+shot start
+click bridge.move.main
+checkfake state.requests.some(r => r.kind === "access")
+shot connecting
+fake act/others {"count":4}
+fake act/approve
+expect bridge.move.main :: root.accountsList.length > 0
+# Counted from Ethereum: the others, and never your own deposit (checked again after sending one).
+expect bridge.move.amount.0 :: this.othersLine === "4 others moved this amount"
+# The fee for moving in is said here, before anything is made.
+expect bridge.move.feeIn :: this.text === "Fee to move in: 0.00003 ETH. You send 0.01003 ETH, plus gas."
+shot amount
+step one press asks for the deposit's secret, then shows what to send
+click bridge.move.main
+checkfake state.requests.some(r => r.kind === "secret")
+fake act/approve
+expect bridge.move.main :: root.moveState.step === "send" && root.depRequest !== null
+expectvisible bridge.move.qr
+shot send
+step the Ethereum wallet sends it; the screen follows with nothing pressed
+sendrequest bridge.move.card :: root.depRequest.steps
+fake act/eth_blocks {"count":5}
+timeout 90000
+expect bridge.move.card :: root.moveState.step === "arriving"
+# Complete on Ethereum, on its way to Logos; no safety check that way, and nothing says it arrived.
+expect bridge.move.sent :: this.text === "Ethereum transaction complete: 0.01 ETH sent"
+expect bridge.move.title :: /^On its way to Logos: can arrive by about \w+day .*(AM|PM)$/.test(this.text)
+expect bridge.move.card :: root.moveState.text === ""
+expect bridge.nav.move :: this.badge === ""
+shot arriving
+fake act/eth_blocks {"count":400}
+fake act/light_client {"age_s":900}
+expect bridge.move.card :: root.moveState.step === "waiting" || root.moveState.step === "claim"
+expect bridge.move.sent :: this.text.indexOf("Ethereum transaction complete") === 0
+shot waiting
+step the odds are told, and the person skips the random wait without leaving the page
+expect bridge.move.odds :: root.findDepositById(root.moveState.depositId).guess.now_pct === 96 && root.findDepositById(root.moveState.depositId).guess.wait_pct === 25
+expect bridge.move.odds :: Logic.guessLines(root.findDepositById(root.moveState.depositId).guess).wait.indexOf("an outsider guesses which deposit is yours about 25%") > 0
+shot odds
+fake set {"auto_approve":true}
+click bridge.move.secondary
+fake act/approve
+expect bridge.move.claimEarlyBox :: root.claimPlan !== null && root.claimPlan.ok === true
+scrollto bridge.move.claimEarlySend
+expect bridge.move.claimEarlySend :: this.enabledState === false
+expectgone bridge.move.close
+scrollto bridge.move.claimEarlyBox
+click bridge.move.claimEarlyBox
+scrollto bridge.move.claimEarlySend
+expect bridge.move.claimEarlySend :: root.claimPrivacy.confirmed === true && this.enabledState === true
+shot early
+click bridge.move.claimEarlySend
+expect bridge.move.card :: root.section === "move" && root.job !== null
+expect bridge.move.card :: root.moveState.step === "proving" || root.moveState.step === "approve" || root.moveState.step === "sent"
+shot proving
+expect bridge.move.card :: root.moveState.step === "done"
+expect bridge.move.receipt :: this.rows.length === 3 && this.rows[0].k === "Sent" && this.rows[0].v.indexOf("0.01003 ETH") === 0 && this.rows[1].v === "0.00003 ETH" && this.rows[2].v.indexOf("0.01 ETH · ") === 0
+shot done
+expect bridge.move.card :: root.registry.tokens.some(function(t) { return t.symbol === "ETH" && Logic.denomOthersText(t.denoms[0], root.deposits.deposits, "ETH", "0.01") === "4 others moved this amount" })
+step send it back, still on the same page
+click bridge.move.secondary
+expect bridge.move.card :: root.moveState.step === "backAmount" && root.moveState.action === ""
+expect bridge.move.blockedBy :: this.text === "Type the Ethereum address first."
+shot back-no-address
+set bridge.move.backTo 0x37a46E7334Dd061E0C7E2298247EE9278d0d321F
+shot back-amount
+click bridge.move.main
+expect bridge.move.card :: root.moveState.step === "backReview" && root.rdmPlan.pieces.length === 1
+# This computer can make the payout's proof, so nobody learns the link and there is nothing to accept.
+expect bridge.move.card :: root.rdmPlan.payout.helper === true && root.rdmPlan.privacy.level === "private" && root.moveState.action === "backBurn"
+expectvisible bridge.move.backSees
+expect bridge.move.backSees :: this.text.indexOf("sees the Ethereum address, the amount and your network address") > 0
+shot back-review
+click bridge.move.main
+expect bridge.move.card :: root.moveState.step === "backJob"
+shot back-job
+expect bridge.move.card :: root.moveState.step === "back" && root.moveState.steps[4] === "Paid out"
+fake act/eth_blocks {"count":1}
+expect bridge.move.goesTo :: this.v === "0x37a46E7334Dd061E0C7E2298247EE9278d0d321F"
+click bridge.move.secondary
+expectvisible bridge.move.checked
+expect bridge.move.checked :: this.text.indexOf("Nothing new yet") > 0
+shot back
+step closed and opened again: it still knows
+reopen
+eval backend.loadUiModule('lez_bridge_ui')
+expectvisible bridge.nav.deposit
+expect bridge.move.card :: root.moveState.step === "back"
+step the update waits out its 24 hours
+fake act/update {}
+click bridge.move.secondary
+expect bridge.move.card :: root.moveState.way.details[2].mark === "now" && /^Safety check, 24 hours \(until about \w+day .*(AM|PM)\)$/.test(root.moveState.way.details[2].text) && root.moveState.title.indexOf("On its way to Ethereum: can arrive by about ") === 0 && root.moveState.progress.done === 2
+shot back-window
+fake act/finalize
+click bridge.move.secondary
+expect bridge.move.card :: root.moveState.step === "backWait" && root.moveState.progress.done === 3
+shot back-wait
+step the random wait is over: one button, paid
+waitover
+eval backend.loadUiModule('lez_bridge_ui')
+expect bridge.move.card :: root.moveState.step === "backPay" && root.moveState.progress.done === 4 && root.moveState.action === "backPay"
+shot back-ready
+click bridge.move.main
+expect bridge.move.card :: root.moveState.title === "Making your proof"
+shot back-proving
+checkfake state.settled === 1
+expect bridge.move.card :: root.moveState.step === "backPaying"
+expect bridge.move.title :: /^On its way to Ethereum: can arrive about \w+ \d+(:\d\d)?\s(AM|PM)$/.test(this.text)
+shot back-paying
+fake act/pay
+# Nothing pressed: the page follows by itself.
+expect bridge.move.card :: root.moveState.step === "paid" && root.moveState.progress.done === 5
+expect bridge.move.receipt :: this.rows.length === 3 && this.rows[0].v.indexOf("0.01 ETH · ") === 0 && this.rows[1].v === "0.00005 ETH" && this.rows[2].v.indexOf("0.00995 ETH · ") === 0
+shot back-paid
+click bridge.move.main
+expect bridge.move.card :: root.moveState.step === "amount" && root.section === "move"
+checkfake state.exit_secrets > 0 && state.leaks === 0

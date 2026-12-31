@@ -1,0 +1,63 @@
+{
+  "name": "fake-bridge",
+  "label": "Test bridge (fake chains on this computer)",
+  "network": "Fake chains, test only",
+  "chain_id": 11155111,
+  "vault": "0x8888888888888888888888888888888888888801",
+  "vault_create_block": 12200000,
+  "desk": "0x8888888888888888888888888888888888888802",
+  "cfg_id": "0x8888888888888888888888888888888888888888888888888888888888880008",
+  "bridge_program": "11111111111111111111111111111112",
+  "token_program": "11111111111111111111111111111113",
+  "lez_rpc": "http://127.0.0.1:3899/lez",
+  "settle_rpc": "http://127.0.0.1:3899/payout",
+  "lez_network": "fake-lez",
+  "lez_protocol": "v0.4.1",
+  "lez_zone_id": "0x52a0e23100000000000000000000000000000000000000000000000000001bcb",
+  "relay": "rpc",
+  "attest_program": "11111111111111111111111111111116",
+  "attest_instance": "0x8888888888888888888888888888888888888888888888888888888888888888",
+  "tokens": [
+    {
+      "eth_token": "0x0000000000000000000000000000000000000000",
+      "symbol": "ETH",
+      "decimals": 18,
+      "definition": "11111111111111111111111111111114",
+      "denoms": [
+        "10000000000000000",
+        "100000000000000000",
+        "1000000000000000000"
+      ]
+    },
+    {
+      "eth_token": "0x8888888888888888888888888888888888888804",
+      "symbol": "dUSDC",
+      "decimals": 6,
+      "definition": "11111111111111111111111111111115",
+      "denoms": [
+        "10000000",
+        "100000000",
+        "1000000000"
+      ]
+    }
+  ],
+  "notes": [
+    "TEST ONLY: both chains and the wallet are played by one program on this computer. Nothing here is real money."
+  ],
+  "release": "proof",
+  "release_note": "Withdrawals back to Ethereum are checked through the committee gate and proof on Ethereum.",
+  "release_detail": "How: committee updates submit to L1SigGate and finalize after its contest window; release proofs are checked by RISC Zero's verifier on Sepolia.",
+  "bridge": {
+    "label": "fake",
+    "gate": "0x8888888888888888888888888888888888888803",
+    "config_account": "11111111111111111111111111111117",
+    "min_release_delay": 3600,
+    "genesis_lez_block": 1000,
+    "genesis_g2_state": "0x8888888888888888888888888888888888888888888888888888888888880001",
+    "lez_chain_id": "0x8888888888888888888888888888888888888888888888888888888888880002",
+    "zone_id": "0x52a0e23100000000000000000000000000000000000000000000000000001bcb",
+    "update_image": "0x8888888888888888888888888888888888888888888888888888888888880003",
+    "release_image": "0x8888888888888888888888888888888888888888888888888888888888880004",
+    "settle": true
+  }
+}

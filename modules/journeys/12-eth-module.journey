@@ -1,0 +1,45 @@
+# 12-eth-module: Settings switches the Ethereum source to Basecamp's eth_rpc_module (installed beside the bridge and
+# loaded with it as its optional dependency); Check shows it loaded with Sepolia configured, the registry reads
+# through it (the switch re-reads it, no manual reload), and switching back to JSON-RPC re-reads it again.
+# size: 1280 800
+
+step open LEZ Bridge and navigate to Settings
+timeout 60000
+eval backend.loadUiModule('lez_bridge_ui')
+expectvisible bridge.home.heading
+expectgone bridge.home.loading
+click bridge.nav.settings
+expectvisible bridge.settings.ethRpc
+
+step choose the Logos Ethereum module as the Ethereum source (the switch itself re-reads the registry)
+timeout 90000
+on bridge.root :: (function(r){ r.registry = null; r.registryError = "" })(this)
+scrollto bridge.settings.ethSourceModule
+click bridge.settings.ethSourceModule
+expect bridge.settings.ethSourceModule :: this.selected === true
+expect bridge.root :: this.cfg && this.cfg.eth_source === "logos_module"
+expect bridge.root :: !this.registryLoading && this.registryError === "" && this.registry !== null
+scrollto bridge.settings.ethModuleBox
+expectvisible bridge.settings.ethModuleBox
+
+step Check shows the module loaded and Sepolia configured
+timeout 90000
+scrollto bridge.settings.ethModuleCheck
+click bridge.settings.ethModuleCheck
+expect bridge.root :: !this.ethModuleChecking && this.ethModuleStatus !== null
+dump bridge.root :: JSON.stringify(this.ethModuleStatus)
+expect bridge.root :: this.ethModuleStatus.loaded === true && this.ethModuleStatus.chain_configured === true
+expect bridge.root :: this.ethModuleStatus.status === "ready" && this.ethModuleStatus.head_block > 0
+shot eth-module
+
+step the registry read through the module has its deployments
+dump bridge.root :: JSON.stringify(this.cfg && this.cfg.eth_source)
+dump bridge.root :: JSON.stringify(this.registry && this.registry.problems)
+
+step switch back to JSON-RPC
+scrollto bridge.settings.ethSourceRpc
+on bridge.root :: (function(r){ r.registry = null; r.registryError = "" })(this)
+click bridge.settings.ethSourceRpc
+expect bridge.settings.ethSourceRpc :: this.selected === true
+expect bridge.root :: this.cfg && this.cfg.eth_source === "rpc"
+expect bridge.root :: !this.registryLoading && this.registryError === "" && this.registry !== null

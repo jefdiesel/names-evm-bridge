@@ -1,0 +1,34 @@
+# real chains: built-in
+# REAL, READ-ONLY: v9 while its light client keeps up (after the handoff of 31 December 2026, 01:56 EST).
+# For later: run it by name once the light client is current; until then it fails at once (`late` was right on 31 December). No page may still say that
+# Logos is behind, stopped, late or closed, and deposits are open. Nothing is signed or sent; no wallet is asked.
+timeout 120000
+eval backend.loadUiModule('lez_bridge_ui')
+expectvisible bridge.nav.deposit
+expect bridge.nav.home :: root.registry !== null && root.registry.attestation !== undefined && root.registry.attestation.anchor_block > 12400000
+dump bridge.nav.home :: JSON.stringify(root.registry.attestation)
+dump bridge.nav.home :: JSON.stringify(root.depositsOpen) + " canDeposit " + root.canDeposit + " move " + root.moveState.step
+timeout 5000
+expect bridge.nav.home :: root.registry.attestation.pace === "ok" && root.canDeposit === true && root.moveState.step === "connect"
+timeout 120000
+shot move
+step Overview
+click bridge.nav.home
+wait 2500
+expectgone bridge.home.notOpen
+dump bridge.nav.home :: (function(p) { var out = []; (function w(i) { if (!i || i.visible === false) return; if (typeof i.text === "string" && /behind|lost track|stopped|late\b|closed|bring it up to date|please wait|right now/i.test(i.text)) out.push(i.text); for (var k = 0; k < (i.children || []).length; k++) w(i.children[k]) })(p); return "ON OVERVIEW: " + JSON.stringify(out) })(root)
+shot home
+step Deposit
+click bridge.nav.deposit
+wait 2500
+dump bridge.nav.deposit :: (function(p) { var out = []; (function w(i) { if (!i || i.visible === false) return; if (typeof i.text === "string" && /behind|lost track|stopped|late\b|closed|bring it up to date|please wait|right now/i.test(i.text)) out.push(i.text); for (var k = 0; k < (i.children || []).length; k++) w(i.children[k]) })(p); return "ON DEPOSIT: " + JSON.stringify(out) })(root)
+expectgone bridge.deposit.notOpen
+expect bridge.deposit.plan :: this.enabledState === true
+shot deposit
+step the registry, read again
+click bridge.nav.registry
+click bridge.registry.refresh
+expect bridge.registry.refresh :: root.registryLoading === false && root.canDeposit === true
+wait 1500
+dump bridge.nav.registry :: (function(p) { var out = []; (function w(i) { if (!i || i.visible === false) return; if (typeof i.text === "string" && /behind|lost track|stopped|late\b|closed|bring it up to date|please wait|right now/i.test(i.text)) out.push(i.text); for (var k = 0; k < (i.children || []).length; k++) w(i.children[k]) })(p); return "ON REGISTRY: " + JSON.stringify(out) })(root)
+shot registry

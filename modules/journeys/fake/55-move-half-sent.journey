@@ -1,0 +1,37 @@
+# helper: none
+# FAKE CHAINS: a send-back in two pieces, stopped after the first; the app is closed. Opened again, Move says how much went,
+# asks for the agreement again (never taken over from before), sends the next piece, and lets go of a rest the person keeps.
+timeout 60000
+include move-in.inc
+step two pieces are planned and one is sent
+click bridge.nav.redeem
+set bridge.redeem.amount 0.03
+set bridge.redeem.recipient 0x37a46E7334Dd061E0C7E2298247EE9278d0d321F
+scrollto bridge.redeem.plan
+click bridge.redeem.plan
+expect bridge.redeem.planCard :: root.rdmPlan !== null && root.rdmPlan.pieces.length === 3
+scrollto bridge.redeem.confirmWeaker
+click bridge.redeem.confirmWeaker
+scrollto bridge.redeem.burn
+click bridge.redeem.burn
+expect bridge.jobs.state :: root.job !== null && root.job.kind === "redeem" && root.job.state === "done"
+reopen
+eval backend.loadUiModule('lez_bridge_ui')
+expect bridge.move.card :: root.moveState.title === "Sent back 0.01 of 0.03 ETH"
+step nothing goes without a new tick
+expect bridge.move.card :: root.moveState.action === "" && root.moveState.blockedBy === "Tick the box first."
+expectvisible bridge.move.backToFull
+checkfake state.requests.filter(r => r.kind === "call").length === 2
+shot half
+scrollto bridge.move.backConfirm
+click bridge.move.backConfirm
+expect bridge.move.card :: root.moveState.action === "backBurn"
+click bridge.move.main
+expect bridge.move.card :: root.moveState.title === "Sent back 0.02 of 0.03 ETH"
+checkfake state.requests.filter(r => r.kind === "call").length === 3
+# One tick is for one piece's plan on screen; the rest can stay where it is.
+shot two-of-three
+step the rest stays on LEZ and the screen follows what was sent
+click bridge.move.secondary
+expect bridge.move.card :: root.moveState.step === "back" && root.moveState.progress.done === 2
+shot following

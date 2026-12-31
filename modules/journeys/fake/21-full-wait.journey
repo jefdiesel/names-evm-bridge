@@ -1,0 +1,52 @@
+# FAKE CHAINS. The most private way, both directions: the person takes no short cut and waits out both random waits.
+# The hours are not lived through: `waitover` ends the waits stored in this run's own throwaway profile while the app
+# is closed. Everything the app does before and after is its own.
+timeout 60000
+include connect.inc
+fake act/others {"count":4}
+include deposit.inc
+step the deposit arrives; the wait is on, so it can't start without agreeing to less privacy
+fake act/eth_blocks {"count":400}
+fake act/light_client {"age_s":900}
+click bridge.nav.pending
+click bridge.pending.refresh
+expect bridge.pending.refresh :: root.deposits !== null && root.deposits.deposits.length === 1 && root.deposits.deposits[0].stage === "waiting"
+shot waiting
+step the wait is over, and the app was closed meanwhile
+waitover
+eval backend.loadUiModule('lez_bridge_ui')
+expectvisible bridge.nav.pending
+click bridge.nav.pending
+expect bridge.pending.refresh :: root.deposits !== null && root.deposits.deposits[0].stage === "claimable"
+clickid bridge.pending.refresh :: "bridge.pending.planClaim." + root.deposits.deposits[0].id
+expectvisible bridge.walletNeeds.card
+fake set {"auto_approve":true}
+fake act/approve
+expect bridge.claim.privacy :: root.claimPlan !== null && root.claimPlan.ok === true
+expect bridge.claim.privacy :: root.claimPrivacy.level === "private" && root.claimPrivacy.requires_confirmation === false
+expectgone bridge.claim.confirmWeaker
+expect bridge.claim.privacy :: root.claimPrivacy.crowd.recent_others === 4 && Logic.privacyLook("private", root.claimPrivacy).word === "Can be guessed"
+shot claim-after-wait
+scrollto bridge.claim.start
+click bridge.claim.start
+expect bridge.jobs.state :: root.section === "proving" && root.job !== null && root.job.state === "done"
+include burn.inc
+step the way back is recorded and its wait is waited out too
+fake act/update {}
+fake act/finalize
+click bridge.nav.exits
+click bridge.exits.refresh
+expect bridge.nav.exits :: root.payouts[root.exitsList[0].id] !== undefined && root.payouts[root.exitsList[0].id].stage === "recorded" && root.payouts[root.exitsList[0].id].release_delay.waiting === true
+waitover
+eval backend.loadUiModule('lez_bridge_ui')
+expectvisible bridge.nav.exits
+click bridge.nav.exits
+expect bridge.nav.exits :: root.exitsList.length === 1 && root.payouts[root.exitsList[0].id] !== undefined && root.payouts[root.exitsList[0].id].release_delay.waiting === false
+expect bridge.nav.exits :: root.payouts[root.exitsList[0].id].claim_early_override !== true
+shot ready
+clickid bridge.nav.exits :: "bridge.exits.act." + root.exitsList[0].id
+checkfake state.settled === 1
+fake act/pay
+expect bridge.nav.exits :: root.payouts[root.exitsList[0].id].stage === "released"
+shot paid
+checkfake state.exit_secrets > 0 && state.leaks === 0

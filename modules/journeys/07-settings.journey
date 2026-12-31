@@ -1,0 +1,45 @@
+# 07-settings: Settings wallet mode, bridged-tokens status (R8), invalid RPC error, custom Sepolia RPC fails instead of leaking to public fallbacks (R12), restore default RPC.
+# size: 1280 800
+
+step open LEZ Bridge and navigate to Settings
+timeout 60000
+eval backend.loadUiModule('lez_bridge_ui')
+expectvisible bridge.home.heading
+expectgone bridge.home.loading
+click bridge.nav.settings
+expectvisible bridge.settings.ethRpc
+
+step verify Names Wallet mode default and Bridged tokens status (R8)
+scrollto bridge.settings.walletNames
+expect bridge.settings.walletNames :: this.selected === true
+scrollto bridge.settings.walletTokenSource
+expect bridge.settings.walletTokenSource :: this.v !== "Waiting for your approval in the Names app"
+
+step verify invalid Ethereum RPC returns an actionable error
+scrollto bridge.settings.ethRpc
+set bridge.settings.ethRpc not-a-url
+scrollto bridge.settings.saveNetwork
+click bridge.settings.saveNetwork
+scrollto bridge.settings.notice
+expectvisible bridge.settings.notice
+expect bridge.root :: this.setNoticeBad === true && this.setNotice !== ""
+
+step verify custom unreachable Sepolia RPC fails without falling back to public RPCs (R12)
+scrollto bridge.settings.ethRpc
+set bridge.settings.ethRpc http://127.0.0.1:1
+scrollto bridge.settings.saveNetwork
+click bridge.settings.saveNetwork
+scrollto bridge.settings.notice
+expect bridge.root :: this.setNoticeBad === true && this.setNotice.indexOf("did not answer") >= 0
+expect bridge.root :: !this.registryLoading && (this.registryError !== "" || (this.registry && this.registry.partial === true))
+
+step restore default Sepolia RPC and verify chain 11155111 answers
+scrollto bridge.settings.ethRpc
+set bridge.settings.ethRpc https://ethereum-sepolia-rpc.publicnode.com
+scrollto bridge.settings.saveNetwork
+click bridge.settings.saveNetwork
+scrollto bridge.settings.notice
+expect bridge.root :: this.setNoticeBad === false && this.setNotice.indexOf("11155111") >= 0
+
+step capture Settings
+shot settings

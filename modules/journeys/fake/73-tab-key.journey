@@ -1,0 +1,11 @@
+# linux: the real Tab key
+# FAKE CHAINS: the real Tab key, pressed 40 times and then backwards. Whatever it reaches is on screen, also below the fold.
+timeout 60000
+eval backend.loadUiModule('lez_bridge_ui')
+expect bridge.nav.settings :: root.cfg !== null && root.registry !== null
+click bridge.nav.settings
+wait 800
+tabs 40
+shot forward
+tabs -20
+shot back

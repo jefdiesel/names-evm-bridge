@@ -1,0 +1,80 @@
+# helper: none
+# FAKE CHAINS: this computer has no proof helper. It is said before the burn, with how to finish; after a burn made anyway,
+# nothing is offered that can't work and the exit secret goes to nobody, though a payout service is open.
+timeout 60000
+eval backend.loadUiModule('lez_bridge_ui')
+expect bridge.move.card :: root.moveState.step === "connect"
+expectvisible bridge.move.noWayBack
+expect bridge.move.card :: Logic.noWayBackText(root.registry).indexOf("isn't lost: it stays yours on Logos") > 0 && Logic.noWayBackText(root.registry).indexOf("To bring it back, you need a Mac with an Apple chip") > 0
+# Looking again gives an answer every time.
+click bridge.move.helperAgain.check
+expect bridge.move.helperAgain.note :: root.helperChecking === false && this.text.indexOf("Nothing changed") > 0
+shot before-paying
+step the Deposit page says the same, before anything can be paid
+click bridge.nav.deposit
+expectvisible bridge.deposit.noWayBack
+click bridge.deposit.helperAgain.check
+expect bridge.deposit.helperAgain.note :: root.helperChecking === false && this.text.indexOf("Nothing changed") > 0
+shot deposit-before
+click bridge.nav.move
+include move-in.inc
+click bridge.move.secondary
+set bridge.move.backTo 0x37a46E7334Dd061E0C7E2298247EE9278d0d321F
+click bridge.move.main
+step told before anything is sent, and nothing goes without the tick
+expect bridge.move.backSees :: this.text.indexOf("the Ethereum address, the amount and your network address") > 0
+expect bridge.move.card :: root.moveState.step === "backReview" && root.rdmPlan.payout.helper === false && root.moveState.action === "" && root.moveState.blockedBy === "Tick the box first."
+expect bridge.move.card :: root.rdmPlan.warnings.some(function(w) { return (w.indexOf("no proof helper") >= 0 || w.indexOf("can't make the payout's proof") >= 0) && w.indexOf("before you send anything back") >= 0 })
+scrollto bridge.move.backAlone
+expectvisible bridge.move.backAlone
+shot told-before
+scrollto bridge.move.backConfirm
+expect bridge.move.backConfirm :: this.text.indexOf("this computer can't finish the payout on Ethereum yet") >= 0
+shot tick
+checkfake state.burns === 0
+click bridge.move.backConfirm
+click bridge.move.main
+expect bridge.move.card :: root.moveState.step === "back"
+step recorded on Ethereum, with a service open: still nothing to press, and it says why
+fake act/update {}
+fake act/finalize
+click bridge.move.secondary
+expect bridge.move.card :: root.moveState.title === "This computer can't make your proof yet" && root.moveState.action === "helper"
+wait 2500
+click bridge.move.main
+expect bridge.move.helperNote :: root.helperChecking === false && this.text.indexOf("Nothing changed") > 0
+shot no-helper
+step Redeem says the same, and its tick agrees with its box
+click bridge.nav.redeem
+set bridge.redeem.amount 0.01
+set bridge.redeem.recipient 0x37a46E7334Dd061E0C7E2298247EE9278d0d321F
+scrollto bridge.redeem.plan
+click bridge.redeem.plan
+expect bridge.redeem.planCard :: root.rdmPlan !== null && root.rdmPlan.payout.helper === false
+scrollto bridge.redeem.confirmWeaker
+expectvisible bridge.redeem.sees
+expect bridge.redeem.sees :: this.text.indexOf("the Ethereum address, the amount and your network address") > 0
+expect bridge.redeem.confirmWeaker :: this.text.indexOf("this computer can't finish the payout on Ethereum yet: that takes a Mac with a working proof helper") >= 0
+shot redeem
+click bridge.nav.exits
+expect bridge.nav.exits :: Logic.payoutStep(root.payouts[root.exitsList[0].id]).act === ""
+shot no-helper-exits
+click bridge.nav.settings
+scrollto bridge.settings.helper
+expect bridge.settings.helper :: this.v === "Not on this computer"
+shot settings
+step a deposit request: the warning stands right above what is paid
+click bridge.nav.deposit
+set bridge.deposit.amount 0.01
+click bridge.deposit.plan
+expectvisible bridge.deposit.planCard
+scrollto bridge.deposit.noWayBack
+expectvisible bridge.deposit.noWayBack
+scrollto bridge.deposit.pieceBtn.0
+click bridge.deposit.pieceBtn.0
+expect bridge.deposit.requestCard :: root.depRequest !== null
+scrollto bridge.deposit.requestNoWayBack
+expectvisible bridge.deposit.requestNoWayBack
+shot deposit-request
+# The secret was never asked of the wallet for a payout, and no request carried one.
+checkfake state.settled === 0 && state.exit_secrets > 0 && state.leaks === 0

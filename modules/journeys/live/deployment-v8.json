@@ -1,0 +1,62 @@
+{
+  "name": "sepolia-v8-testnet",
+  "label": "Sepolia vault v8 → public Logos testnet (closed to deposits)",
+  "network": "LEZ 0.4.1 · Logos testnet",
+  "chain_id": 11155111,
+  "vault": "0x5d955C7D3AC25cFd4A45bb78077184cBe4A2Fd4E",
+  "vault_create_block": 12406698,
+  "desk": "",
+  "cfg_id": "0xd32b34bb2e7067bac9f1c8c8eb1633d4756a13885b5e96f6e31c2d17f5a5d1a6",
+  "bridge_program": "7JLChaqZyounSmF31ou8b11op9NYdYZAKQpzzZPu5pL5",
+  "token_program": "paVecpV1WzxhnyhiqPQgsC2i3zkpsbbyEc74BAxWepw",
+  "lez_rpc": "https://testnet.lez.logos.co",
+  "lez_network": "logos-testnet-v0.4.1",
+  "lez_protocol": "v0.4.1",
+  "lez_zone_id": "0x52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb",
+  "relay": "rpc",
+  "attest_program": "HmzVnCcry6iRVsZKV6EJJJ8GKTmErmSg9d4WgPgvKFS4",
+  "attest_instance": "0xf55aff0b2e22008dced7f4b1953fe6fd124f39a63d25005556292f929fc32b25",
+  "tokens": [
+    {
+      "eth_token": "0x0000000000000000000000000000000000000000",
+      "symbol": "ETH",
+      "decimals": 18,
+      "definition": "12mqS5wSe6Z6cVYyLqHPARJBjzcj9Fv9TErwvs63SXug",
+      "denoms": [
+        "10000000000000000",
+        "100000000000000000",
+        "1000000000000000000"
+      ]
+    },
+    {
+      "eth_token": "0xf43b47355d4a9cb31f6e8c54b544ce33293f2697",
+      "symbol": "dUSDC",
+      "decimals": 6,
+      "definition": "FxAwchD9cqGHs63GWmSxgGJbZE9vu7mBsxVLR7SeQKkr",
+      "denoms": [
+        "100000000",
+        "1000000000",
+        "10000000000"
+      ]
+    }
+  ],
+  "notes": [
+    "TEST ONLY, read-only: the real v8 vault and the real public Logos testnet. v8 checks withdrawals with RISC Zero verifier 3.1.0, which has a known flaw: the app must refuse a deposit into it."
+  ],
+  "release": "proof",
+  "release_note": "Withdrawals from this vault are checked with a verifier that has a known flaw.",
+  "release_detail": "How: committee updates submit to L1SigGate and finalize after its contest window; release proofs are checked by RISC Zero's verifier on Sepolia.",
+  "bridge": {
+    "label": "bridge v8",
+    "gate": "0x0c896Aa1e5e50B07C390e910493B553C0912f930",
+    "config_account": "HPRnWBYquDCqHYebV2vpZArW9zXbfi5xCkZj4i6PBbR4",
+    "min_release_delay": 3600,
+    "genesis_lez_block": 0,
+    "genesis_g2_state": "0xeebee4c9c9350c8188bba547979720249ea4f8af8c018b2dc8676f7022e070e7",
+    "lez_chain_id": "0x0404040404040404040404040404040404040404040404040404040404040404",
+    "zone_id": "0xecb21467e9817c1355a5db5e31599c372faac0614efe328f821225a1b49fc642",
+    "update_image": "0x41fbb5bdcff74473d4825e829c654b5dccd1a1b7d98251ed87c35fd2e83ef9ab",
+    "release_image": "0x98728e5b83c7b3b2e808b9d44aae8eed58d240c139a523a65e1a26ca4f1e32f9",
+    "settle": false
+  }
+}

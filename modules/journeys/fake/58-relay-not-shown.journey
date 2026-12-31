@@ -1,0 +1,37 @@
+# FAKE CHAINS: today's Names Wallet (it can't hand a proven claim over). The relay offers to pay, but the app never
+# shows it: not before the claim, not after it failed for want of LEZ, not on the Deposits and claims page.
+timeout 60000
+fake set {"sponsor":"0","relay_private":true,"wallet_relay":false,"wallet":"no_lez"}
+step in, up to the wait
+eval backend.loadUiModule('lez_bridge_ui')
+expect bridge.move.card :: root.section === "move" && root.moveState.step !== "loading"
+click bridge.move.main
+checkfake state.requests.some(r => r.kind === "access")
+fake act/others {"count":4}
+fake act/approve
+expect bridge.move.card :: root.accountsList.length > 0 && root.moveState.step === "amount"
+scrollto bridge.move.main
+fake set {"auto_approve":true}
+click bridge.move.main
+expect bridge.move.main :: root.moveState.step === "send" && root.depRequest !== null
+sendrequest bridge.move.card :: root.depRequest.steps
+fake act/eth_blocks {"count":400}
+fake act/light_client {"age_s":900}
+timeout 90000
+expect bridge.move.card :: root.moveState.step === "waiting"
+step the claim goes on by itself and fails plainly; no relay anywhere
+waitover
+eval backend.loadUiModule('lez_bridge_ui')
+expect bridge.move.card :: root.moveState.step === "claim"
+click bridge.move.main
+wait 2000
+fake act/approve
+expect bridge.move.card :: root.job !== null && root.job.state === "failed" && root.moveErrorText.indexOf("LEZ") >= 0
+expectgone bridge.move.relay
+expectgone bridge.move.relayFee
+shot failed
+expect bridge.move.card :: Logic.relayFee(root.claimPlan) === null
+click bridge.nav.pending
+wait 3000
+expectgone bridge.claim.relay
+shot claims-page

@@ -1,0 +1,12 @@
+# FAKE CHAINS: the keyboard alone. Tab goes from control to control as Qt orders them; whichever has the focus is on screen,
+# also below the fold, and Tab comes round to every page's own controls. root.tabbed() is what the Tab key calls first; the real key is
+# pressed in 73 (Linux only: the Mac's offscreen window has no keyboard).
+timeout 60000
+eval backend.loadUiModule('lez_bridge_ui')
+expect bridge.nav.settings :: root.cfg !== null && root.registry !== null
+click bridge.nav.settings
+wait 800
+dump bridge.nav.settings :: (function(self) { var it = self, off = [], n = 0; for (var i = 0; i < 70; i++) { it = it.nextItemInFocusChain(true); if (!it || it === self) break; root.tabbed(); it.forceActiveFocus(Qt.TabFocusReason); n++; var y = it.mapToItem(null, 0, 0).y; if (y < 0 || y + Math.min(it.height, 40) > self.Window.height) off.push(it.objectName || it.text || "?") } return n + " stops, off screen: " + off.join(", ") })(this)
+click bridge.nav.settings
+expect bridge.nav.settings :: (function(self) { var it = self, off = 0, n = 0; for (var i = 0; i < 70; i++) { it = it.nextItemInFocusChain(true); if (!it || it === self) break; root.tabbed(); it.forceActiveFocus(Qt.TabFocusReason); n++; var y = it.mapToItem(null, 0, 0).y; if (y < 0 || y + Math.min(it.height, 40) > self.Window.height) off++ } return n > 15 && off === 0 })(this)
+shot last

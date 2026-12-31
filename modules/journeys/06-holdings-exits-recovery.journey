@@ -1,0 +1,29 @@
+# 06-holdings-exits-recovery: Holdings Names-mode empty state (R15), Exits proof-checked heading on v5 (R5), Recovery screen opens read-only.
+# size: 1280 800
+
+step open LEZ Bridge and wait for initial load
+timeout 60000
+eval backend.loadUiModule('lez_bridge_ui')
+expectvisible bridge.home.heading
+expectgone bridge.home.loading
+
+step verify Holdings in Names Wallet mode hides contradictory empty box (R15)
+click bridge.nav.holdings
+expectgone bridge.holdings.loading
+expectvisible bridge.holdings.note
+expectgone bridge.holdings.empty
+
+step verify Exits heading on v5 reflects proof-checked releases (R5)
+click bridge.nav.exits
+expectvisible bridge.exits.note
+expect bridge.exits.note :: (function(n){ var s = ""; function walk(x){ if (x.text !== undefined) s += " " + x.text; for (var i = 0; i < x.children.length; i++) walk(x.children[i]); } walk(n); return s.indexOf("cannot release") < 0 && s.indexOf("checked by proof") >= 0 })(this)
+expectvisible bridge.exits.empty
+
+step verify Recovery screen opens cleanly with Scan disabled when empty
+click bridge.nav.recover
+expectvisible bridge.recover.account
+expectvisible bridge.recover.gap
+expect bridge.recover.scan :: this.enabledState === false
+
+step capture Recovery screen
+shot holdings-exits-recovery

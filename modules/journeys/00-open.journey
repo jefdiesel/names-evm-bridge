@@ -1,0 +1,5 @@
+# 00-open: the LEZ Bridge mini-app opens in Basecamp 0.4.2 with lez_bridge installed (no wallet, no sends).
+step open the LEZ Bridge mini-app
+eval backend.loadUiModule('lez_bridge_ui')
+wait 20000
+shot opened

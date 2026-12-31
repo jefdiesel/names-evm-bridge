@@ -1,0 +1,74 @@
+# helper: fails twice
+# FAKE CHAINS: the payout on the one screen when it doesn't go well: no payout service, paid out early by choice, the service
+# gives up, asked again, paid.
+timeout 90000
+include move-in.inc
+click bridge.move.secondary
+set bridge.move.backTo 0x37a46E7334Dd061E0C7E2298247EE9278d0d321F
+click bridge.move.main
+expect bridge.move.card :: root.moveState.step === "backReview"
+click bridge.move.main
+expect bridge.move.card :: root.moveState.step === "back"
+step nobody pays out
+fake set {"settle":false}
+fake act/update {}
+fake act/finalize
+click bridge.move.secondary
+expect bridge.move.card :: root.moveState.title === "Nobody pays out right now" && root.moveState.button === "Make the proof"
+expectvisible bridge.move.finishAlone
+shot no-service
+step the service is there; the person doesn't want to wait
+fake set {"settle":true}
+click bridge.move.secondary
+expect bridge.move.card :: root.moveState.step === "backWait"
+click bridge.move.secondary
+click bridge.move.backEarly
+# The page moved under the pointer: a second tap at once is not a yes, and it is said.
+click bridge.move.main
+expect bridge.move.card :: root.moveState.step === "backPay" && root.moveErrorText.indexOf("The page just moved") === 0
+shot moved
+wait 1000
+click bridge.move.main
+step this computer is short of memory: the proof stops, nothing is lost, and it works later
+expect bridge.move.card :: root.moveState.title === "The proof stopped" && root.moveState.action === "backPay"
+expect bridge.move.card :: root.moveState.text.indexOf("can't make the proof right now: only 18% of memory is free") > 0
+shot proof-stopped
+checkfake state.settled === 0
+step the second try is killed from outside, without a word from the helper
+click bridge.move.main
+expect bridge.move.card :: root.moveState.title === "The proof stopped" && root.moveState.text.indexOf("stopped from outside") > 0 && root.moveState.action === "backPay"
+shot proof-killed
+checkfake state.settled === 0
+click bridge.move.main
+checkfake state.settled === 1
+expect bridge.move.card :: root.moveState.step === "backPaying"
+step the service gives up; nothing is lost
+fake act/pay_fail {}
+expect bridge.move.card :: root.moveState.title === "The payout stopped" && root.moveState.action === "backPay"
+shot stopped
+step asked again, the service is busy: that is said, and the proof is kept
+fake set {"payout_busy":true}
+click bridge.move.main
+expect bridge.move.card :: root.moveErrorText.indexOf("checking another proof") >= 0 && root.moveErrorText.indexOf("Your proof is kept") > 0 && root.moveState.action === "backPay"
+expect bridge.move.card :: root.moveState.title === "The payout stopped" && root.moveState.text.indexOf("ran out of time") < 0
+expectgone bridge.move.errorRetry
+on bridge.move.card :: root.followExits()
+wait 6000
+expect bridge.move.card :: root.moveErrorText.indexOf("checking another proof") >= 0 && root.moveState.text.indexOf("ran out of time") < 0
+expectvisible bridge.move.main
+shot busy
+fake set {"payout_busy":false}
+click bridge.move.main
+checkfake state.settled === 2
+expect bridge.move.card :: root.moveState.step === "backPaying"
+step the service says it is paid; the app says so only when Ethereum shows it
+fake act/say_paid
+expect bridge.move.card :: root.moveState.title.indexOf("looking for the payment on Ethereum") > 0 && root.moveState.step === "backPaying"
+shot looking
+fake act/pay
+expect bridge.move.card :: root.moveState.step === "paid"
+expectvisible bridge.move.paidTo
+expectvisible bridge.move.copyPaidTx
+click bridge.move.copyPaidTx
+shot paid
+checkfake state.exit_secrets > 0 && state.leaks === 0

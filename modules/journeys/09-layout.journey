@@ -1,0 +1,52 @@
+# 09-layout: Desktop layout checks across key screens at 1280x800 and 900x800.
+# size: 1280 800
+
+step open LEZ Bridge at 1280x800
+timeout 60000
+eval backend.loadUiModule('lez_bridge_ui')
+expectvisible bridge.home.heading
+expectgone bridge.home.loading
+resize 1280 800
+
+step check screens fit at 1280x800
+fittext bridge.home.heading :: this.text
+click bridge.nav.registry
+expectvisible bridge.registry.heading
+fittext bridge.registry.heading :: this.text
+click bridge.nav.deposit
+expectvisible bridge.deposit.token.ETH
+fittext bridge.deposit.privacy.word :: this.text
+click bridge.nav.redeem
+expectvisible bridge.redeem.privacy
+fittext bridge.redeem.privacy.word :: this.text
+click bridge.nav.settings
+expectvisible bridge.settings.ethRpc
+click bridge.nav.admin
+expectgone bridge.admin.loading
+expectvisible bridge.admin.roles
+shot layout-1280
+
+step resize to 900x800 and verify screens stay usable
+resize 900 800
+click bridge.nav.home
+expectvisible bridge.home.heading
+fittext bridge.home.heading :: this.text
+scrollto bridge.home.tiles
+expectvisible bridge.home.tiles
+click bridge.nav.registry
+expectvisible bridge.registry.heading
+fittext bridge.registry.heading :: this.text
+click bridge.nav.deposit
+expectvisible bridge.deposit.token.ETH
+expectvisible bridge.deposit.amount
+expectvisible bridge.deposit.plan
+click bridge.nav.claimfile
+expectvisible bridge.claimfile.file
+click bridge.nav.redeem
+expectvisible bridge.redeem.privacy
+expectvisible bridge.redeem.amount
+click bridge.nav.settings
+expectvisible bridge.settings.ethRpc
+click bridge.nav.admin
+expectvisible bridge.admin.roles
+shot layout-900

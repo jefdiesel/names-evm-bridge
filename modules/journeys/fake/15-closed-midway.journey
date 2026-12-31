@@ -1,0 +1,12 @@
+# FAKE CHAINS. The app is closed after the deposit was sent, before anything else: it is all still there.
+timeout 60000
+include connect.inc
+fake act/others {"count":4}
+include deposit.inc
+step closed and opened again
+reopen
+eval backend.loadUiModule('lez_bridge_ui')
+expectvisible bridge.nav.deposit
+include claim.inc
+expect bridge.jobs.state :: root.job.state === "done"
+shot done

@@ -1,0 +1,35 @@
+# 08-admin: Admin screen loads cleanly on v5 with Attestation card hidden and zero QML TypeErrors (R1), roles populated, LEZ write controls disabled, and the Ethereum planner working against the real v5 vault.
+# size: 1280 800
+
+step open LEZ Bridge and navigate to Admin
+timeout 60000
+eval backend.loadUiModule('lez_bridge_ui')
+expectvisible bridge.home.heading
+expectgone bridge.home.loading
+click bridge.nav.admin
+
+step verify Admin loads with no error and Attestation card hidden on v5 (R1)
+expectgone bridge.admin.loading
+expectgone bridge.admin.error
+expectvisible bridge.admin.roles
+expectgone bridge.admin.attestation
+expect bridge.root :: this.admin !== null && this.admin.attestation === null
+
+step verify read-only guardrails on LEZ and Ethereum controls
+scrollto bridge.admin.freezeBtn
+expect bridge.admin.freezeBtn :: this.enabledState === false
+expect bridge.admin.unfreezeBtn :: this.enabledState === false
+
+step verify the Ethereum admin planner on v5: the pending list says v5 has no timelock, and a cap change plans as one instant call (read-only eth_calls; nothing is signed)
+scrollto bridge.admin.ethSettings
+expectvisible bridge.admin.ethSettings
+scrollto bridge.admin.ethPending
+expectvisible bridge.admin.ethPendingEmpty
+expect bridge.admin.ethPendingEmpty :: this.message.indexOf("no timelock") >= 0
+on bridge.root :: (function(r){ r.selectEthAdminGroup('limits'); r.admEthDepCap = '25,000'; r.admEthRelCap = '25,000'; r.planEthAdmin() })(this)
+scrollto bridge.admin.ethPlanResult
+expectvisible bridge.admin.ethPlanResult
+expect bridge.admin.ethPlanKind :: this.text === "Instant"
+
+step capture Admin
+shot admin

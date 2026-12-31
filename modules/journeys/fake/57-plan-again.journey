@@ -1,0 +1,30 @@
+# FAKE CHAINS: a withdrawal refused in the wallet, the app closed; "Plan it again" on Jobs still knows the amount and address.
+timeout 60000
+include move-in.inc
+step refused in the wallet
+fake set {"auto_approve":false}
+click bridge.nav.redeem
+set bridge.redeem.amount 0.01
+set bridge.redeem.recipient 0x37a46E7334Dd061E0C7E2298247EE9278d0d321F
+scrollto bridge.redeem.plan
+click bridge.redeem.plan
+checkfake state.requests.some(r => r.kind === "secret" && r.state === "pending")
+fake act/approve
+expect bridge.redeem.planCard :: root.rdmPlan !== null && root.rdmPlan.pieces.length === 1
+scrollto bridge.redeem.burn
+click bridge.redeem.burn
+checkfake state.requests.some(r => r.kind === "call" && r.state === "pending")
+fake act/reject
+expect bridge.jobs.state :: root.job !== null && root.job.kind === "redeem" && root.job.state === "cancelled"
+step the app is closed; the job still knows
+reopen
+eval backend.loadUiModule('lez_bridge_ui')
+expect bridge.move.card :: root.jobsList.length >= 2
+click bridge.nav.proving
+expect bridge.jobs.open.0 :: root.jobsList[0].kind === "redeem"
+click bridge.jobs.open.0
+expect bridge.jobs.retry :: root.job !== null && root.job.kind === "redeem"
+scrollto bridge.jobs.retry
+click bridge.jobs.retry
+expect bridge.redeem.recipient :: root.section === "redeem" && root.rdmTo === "0x37a46E7334Dd061E0C7E2298247EE9278d0d321F" && root.rdmAmount === "0.01"
+shot again

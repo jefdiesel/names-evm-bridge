@@ -1,0 +1,51 @@
+# FAKE CHAINS. The light client missed Ethereum's change of signers (as on the public testnet on 2026-12-30): from the
+# first minute no deposit is welcomed, although its last update is fresh, and a deposit already on its way gets no made-up time.
+timeout 60000
+include connect.inc
+fake act/others {"count":4}
+include deposit.inc
+step before: a time, and the usual pace
+fake act/eth_blocks {"count":100}
+click bridge.nav.move
+expect bridge.move.title :: this.text.indexOf("On its way to Logos: can arrive by about ") === 0
+step the light client loses track 15 minutes after its last update
+fake set {"lc_lost":true}
+click bridge.nav.registry
+wait 2500
+click bridge.registry.refresh
+expect bridge.registry.refresh :: root.canDeposit === false && root.depositsOpen.code === "light_client_stopped" && root.registry.attestation.anchor_age_s < 28800
+click bridge.nav.deposit
+expectvisible bridge.deposit.notOpen
+shot deposit
+click bridge.nav.home
+expectvisible bridge.home.notOpen
+shot home
+click bridge.nav.pending
+click bridge.pending.refresh
+expect bridge.pending.refresh :: root.deposits.deposits[0].light_client.pace === "stopped" && root.deposits.deposits[0].stage_text.indexOf("every 4 h") < 0
+shot pending
+step Move says why there is no time
+click bridge.nav.move
+expect bridge.move.title :: this.text === "On its way to Logos"
+expect bridge.move.text :: this.text.indexOf("There is no arrival time right now. Logos lost track of Ethereum") === 0
+expect bridge.move.card :: root.moveState.way.next.indexOf("Your next step: when it is your turn, ") === 0
+click bridge.move.details
+shot move
+step brought up to date: everything goes on by itself
+fake set {"lc_lost":false}
+fake act/eth_blocks {"count":400}
+fake act/light_client {"age_s":900}
+click bridge.nav.registry
+wait 2500
+click bridge.registry.refresh
+expect bridge.registry.refresh :: root.canDeposit === true
+click bridge.nav.pending
+click bridge.pending.refresh
+expect bridge.pending.refresh :: ["waiting","claimable"].indexOf(root.deposits.deposits[0].stage) >= 0
+step nine hours without an update: late, and no time either is made up for new deposits
+fake act/light_client {"age_s":32400}
+click bridge.nav.registry
+wait 2500
+click bridge.registry.refresh
+expect bridge.registry.refresh :: root.depositsOpen.code === "light_client_stale" && root.depositsOpen.text.indexOf("9 h ago") > 0
+shot late
