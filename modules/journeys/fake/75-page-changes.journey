@@ -1,0 +1,52 @@
+# FAKE CHAINS: the step changes by itself while the hand is on its way to the quiet button. The press lands where the quiet button
+# stood, and must not ask for the payout: up to 0.2.8 "Pay me out" and "Try again" came up in that very place.
+timeout 90000
+include move-in.inc
+click bridge.move.secondary
+set bridge.move.backTo 0x37a46E7334Dd061E0C7E2298247EE9278d0d321F
+click bridge.move.main
+expect bridge.move.card :: root.moveState.step === "backReview"
+click bridge.move.main
+expect bridge.move.card :: root.moveState.step === "back"
+step "Keep waiting", and the wait ends at that moment
+fake act/update {}
+fake act/finalize
+on bridge.move.card :: root.followExits()
+expect bridge.move.card :: root.moveState.step === "backWait"
+click bridge.move.secondary
+expect bridge.move.secondary :: this.text === "Keep waiting"
+shot keep-waiting
+on bridge.move.secondary :: this.forceActiveFocus()
+scrollto bridge.move.secondary
+remember bridge.move.secondary
+waitends
+on bridge.move.card :: root.followExits()
+pressthere bridge.move.card :: root.moveState.step === "backPay"
+shot pressed
+wait 2500
+expect bridge.move.card :: root.moveState.step === "backPay" && root.moveState.button === "Pay me out"
+checkfake state.settled === 0
+expectgone bridge.move.elapsed
+step the keyboard is not on the paying button either
+expect bridge.move.main :: !this.activeFocus
+step a press that is meant pays
+click bridge.move.main
+checkfake state.settled === 1
+expect bridge.move.card :: root.moveState.step === "backPaying"
+step "Check now", and the service gives up at that moment
+shot check-now
+scrollto bridge.move.secondary
+remember bridge.move.secondary
+fake act/pay_fail {}
+pressthere bridge.move.card :: root.moveState.title === "The payout stopped"
+wait 2500
+checkfake state.settled === 1
+shot stopped
+step a hand that is late: pressed twice on the paying button, the step changes in between
+on bridge.move.main :: this.forceActiveFocus()
+press bridge.move.main
+checkfake state.settled === 2
+expect bridge.move.card :: root.moveState.step === "backPaying"
+fake act/pay_fail {}
+expect bridge.move.card :: root.moveState.title === "The payout stopped"
+expect bridge.move.main :: !this.activeFocus

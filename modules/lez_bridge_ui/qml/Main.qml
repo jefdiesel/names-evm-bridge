@@ -100,7 +100,9 @@ Item {
     readonly property int sp6: 40
     readonly property int radius: 8
     readonly property int contentWidth: 760
-    readonly property bool narrow: width < 860   // the sidebar stays, the page gets less than about 580 px
+    readonly property bool compact: width > 0 && width < 700 // the menu goes above the page, as in Names Wallet, and the page gets the whole width
+    readonly property bool small: width - (compact ? 0 : 232) < 450 // a phone-sized page: what stands side by side goes one under the other
+    readonly property bool narrow: width - (compact ? 0 : 232) < 628 // the page itself has little room
 
     // Tones: ok and info are ink (state by shape and word), warn is ochre (Less private),
     // bad is red, accent is the orange, muted is dim.
@@ -412,6 +414,27 @@ Item {
     property bool byTab: false
     function tabbed() { byTab = true; Qt.callLater(function() { root.byTab = false }) }
     Item { id: tabWatch; width: 0; height: 0; Keys.onPressed: function(e) { if (e.key === Qt.Key_Tab || e.key === Qt.Key_Backtab) root.tabbed(); e.accepted = false } }
+    // Buttons change by themselves (a wait ends, a payout stops). A press aimed at what stood there a moment before is not a yes:
+    // for a short time after such a change it does nothing, and the app says so in a line that moves nothing.
+    property bool settled: true
+    property bool cardMoved: false
+    property bool tooSoonShown: false
+    onSettledChanged: if (settled) cardMoved = false
+    function pageChanged() { settled = false; settleTimer.restart() }
+    // The page only moved (a text got longer): one pause in 3 s at most, so that a page that keeps moving can still be used.
+    property double shiftedAt: 0
+    function pageShifted() { if (Date.now() - shiftedAt < 3000) return; shiftedAt = Date.now(); pageChanged() }
+    // what: the button and what it does. Pressed again after the refusal, it is meant, however often the page changes meanwhile.
+    property string refused: ""
+    property double refusedAt: 0
+    function tooSoon(what) {
+        var since = Date.now() - refusedAt, meant = refused === what && since >= 400 && since < 10000
+        if (settled || meant) { refused = ""; tooSoonShown = false; return false }
+        if (refused !== what || since >= 400) { refused = what; refusedAt = Date.now() }
+        cardMoved = false; tooSoonShown = true; tooSoonTimer.restart(); tooSoonBox.say(); return true
+    }
+    Timer { id: settleTimer; interval: 700; onTriggered: root.settled = true }
+    Timer { id: tooSoonTimer; interval: 5000; onTriggered: root.tooSoonShown = false }
     Timer { id: copyResetTimer; interval: 1600; onTriggered: root.admCopiedKey = "" }
     function copyField(key, text) {
         clipHelper.text = String(text || "")
@@ -771,7 +794,6 @@ Item {
     property var payoutErrors: ({})
     property var payoutRefused: ({})   // true: the answer to something the person pressed; the app's own reading leaves it there
     property var payoutBusy: ({})
-    property double payoutTickedAt: 0    // the page moves when "Don't wait" is ticked: a second tap at once is not a yes
     property var payoutThenAsk: ({})    // "Pay me out" pressed: ask the service once the proof is made
     readonly property bool helperMissing: root.registry !== null && root.registry.payout_helper !== undefined && root.registry.payout_helper.here === false
     property var payoutEarly: ({})      // the person skips the random wait (less private)
@@ -808,7 +830,6 @@ Item {
     }
     function payoutAct(id) {
         var p = payouts[id], early = payoutEarly[id] === true, act = Logic.payoutStep(p, early).act
-        if (act === "settle" && early && Date.now() - payoutTickedAt < 800) { setIn("payoutErrors", id, "The page just moved under your pointer. Press Pay me out again if you meant it."); return }
         if (act === "prove" || (act === "settle" && !p.receipt)) {
             setIn("payoutThenAsk", id, act === "settle")
             payoutCall(id, "send_back_prove", [p.id])
@@ -1651,6 +1672,13 @@ Item {
         wrapMode: Text.WordWrap
         lineHeight: 1.3
         font.features: { "tnum": 1 }
+        Layout.maximumWidth: root.small ? page.width - 2 * root.sp4 : Number.POSITIVE_INFINITY // wraps inside the card, whoever holds it
+    }
+    // A row that becomes a column on a small page.
+    component Fold: GridLayout {
+        property real spacing: 5
+        columns: root.small ? 1 : 50
+        columnSpacing: spacing; rowSpacing: Math.min(spacing, root.sp2)
     }
     component Muted: Label { color: root.pal.textSecondary }
     component Small: Label { font.pixelSize: root.fsSmall; color: root.pal.textSecondary }
@@ -1706,7 +1734,8 @@ Item {
         property string why: ""        // why it is disabled, said beside it and to screen readers
         signal clicked()
         implicitWidth: btnText.implicitWidth + 2 * root.sp4
-        implicitHeight: 34
+        implicitHeight: root.small ? Math.max(34, btnText.implicitHeight + root.sp3) : 34
+        Layout.maximumWidth: root.small ? page.width - 2 * root.sp4 : Number.POSITIVE_INFINITY
         radius: 6
         activeFocusOnTab: enabledState
         Keys.forwardTo: [tabWatch]
@@ -1715,10 +1744,11 @@ Item {
         border.width: activeFocus ? 2 : 1
         Accessible.role: Accessible.Button
         Accessible.name: text + (enabledState ? "" : (why ? ". Unavailable: " + why : ". Unavailable"))
-        Keys.onReturnPressed: if (enabledState) clicked()
-        Keys.onSpacePressed: if (enabledState) clicked()
+        Keys.onReturnPressed: function(e) { if (enabledState && !e.isAutoRepeat) clicked() } // a key held down is one press
+        Keys.onSpacePressed: function(e) { if (enabledState && !e.isAutoRepeat) clicked() }
         Text {
             id: btnText; anchors.centerIn: parent; text: btn.text
+            width: root.small ? Math.min(implicitWidth, btn.width - 2 * root.sp3) : implicitWidth; wrapMode: root.small ? Text.Wrap : Text.NoWrap; horizontalAlignment: Text.AlignHCenter
             color: !btn.enabledState ? root.pal.textTertiary : btn.primary ? root.pal.onAccent : root.pal.text
             font.family: root.sans; font.pixelSize: root.fsBody; font.weight: Font.DemiBold
         }
@@ -1754,6 +1784,8 @@ Item {
         Text {
             anchors.verticalCenter: parent.verticalCenter; anchors.left: parent.left; anchors.leftMargin: root.sp3
             visible: !!(input.text === "" && !input.activeFocus); text: fld.placeholder
+            readonly property bool mayEnd: true // the line above the field says it in full
+            width: parent.width - 2 * root.sp3; elide: Text.ElideRight
             color: root.pal.textPlaceholder; font.family: root.sans; font.pixelSize: root.fsBody
         }
     }
@@ -1806,7 +1838,7 @@ Item {
                 // A Flow, so a badge that does not fit beside the title goes under it (never past the edge).
                 Flow {
                     Layout.fillWidth: true; spacing: root.sp2
-                    Label { text: opt.title; font.weight: Font.DemiBold }
+                    Label { text: opt.title; width: root.small ? Math.min(implicitWidth, parent.width) : implicitWidth; font.weight: Font.DemiBold }
                     Chip { visible: opt.badge !== ""; text: opt.badge; tone: opt.badgeTone; glyph: opt.badgeGlyph }
                 }
                 Small { text: opt.detail; Layout.fillWidth: true; visible: text !== "" }
@@ -1844,14 +1876,14 @@ Item {
         property string k: ""
         property string v: ""
         property bool monoValue: false
-        property int keyWidth: root.narrow ? 130 : 170
+        property int keyWidth: root.small ? 92 : root.narrow ? 130 : 170
         Layout.fillWidth: true
         spacing: root.sp3
         Small { text: kv.k; Layout.preferredWidth: kv.keyWidth; Layout.alignment: Qt.AlignTop }
         Text {
             text: kv.v; Layout.fillWidth: true; color: root.pal.text
             font.family: kv.monoValue ? root.mono : root.sans; font.pixelSize: kv.monoValue ? root.fsSmall : root.fsBody
-            wrapMode: kv.monoValue ? Text.WrapAnywhere : Text.Wrap
+            wrapMode: kv.monoValue ? Text.WrapAnywhere : Text.WrapAtWordBoundaryOrAnywhere
         }
     }
 
@@ -1928,7 +1960,7 @@ Item {
                 text: txStep.step && txStep.step.text ? String(txStep.step.text) : "Transaction step"
                 font.weight: Font.DemiBold
             }
-            RowLayout {
+            Fold {
                 Layout.fillWidth: true; spacing: root.sp2
                 Small { text: "To"; Layout.preferredWidth: 56; Layout.alignment: Qt.AlignTop }
                 Text {
@@ -1942,7 +1974,7 @@ Item {
                     onClicked: root.copyField(txStep.keyPrefix + ":to", txStep.step ? txStep.step.to : "")
                 }
             }
-            RowLayout {
+            Fold {
                 Layout.fillWidth: true; spacing: root.sp2
                 Small { text: "Value"; Layout.preferredWidth: 56; Layout.alignment: Qt.AlignTop }
                 Text {
@@ -1956,7 +1988,7 @@ Item {
                     onClicked: root.copyField(txStep.keyPrefix + ":value", txStep.step ? txStep.step.value : "0")
                 }
             }
-            RowLayout {
+            Fold {
                 Layout.fillWidth: true; spacing: root.sp2
                 Small { text: "Data"; Layout.preferredWidth: 56; Layout.alignment: Qt.AlignTop }
                 Text {
@@ -2009,7 +2041,7 @@ Item {
             }
         }
         Label { objectName: "bridge.walletNeeds.message"; text: root.walletNeeds ? root.walletNeeds.message : ""; Layout.fillWidth: true }
-        RowLayout {
+        Fold {
             Layout.fillWidth: true
             Small { text: root.walletNeedsState === "" || root.walletNeedsState === "pending" ? "Open the Names app to answer it. This screen carries on by itself once you approve." : Logic.requestWords(root.walletNeedsState) + ": nothing was signed or sent."; Layout.fillWidth: true }
             Btn { objectName: "bridge.walletNeeds.checkNow"; text: "Check now"; visible: root.walletNeedsState === "" || root.walletNeedsState === "pending"; onClicked: root.pollNeeds(true) }
@@ -2062,12 +2094,12 @@ Item {
         Keys.onReturnPressed: open = !open
         ColumnLayout {
             id: railCol; anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.margins: root.sp3; spacing: root.sp2
-            RowLayout {
-                Layout.fillWidth: true; spacing: root.sp3
-                Shield { kind: rail.look.glyph; color: root.tone(rail.look.tone); Layout.alignment: Qt.AlignTop }
-                Label { objectName: rail.objectName ? rail.objectName + ".word" : ""; text: rail.look.word; font.weight: Font.Bold; color: root.tone(rail.look.tone); Layout.alignment: Qt.AlignTop; wrapMode: Text.NoWrap }
-                Label { objectName: rail.objectName ? rail.objectName + ".headline" : ""; text: Logic.privacyHeadline(rail.report, rail.settled); Layout.fillWidth: true; color: rail.look.tone === "ok" ? root.pal.textSecondary : root.pal.text }
-                Small { objectName: rail.objectName ? rail.objectName + ".toggle" : ""; text: rail.open ? "Hide" : "What is public?"; color: root.pal.accentText; font.weight: Font.DemiBold; Layout.alignment: Qt.AlignTop }
+            GridLayout {
+                Layout.fillWidth: true; columnSpacing: root.sp3; rowSpacing: root.sp1; columns: 4
+                Shield { kind: rail.look.glyph; color: root.tone(rail.look.tone); Layout.row: 0; Layout.column: 0; Layout.alignment: Qt.AlignTop }
+                Label { objectName: rail.objectName ? rail.objectName + ".word" : ""; text: rail.look.word; Layout.row: 0; Layout.column: 1; font.weight: Font.Bold; color: root.tone(rail.look.tone); Layout.alignment: Qt.AlignTop; Layout.fillWidth: root.small; wrapMode: root.small ? Text.Wrap : Text.NoWrap }
+                Label { objectName: rail.objectName ? rail.objectName + ".headline" : ""; text: Logic.privacyHeadline(rail.report, rail.settled); Layout.fillWidth: true; Layout.row: root.small ? 1 : 0; Layout.column: root.small ? 0 : 2; Layout.columnSpan: root.small ? 4 : 1; color: rail.look.tone === "ok" ? root.pal.textSecondary : root.pal.text }
+                Small { objectName: rail.objectName ? rail.objectName + ".toggle" : ""; text: rail.open ? "Hide" : "What is public?"; color: root.pal.accentText; font.weight: Font.DemiBold; Layout.row: 0; Layout.column: 3; Layout.alignment: Qt.AlignTop }
             }
             Small {
                 objectName: rail.objectName ? rail.objectName + ".delay" : ""
@@ -2168,8 +2200,8 @@ Item {
         property string text: ""
         property string badge: ""
         property string badgeTone: "solid"
-        Layout.fillWidth: true
-        implicitHeight: 34
+        width: root.compact ? navRow.implicitWidth + root.sp3 + root.sp2 : parent.width
+        implicitHeight: root.compact ? 30 : 34
         radius: 6
         readonly property bool current: root.section === key || (key === "pending" && root.section === "claim")
         color: current ? root.pal.backgroundSecondary : navArea.containsMouse ? root.pal.surfaceInteractiveHover : "transparent"
@@ -2184,6 +2216,7 @@ Item {
         Keys.onSpacePressed: root.go(key)
         Rectangle { visible: nav.current; width: 3; height: 18; radius: 2; color: root.pal.primary; anchors.left: parent.left; anchors.leftMargin: 2; anchors.verticalCenter: parent.verticalCenter }
         RowLayout {
+            id: navRow
             anchors.fill: parent; anchors.leftMargin: root.sp3; anchors.rightMargin: root.sp2
             Label { text: nav.text; font.weight: nav.current ? Font.DemiBold : Font.Normal; Layout.fillWidth: true; wrapMode: Text.NoWrap }
             Chip { visible: nav.badge !== ""; text: nav.badge; tone: nav.badgeTone }
@@ -2191,61 +2224,78 @@ Item {
         MouseArea { id: navArea; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: { nav.forceActiveFocus(); root.go(nav.key) } }
     }
 
+    component NavLine: Item {
+        visible: !root.compact
+        width: parent.width; height: 2 * root.sp2 + 1
+        Rectangle { y: root.sp2; width: parent.width; height: 1; color: root.pal.border }
+    }
+
     // ── Layout ──────────────────────────────────────────────────────────
 
     Rectangle { anchors.fill: parent; color: root.pal.background }
 
-    RowLayout {
+    GridLayout {
         anchors.fill: parent
-        spacing: 0
+        columns: root.compact ? 1 : 2
+        columnSpacing: 0; rowSpacing: 0
 
-        // Sidebar
+        // Sidebar; in a small window a few lines of links above the page
         Rectangle {
-            Layout.fillHeight: true
-            Layout.preferredWidth: 232
+            objectName: "bridge.sidebar"
+            Layout.fillHeight: !root.compact; Layout.fillWidth: root.compact
+            Layout.preferredWidth: root.compact ? -1 : 232
+            Layout.preferredHeight: root.compact ? sideCol.implicitHeight + 2 * root.sp2 : -1
             color: root.pal.sidebar
-            Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: root.pal.border }
+            Rectangle { visible: !root.compact; anchors.right: parent.right; width: 1; height: parent.height; color: root.pal.border }
+            Rectangle { visible: root.compact; anchors.bottom: parent.bottom; width: parent.width; height: 1; color: root.pal.border }
             ColumnLayout {
-                anchors.fill: parent; anchors.margins: root.sp3; spacing: 2
+                id: sideCol
+                anchors.fill: parent; anchors.margins: root.compact ? root.sp2 : root.sp3; spacing: 2
                 RowLayout {
-                    Layout.bottomMargin: root.sp4; Layout.leftMargin: root.sp1; Layout.topMargin: root.sp1; spacing: root.sp3
+                    Layout.bottomMargin: root.compact ? 0 : root.sp4; Layout.leftMargin: root.sp1; Layout.topMargin: root.sp1; spacing: root.sp3
                     // The mark: a white η on an orange rounded tile.
                     Rectangle {
-                        width: 32; height: 32; radius: 8; color: root.pal.primary
+                        visible: !root.compact; width: 32; height: 32; radius: 8; color: root.pal.primary
                         Accessible.role: Accessible.Graphic; Accessible.name: "LEZ Bridge"
                         Text { anchors.centerIn: parent; anchors.verticalCenterOffset: 2; text: "η"; color: "#ffffff"; font.family: root.sans; font.pixelSize: 22; font.weight: Font.DemiBold }
                     }
                     ColumnLayout {
                         spacing: 0
                         Label { text: "LEZ Bridge"; font.weight: Font.Bold; font.pixelSize: root.fsLead }
-                        Small { text: "Ethereum and Logos, privately" }
+                        Small { visible: !root.compact; text: "Ethereum and Logos, privately" }
                     }
+                    Item { visible: root.compact; Layout.fillWidth: true }
+                    Small { visible: root.compact; text: Logic.dataModeText(root.fixtureMode, root.cfg); color: root.pal.text }
                 }
-                NavItem { objectName: "bridge.nav.move"; key: "move"; text: "Move"; badge: Logic.moveBadge(root.moveState); badgeTone: "accent" }
-                Rectangle { Layout.fillWidth: true; Layout.topMargin: root.sp2; Layout.bottomMargin: root.sp1; height: 1; color: root.pal.border }
-                Small { objectName: "bridge.nav.detailsHeading"; text: "Details"; font.weight: Font.DemiBold; Layout.leftMargin: root.sp3; Layout.topMargin: root.sp1; Layout.bottomMargin: 2 }
-                NavItem { objectName: "bridge.nav.home"; key: "home"; text: "Overview" }
-                NavItem { objectName: "bridge.nav.registry"; key: "registry"; text: "Registry" }
-                Rectangle { Layout.fillWidth: true; Layout.topMargin: root.sp2; Layout.bottomMargin: root.sp2; height: 1; color: root.pal.border }
-                NavItem { objectName: "bridge.nav.deposit"; key: "deposit"; text: "Deposit" }
-                NavItem {
-                    objectName: "bridge.nav.pending"
-                    key: "pending"; text: "Deposits and claims"
-                    readonly property int ready: (root.deposits ? root.deposits.deposits : []).filter(function(d) { return d.stage === "claimable" }).length
-                    badge: ready > 0 ? String(ready) : ""; badgeTone: "solid"
+                Flow {
+                    Layout.fillWidth: true; spacing: 2
+                    NavItem { objectName: "bridge.nav.move"; key: "move"; text: "Move"; badge: Logic.moveBadge(root.moveState); badgeTone: "accent" }
+                    NavLine {}
+                    Small { objectName: "bridge.nav.detailsHeading"; visible: !root.compact; width: parent.width; leftPadding: root.sp3; topPadding: root.sp1; bottomPadding: 2; text: "Details"; font.weight: Font.DemiBold }
+                    NavItem { objectName: "bridge.nav.home"; key: "home"; text: "Overview" }
+                    NavItem { objectName: "bridge.nav.registry"; key: "registry"; text: "Registry" }
+                    NavLine {}
+                    NavItem { objectName: "bridge.nav.deposit"; key: "deposit"; text: "Deposit" }
+                    NavItem {
+                        objectName: "bridge.nav.pending"
+                        key: "pending"; text: "Deposits and claims"
+                        readonly property int ready: (root.deposits ? root.deposits.deposits : []).filter(function(d) { return d.stage === "claimable" }).length
+                        badge: ready > 0 ? String(ready) : ""; badgeTone: "solid"
+                    }
+                    NavItem { objectName: "bridge.nav.claimfile"; key: "claimfile"; text: "Claim a deposit"; badge: root.rcJob && root.rcJob.state === "running" ? "running" : ""; badgeTone: "accent" }
+                    NavLine {}
+                    NavItem { objectName: "bridge.nav.holdings"; key: "holdings"; text: "Holdings" }
+                    NavItem { objectName: "bridge.nav.redeem"; key: "redeem"; text: "Redeem" }
+                    NavItem { objectName: "bridge.nav.exits"; key: "exits"; text: "Sent back" }
+                    NavLine {}
+                    NavItem { objectName: "bridge.nav.proving"; key: "proving"; text: "Jobs"; badge: root.activeJob ? "running" : ""; badgeTone: "accent" }
+                    NavItem { objectName: "bridge.nav.recover"; key: "recover"; text: "Find my money" }
+                    NavItem { objectName: "bridge.nav.settings"; key: "settings"; text: "Settings" }
+                    NavItem { objectName: "bridge.nav.admin"; key: "admin"; text: "Admin" }
                 }
-                NavItem { objectName: "bridge.nav.claimfile"; key: "claimfile"; text: "Claim a deposit"; badge: root.rcJob && root.rcJob.state === "running" ? "running" : ""; badgeTone: "accent" }
-                Rectangle { Layout.fillWidth: true; Layout.topMargin: root.sp2; Layout.bottomMargin: root.sp2; height: 1; color: root.pal.border }
-                NavItem { objectName: "bridge.nav.holdings"; key: "holdings"; text: "Holdings" }
-                NavItem { objectName: "bridge.nav.redeem"; key: "redeem"; text: "Redeem" }
-                NavItem { objectName: "bridge.nav.exits"; key: "exits"; text: "Sent back" }
-                Rectangle { Layout.fillWidth: true; Layout.topMargin: root.sp2; Layout.bottomMargin: root.sp2; height: 1; color: root.pal.border }
-                NavItem { objectName: "bridge.nav.proving"; key: "proving"; text: "Jobs"; badge: root.activeJob ? "running" : ""; badgeTone: "accent" }
-                NavItem { objectName: "bridge.nav.recover"; key: "recover"; text: "Find my money" }
-                NavItem { objectName: "bridge.nav.settings"; key: "settings"; text: "Settings" }
-                NavItem { objectName: "bridge.nav.admin"; key: "admin"; text: "Admin" }
-                Item { Layout.fillHeight: true }
+                Item { visible: !root.compact; Layout.fillHeight: true }
                 ColumnLayout {
+                    visible: !root.compact
                     Layout.fillWidth: true; Layout.leftMargin: root.sp2; Layout.bottomMargin: root.sp1; spacing: 4
                     Small { objectName: "bridge.sidebar.ethNetwork"; text: "Ethereum: Sepolia, a public testnet"; visible: !!root.cfg && root.cfg.deployment.chain_id === 11155111 && Logic.dataModeText(root.fixtureMode, root.cfg) !== "Test data, not a real network" }
                     Small { objectName: "bridge.sidebar.lezNetwork"; text: "Logos: " + (root.cfg ? root.cfg.lez_network : "…") }
@@ -2269,6 +2319,7 @@ Item {
         }
         Flickable {
             id: flick
+            onYChanged: { root.cardMoved = true; root.pageChanged() } // the card above comes and goes by itself: the whole page moves
             Layout.fillWidth: true
             Layout.fillHeight: true
             contentWidth: width
@@ -2288,11 +2339,30 @@ Item {
                 else if (bottom > contentY + height) contentY = Math.min(contentHeight - height, bottom - height + root.sp4)
             }
 
+            MouseArea { parent: flick; anchors.fill: parent; z: 9; enabled: root.cardMoved; onClicked: root.tooSoon("page") }
+            Rectangle {
+                id: tooSoonBox
+                objectName: "bridge.shell.tooSoon"
+                property int said: 0
+                function say() { said += 1; Accessible.announce(tooSoonText.text, Accessible.Assertive) } // read out, also when it is shown already
+                parent: flick; z: 10; visible: root.tooSoonShown
+                x: page.x; anchors.bottom: parent.bottom; anchors.bottomMargin: root.sp3
+                width: Math.min(page.width, tooSoonText.implicitWidth + 2 * root.sp4); height: tooSoonText.height + 2 * root.sp3
+                radius: root.radius; color: root.pal.text
+                Accessible.role: Accessible.AlertMessage; Accessible.name: tooSoonText.text
+                Label {
+                    id: tooSoonText
+                    x: root.sp4; y: root.sp3; width: parent.width - 2 * root.sp4
+                    color: root.pal.background; text: "This page just changed. Press again if you meant it."
+                }
+            }
+
             ColumnLayout {
                 id: page
-                x: Math.max(root.sp5, (flick.width - root.contentWidth) / 2)
+                readonly property int side: root.compact ? root.sp4 : root.sp5
+                x: Math.max(side, (flick.width - root.contentWidth) / 2)
                 y: root.sp5
-                width: Math.min(root.contentWidth, flick.width - 2 * root.sp5)
+                width: Math.min(root.contentWidth, flick.width - 2 * side)
                 spacing: root.sp4
 
                 StateBox {
@@ -2335,7 +2405,7 @@ Item {
                                 }
                                 Label { objectName: "bridge.move.sent"; Layout.fillWidth: true; font.weight: Font.DemiBold; text: root.moveState.sent ? root.moveState.sent.line : "" }
                             }
-                            RowLayout {
+                            Fold {
                                 visible: !!(root.moveState.sent && root.moveState.sent.tx)
                                 Layout.fillWidth: true
                                 Layout.leftMargin: 18 + root.sp2
@@ -2406,6 +2476,8 @@ Item {
                         }
 
                         Heading {
+                            id: moveTitle
+                            Keys.forwardTo: [tabWatch]
                             objectName: "bridge.move.title"
                             Layout.fillWidth: true
                             text: root.moveState.title
@@ -2871,7 +2943,7 @@ Item {
                                 visible: root.moveBackActivePlan !== null || root.moveBackRecipient !== ""
                                 KV { objectName: "bridge.move.backReceive"; visible: root.moveBackActivePlan !== null; keyWidth: 110; k: "You receive"; v: root.moveBackActivePlan ? (root.moveBackActivePlan.receive_text || root.moveBackActivePlan.amount_text) + " " + root.moveBackActivePlan.symbol : "" }
                                 KV { objectName: "bridge.move.backFee"; visible: root.moveBackActivePlan !== null; keyWidth: 110; k: "Fee"; v: root.moveBackActivePlan ? Logic.backPlanFeeText(root.moveBackActivePlan) : "" }
-                                RowLayout {
+                                Fold {
                                     visible: root.moveBackRecipient !== ""
                                     Layout.fillWidth: true
                                     spacing: root.sp3
@@ -2928,7 +3000,6 @@ Item {
                                 text: "Less private: the timing can link this payout to what I sent back"
                                 onToggled: {
                                     if (root.moveBackExitId === "") return
-                                    root.payoutTickedAt = Date.now()
                                     root.setIn("payoutEarly", root.moveBackExitId, root.payoutEarly[root.moveBackExitId] !== true)
                                 }
                             }
@@ -3053,22 +3124,38 @@ Item {
 
                         // Said before the payment: what everybody will see of it.
                         PrivacyRail { objectName: "bridge.move.privacy"; visible: root.moveState.step === "send" && root.depRequest !== null; report: root.depRequest ? root.depRequest.privacy : null }
-                        // One primary button (shown when active or blocked by a checkbox) and at most one quiet secondary button.
-                        Flow {
+                        // One primary button (shown when active or blocked by a checkbox) and at most one quiet secondary button, each on
+                        // its own line: when the step changes by itself, the primary one never comes up where the quiet one stood.
+                        Item {
+                            id: moveButtons
+                            objectName: "bridge.move.buttons"
                             Layout.fillWidth: true
                             Layout.topMargin: root.sp3
-                            spacing: root.sp2
+                            readonly property bool hasMain: root.moveState.action !== "" || root.moveState.blockedBy !== ""
+                            implicitHeight: moveQuiet.mode !== "" ? moveQuiet.y + moveQuiet.height : hasMain ? moveMain.height : 0
+                            readonly property string means: [root.moveState.step, root.moveState.action, root.moveState.button].join("|")
+                            readonly property string shape: means + "|" + moveQuiet.mode
+                            onShapeChanged: root.pageChanged()
+                            readonly property int place: Math.round(y) + Math.round(moveCard.y)
+                            onPlaceChanged: root.pageShifted()
+                            // Nor does the keyboard: what had the focus as one thing doesn't keep it as another.
+                            onMeansChanged: if (moveMain.focus) { if (root.section === "move") moveTitle.forceActiveFocus(); else moveMain.focus = false }
                             Btn {
+                                id: moveMain
+                                width: Math.min(implicitWidth, moveButtons.width)
                                 objectName: "bridge.move.main"
-                                visible: root.moveState.action !== "" || root.moveState.blockedBy !== ""
+                                visible: moveButtons.hasMain
                                 primary: root.moveState.action !== "cancel"
                                 text: root.moveState.action === "copy" && root.admCopiedKey === "move:request" ? "Copied" : root.moveState.button
                                 enabledState: root.moveCanRunMain
                                 why: root.moveState.blockedBy
-                                onClicked: { if (root.moveCanRunMain) root.moveRunAction() }
+                                onClicked: { if (root.moveCanRunMain && !root.tooSoon(moveButtons.means)) root.moveRunAction() }
                             }
                             Btn {
+                                id: moveQuiet
                                 objectName: "bridge.move.secondary"
+                                y: moveMain.height + root.sp2
+                                width: Math.min(implicitWidth, moveButtons.width)
                                 readonly property string mode: {
                                     var st = root.moveState.step
                                     if (st === "send") return "reset"
@@ -3107,6 +3194,7 @@ Item {
                                     : mode === "checkExits" ? !root.chainsRefreshing
                                     : true
                                 onClicked: {
+                                    if (root.tooSoon("quiet|" + mode)) return
                                     if (mode === "reset") { root.depShown = -1; root.depMade = ({}); root.depError = "" }
                                     else if (mode === "sendBack") { root.openMoveBack() }
                                     else if (mode === "backClose") { root.moveBackOpen = false; root.rdmPlan = null; root.rdmError = ""; root.rdmConfirm = false }
@@ -3218,11 +3306,11 @@ Item {
                             Repeater {
                                 model: root.deposits ? root.deposits.deposits : []
                                 delegate: Rectangle {
-                                    Layout.fillWidth: true; implicitHeight: Math.max(56, depRow.implicitHeight + root.sp3); color: "transparent"
+                                    Layout.fillWidth: true; implicitHeight: Math.max(56, depRow.implicitHeight + (root.small ? 2 : 1) * root.sp3); color: "transparent"
                                     Rectangle { visible: index > 0; anchors.top: parent.top; anchors.left: parent.left; anchors.right: parent.right; anchors.leftMargin: root.sp4; anchors.rightMargin: root.sp4; height: 1; color: root.cLine }
-                                    RowLayout {
+                                    Fold {
                                         id: depRow
-                                        anchors.fill: parent; anchors.leftMargin: root.sp4; anchors.rightMargin: root.sp3; spacing: root.sp3
+                                        anchors.fill: parent; anchors.topMargin: root.small ? root.sp3 : 0; anchors.bottomMargin: anchors.topMargin; anchors.leftMargin: root.sp4; anchors.rightMargin: root.sp3; spacing: root.sp3
                                         Label { text: modelData.denom_text + " " + modelData.symbol; font.weight: Font.DemiBold; Layout.preferredWidth: root.narrow ? 100 : 130; wrapMode: Text.NoWrap }
                                         ColumnLayout {
                                             Layout.fillWidth: true; spacing: 0
@@ -3250,7 +3338,7 @@ Item {
                         model: Logic.homeWithdrawals(root.liveExits, root.payouts, root.fixtureMode ? null : root.now / 1000)
                         delegate: Card {
                             objectName: "bridge.home.withdrawal." + index
-                            RowLayout {
+                            Fold {
                                 Layout.fillWidth: true; spacing: root.sp3
                                 Label { text: modelData.amount; font.weight: Font.DemiBold; Layout.preferredWidth: root.narrow ? 100 : 130; wrapMode: Text.NoWrap }
                                 ColumnLayout {
@@ -3265,7 +3353,7 @@ Item {
                     Card {
                         objectName: "bridge.home.activeJob"
                         visible: root.activeJob !== null
-                        RowLayout {
+                        Fold {
                             Layout.fillWidth: true
                             Label { text: root.activeJob ? Logic.capitalized(root.activeJob.kind) + " running for " + Logic.elapsedText(root.activeJob.elapsed_s) : ""; Layout.fillWidth: true }
                             Btn { objectName: "bridge.home.openJob"; text: "Open job"; onClicked: root.showJob(root.activeJob) }
@@ -3279,7 +3367,7 @@ Item {
                         Repeater {
                             model: root.registry ? [
                                 { t: "Vault on Ethereum", big: String(root.registry.vault ? root.registry.vault.deposit_count : "—"), unit: root.registry.vault && root.registry.vault.deposit_count === 1 ? "deposit by everyone" : "deposits by everyone",
-                                  sub: root.registry.vault ? (root.registry.vault.deposits_frozen ? "Deposits are frozen." : root.canDeposit ? "Deposits are open." : "No new deposits right now.") + (root.registry.vault.release_kind === "operator" ? " Releases: on the operator's attestation." : root.registry.vault.release_note ? " " + root.registry.vault.release_note : root.registry.vault.exits_possible ? "" : " This demo vault never releases.") : "Not read" },
+                                  sub: root.registry.vault ? (root.registry.vault.deposits_frozen ? "Deposits are frozen." : root.canDeposit ? "Deposits are open." : "No new deposits right now.") + (root.registry.vault.release_kind === "operator" ? " Releases: on the operator's attestation." : root.registry.vault.release_note ? " " + root.registry.vault.release_note : root.registry.vault.exits_possible ? "" : " This test vault never releases.") : "Not read" },
                                 { t: "Fee float on Logos", big: Logic.claimFee(root.registry.lez).big, unit: Logic.claimFee(root.registry.lez).unit,
                                   sub: root.registry.lez ? (root.registry.lez.wound_down === true ? "Claims have ended for good." : root.registry.lez.mint_frozen ? "Claims are frozen." : "Claims are open.") + " " + (root.registry.lez.burn_frozen ? "Burns are frozen." : "Burns are open.") : "Not read" },
                                 Logic.attestationTile(root.registry)
@@ -3328,7 +3416,7 @@ Item {
                             // Denominations table
                             GridLayout {
                                 objectName: "bridge.registry.denoms." + tokCard.t.symbol
-                                Layout.fillWidth: true; columns: root.narrow ? 4 : 5; columnSpacing: root.sp3; rowSpacing: 6; Layout.topMargin: root.sp2
+                                Layout.fillWidth: true; columns: root.narrow ? 4 : 5; columnSpacing: root.small ? root.sp1 : root.sp3; rowSpacing: 6; Layout.topMargin: root.sp2
                                 Small { text: "Amount"; font.weight: Font.DemiBold } Small { text: root.narrow ? "Fees in / out" : "Deposit / withdraw fee"; font.weight: Font.DemiBold; Layout.fillWidth: root.narrow }
                                 Small { visible: !root.narrow; text: "Relay-fee menu"; font.weight: Font.DemiBold; Layout.fillWidth: true } Small { text: "Deposits"; font.weight: Font.DemiBold } Small { text: "Claimed"; font.weight: Font.DemiBold }
                                 Repeater {
@@ -3406,7 +3494,7 @@ Item {
                         KV { k: "Attestation instance"; v: root.registry && root.registry.attestation ? root.registry.attestation.instance : ""; monoValue: true }
                         KV { k: "Latest anchor"; v: root.registry && root.registry.attestation ? "Ethereum block " + root.registry.attestation.anchor_block + ", " + root.registry.attestation.anchor_age_text + " ago, " + root.registry.attestation.behind_finalized_blocks + " blocks behind finality" : (root.registry && root.registry.attestation_status && root.registry.attestation_status.reason ? Logic.capitalized(root.registry.attestation_status.reason) : "") }
                         Small { Layout.fillWidth: true; text: root.registry && root.registry.attestation ? root.registry.attestation.updater : (root.registry && root.registry.attestation_status ? "The light client updates about every 4 h." : "") }
-                        KV { objectName: "bridge.registry.exits"; k: "Exits"; v: root.registry && root.registry.vault ? (root.registry.vault.release_kind === "operator" ? "on the bridge operator's attestation (operator-attested demo vault; not trustless)" : root.registry.vault.release_note ? root.registry.vault.release_note : root.registry.vault.exits_possible ? "possible once the outbound proof runs" : "never, on this demo vault (placeholder outbound image)") : "" }
+                        KV { objectName: "bridge.registry.exits"; k: "Exits"; v: root.registry && root.registry.vault ? (root.registry.vault.release_kind === "operator" ? "on the bridge operator's attestation (operator-attested test vault; not trustless)" : root.registry.vault.release_note ? root.registry.vault.release_note : root.registry.vault.exits_possible ? "possible once the outbound proof runs" : "never, on this test vault (placeholder outbound image)") : "" }
                         Small { Layout.fillWidth: true; visible: text !== ""; text: root.registry && root.registry.vault && root.registry.vault.release_detail ? root.registry.vault.release_detail : "" }
                     }
                 }
@@ -3463,7 +3551,7 @@ Item {
                             }
                         }
                         Small { text: "Amount"; font.weight: Font.DemiBold; color: root.pal.text; Layout.topMargin: root.sp2 }
-                        RowLayout {
+                        Fold {
                             Layout.fillWidth: true; spacing: root.sp2
                             Field {
                                 id: depAmountField; objectName: "bridge.deposit.amount"; label: "Amount to deposit"; text: root.depAmount
@@ -3486,7 +3574,7 @@ Item {
                                 onChosen: { root.depAccount = modelData.account; root.depConfirm = false }
                             }
                         }
-                        RowLayout {
+                        Fold {
                             objectName: "bridge.deposit.connectRow"
                             visible: root.accountsList.length === 0; Layout.fillWidth: true; spacing: root.sp3
                             Small { text: root.namesWallet ? "Your deposit needs an account to arrive in. Connect your Names Wallet and give this app a private account." : "Reading this wallet's accounts…"; Layout.fillWidth: true }
@@ -3514,7 +3602,7 @@ Item {
                                 Layout.fillWidth: true; implicitHeight: Math.max(52, pieceRow.implicitHeight + root.sp3); color: "transparent"
                                 readonly property bool made: root.depMade[index] !== undefined
                                 Rectangle { anchors.top: parent.top; width: parent.width; height: 1; color: root.cLine }
-                                RowLayout {
+                                Fold {
                                     id: pieceRow
                                     anchors.fill: parent; spacing: root.sp3
                                     // Numbered: the pieces are a sequence in time.
@@ -3553,7 +3641,7 @@ Item {
                         id: depRequestCard
                         objectName: "bridge.deposit.requestCard"
                         visible: root.depRequest !== null
-                        RowLayout {
+                        Fold {
                             Layout.fillWidth: true
                             SubHeading { text: root.depRequest ? "Request for " + root.depRequest.denom_text + " " + root.depRequest.symbol : ""; Layout.fillWidth: true }
                             Chip { visible: !root.narrow; text: root.namesWallet ? "Secret from your Names Wallet" : "Secret kept on this computer"; tone: "ink"; glyph: "shield" }
@@ -3599,7 +3687,7 @@ Item {
                                 KV { objectName: "bridge.deposit.requestCode"; visible: v !== ""; k: "Deposit code"; v: Logic.depositRequestView(root.depRequest).code; monoValue: true; keyWidth: 90 }
                                 KV { objectName: "bridge.deposit.requestCompare"; visible: v !== ""; k: "Compare words"; v: Logic.depositRequestView(root.depRequest).compare; keyWidth: 90 }
                                 KV { objectName: "bridge.deposit.requestFee"; visible: v !== ""; k: "Bridge fee"; v: Logic.depositRequestView(root.depRequest).fee; keyWidth: 90 }
-                                RowLayout {
+                                Fold {
                                     spacing: root.sp2; Layout.topMargin: root.sp1
                                     Btn { objectName: "bridge.deposit.copyRequest"; text: root.admCopiedKey === "deposit.request" ? "Copied" : "Copy request"; primary: true; onClicked: root.copyField("deposit.request", exportText.text) }
                                     Btn { objectName: "bridge.deposit.toggleCalldata"; text: root.showCalldata ? "Hide call data" : "Show call data"; onClicked: root.showCalldata = !root.showCalldata }
@@ -3629,7 +3717,7 @@ Item {
                 // ── Deposits & claims ──
                 ColumnLayout {
                     visible: root.section === "pending"; Layout.fillWidth: true; spacing: root.sp4
-                    RowLayout { Layout.fillWidth: true; Heading { text: "Deposits and claims"; Layout.fillWidth: true } Btn { objectName: "bridge.pending.claimFileBtn"; text: "Claim from a claim file"; onClicked: root.openClaimFile() } Btn { objectName: "bridge.pending.refresh"; text: root.chainsRefreshing ? "Reading…" : "Refresh"; enabledState: !root.chainsRefreshing; onClicked: root.refreshThen(root.loadDeposits) } }
+                    Fold { Layout.fillWidth: true; Heading { text: "Deposits and claims"; Layout.fillWidth: true } Btn { objectName: "bridge.pending.claimFileBtn"; text: "Claim from a claim file"; onClicked: root.openClaimFile() } Btn { objectName: "bridge.pending.refresh"; text: root.chainsRefreshing ? "Reading…" : "Refresh"; enabledState: !root.chainsRefreshing; onClicked: root.refreshThen(root.loadDeposits) } }
                     Muted { Layout.fillWidth: true; text: "A deposit becomes claimable once its Ethereum block is final and the attestation on Logos has an anchor past it. The app then waits a random time of up to 2 days before it offers the claim, because a claim right after a deposit is easy to match." }
                     Note {
                         objectName: "bridge.pending.noAttestationNote"
@@ -3689,9 +3777,9 @@ Item {
                                         }
                                         ColumnLayout {
                                             id: stepText; x: 28; width: parent.width - 28; spacing: 0
-                                            RowLayout {
+                                            Fold {
                                                 Layout.fillWidth: true; spacing: root.sp2
-                                                Label { text: modelData.label; color: modelData.done || step.next ? root.pal.text : root.pal.textSecondary; font.weight: modelData.done || step.next ? Font.DemiBold : Font.Normal }
+                                                Label { text: modelData.label; Layout.fillWidth: root.small; color: modelData.done || step.next ? root.pal.text : root.pal.textSecondary; font.weight: modelData.done || step.next ? Font.DemiBold : Font.Normal }
                                                 Small { text: modelData.at ? Logic.dateText(modelData.at) : ""; Layout.fillWidth: true }
                                             }
                                             Small { text: modelData.detail ? Logic.capitalized(modelData.detail) : ""; visible: text !== ""; Layout.fillWidth: true }
@@ -3699,7 +3787,7 @@ Item {
                                     }
                                 }
                             }
-                            RowLayout {
+                            Fold {
                                 Layout.fillWidth: true
                                 Small {
                                     visible: Logic.isOtherBridgeDeposit(depCard.d) && depCard.d.block !== undefined && depCard.d.block !== null
@@ -3810,7 +3898,7 @@ Item {
                             tone: root.claimPrivacy && root.claimPrivacy.level === "exposed" ? "bad" : "warn"
                             onToggled: { root.claimConfirm = !root.claimConfirm; root.claimChoicesChanged() }
                         }
-                        RowLayout {
+                        Fold {
                             Layout.fillWidth: true
                             Small { text: root.claimPlan ? (root.claimPlan.wallet === "names" ? "Checked on this computer: deposit, root, nullifier and float. Your wallet simulates it again before you approve." : "The dry run passed: recipient, float and deposit checked.") : ""; Layout.fillWidth: true }
                             Btn {
@@ -3844,7 +3932,7 @@ Item {
                         visible: !rcScreen.checked && root.rcJob === null && !root.rcBusy
                         SubHeading { text: "Your claim file" }
                         Label { Layout.fillWidth: true; text: "The deposit page saved it when you deposited (logos-bridge-claim-….json). It holds the secret that claims the deposit: this app keeps it in memory only, writes it nowhere, and forgets it once the claim is done." }
-                        RowLayout {
+                        Fold {
                             Layout.fillWidth: true; spacing: root.sp3
                             Btn { objectName: "bridge.claimfile.chooseFile"; text: "Choose file…"; onClicked: root.pickClaimFile() }
                             Small { text: "or paste the file's text (or its full path) below"; Layout.fillWidth: true }
@@ -3867,12 +3955,12 @@ Item {
                                 Accessible.role: Accessible.EditableText; Accessible.name: "Claim file text or path"
                             }
                             Text {
-                                visible: root.rcSource === "" && !pasteBox.activeFocus; anchors.left: parent.left; anchors.top: parent.top; anchors.margins: root.sp3
+                                visible: root.rcSource === "" && !pasteBox.activeFocus; anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.margins: root.sp3; wrapMode: Text.Wrap
                                 text: "{ \"format\": \"logos-bridge-claim\", … }"; color: root.pal.textPlaceholder; font.family: root.mono; font.pixelSize: root.fsSmall
                             }
                         }
                         Small { objectName: "bridge.claimfile.sourceProblem"; visible: Logic.claimSource(root.rcSource).problem !== ""; text: Logic.claimSource(root.rcSource).problem; color: root.pal.error; Layout.fillWidth: true }
-                        RowLayout {
+                        Fold {
                             Layout.fillWidth: true
                             Small { text: "Checking reads Sepolia and " + rcScreen.net + ". Nothing is signed or sent."; Layout.fillWidth: true }
                             Btn {
@@ -3918,7 +4006,7 @@ Item {
                         Accessible.name: root.rcUncertain ? Logic.needsTitle("uncertain") + ". " + root.rcUncertain.message : ""
                         SubHeading { text: Logic.needsTitle("uncertain"); Layout.fillWidth: true }
                         Label { text: root.rcUncertain ? root.rcUncertain.message : ""; Layout.fillWidth: true }
-                        RowLayout {
+                        Fold {
                             spacing: root.sp2
                             Btn {
                                 objectName: "bridge.claimfile.uncertainContinue"
@@ -4029,7 +4117,7 @@ Item {
                                       root.rcCheck.wallet.needs === "network" ? "Your Names Wallet is on LEZ 0.3: switch it to LEZ 0.4 (the bridge test network) in the Names app first." : ""
                             }
                         }
-                        RowLayout {
+                        Fold {
                             Layout.fillWidth: true
                             Btn { objectName: "bridge.claimfile.startOver"; text: "Start over"; onClicked: root.restartClaimFile() }
                             Item { Layout.fillWidth: true }
@@ -4053,7 +4141,7 @@ Item {
                             Label { text: root.rcJob ? (root.rcJob.amount_text || "") + " into " + Logic.shortId(String(root.rcJob.account || "").replace("Public/", "")) : ""; Layout.fillWidth: true; font.weight: Font.DemiBold }
                             Label { text: root.rcJob ? Logic.clockText(root.rcJob.elapsed_s) : ""; font.pixelSize: 22; font.weight: Font.DemiBold; wrapMode: Text.NoWrap; Accessible.name: root.rcJob ? "Elapsed " + Logic.elapsedText(root.rcJob.elapsed_s) : "" }
                         }
-                        RowLayout {
+                        Fold {
                             Layout.fillWidth: true; spacing: 0; Layout.topMargin: root.sp2
                             Repeater {
                                 model: Logic.RELAY_PHASES
@@ -4067,7 +4155,7 @@ Item {
                                     Accessible.name: modelData.word + (done ? ", done" : current ? ", in progress" : ", not reached")
                                     Rectangle { Layout.fillWidth: true; height: 6; radius: 3; Layout.rightMargin: 4; color: parent.done ? root.pal.text : parent.current ? root.pal.primary : root.cTrack }
                                     Label { text: modelData.word; font.weight: parent.done || parent.current ? Font.DemiBold : Font.Normal; color: parent.done || parent.current ? root.pal.text : root.pal.textTertiary }
-                                    Small { text: modelData.hint; Layout.fillWidth: true; Layout.rightMargin: root.sp2 }
+                                    Small { visible: !root.small || parent.current; text: modelData.hint; Layout.fillWidth: true; Layout.rightMargin: root.sp2 }
                                 }
                             }
                         }
@@ -4089,7 +4177,7 @@ Item {
                             KV { k: "Now in the account"; v: root.rcJob && root.rcJob.result ? root.rcJob.result.balance_text + " (wrapped); native LEZ " + Logic.group(root.rcJob.result.native) : "" }
                             Small { Layout.fillWidth: true; text: root.rcJob && root.rcJob.result ? root.rcJob.result.wallet_note : "" }
                         }
-                        RowLayout {
+                        Fold {
                             spacing: root.sp2
                             Btn { objectName: "bridge.claimfile.cancel"; text: "Cancel"; visible: !!(root.rcJob && root.rcJob.can_cancel); onClicked: root.cancelRelayed() }
                             Btn { objectName: "bridge.claimfile.checkNow"; text: "Check now"; visible: !!(root.rcJob && root.rcJob.state === "running"); onClicked: root.pollRelayed() }
@@ -4117,7 +4205,7 @@ Item {
                             }
                         }
                         // Phase stepper
-                        RowLayout {
+                        Fold {
                             Layout.fillWidth: true; spacing: 0; Layout.topMargin: root.sp2
                             Repeater {
                                 model: root.job && root.job.wallet === "names" ? Logic.WALLET_PHASES : Logic.PHASES
@@ -4136,7 +4224,7 @@ Item {
                                         border.color: parent.skipped ? root.pal.border : "transparent"; border.width: 1
                                     }
                                     Label { text: modelData.word + (parent.skipped && !root.narrow ? ", skipped" : ""); font.weight: parent.done || parent.current ? Font.DemiBold : Font.Normal; color: parent.done || parent.current ? root.pal.text : root.pal.textTertiary }
-                                    Small { text: modelData.hint; Layout.fillWidth: true; Layout.rightMargin: root.sp2 }
+                                    Small { visible: !root.small || parent.current; text: modelData.hint; Layout.fillWidth: true; Layout.rightMargin: root.sp2 }
                                 }
                             }
                         }
@@ -4191,7 +4279,7 @@ Item {
                             Small { Layout.fillWidth: true; text: root.job && root.job.result && root.job.result.recipient ? "Recipient " + root.job.result.recipient + (root.job.result.recipient_kind === "one_time" ? " (one-time address)" : "") : ""; visible: text !== "" }
                             Btn { objectName: "bridge.jobs.next"; visible: jobResult.done.button !== ""; text: jobResult.done.button; onClicked: root.go(jobResult.done.go) }
                         }
-                        RowLayout {
+                        Fold {
                             spacing: root.sp2
                             Btn { objectName: "bridge.jobs.pause"; text: "Pause"; visible: !!(root.job && root.job.state === "running" && root.job.wallet !== "names"); enabledState: !!(root.job && root.job.can_pause); why: "a proof under the memory guard is paused by the guard itself"; onClicked: root.jobAction("pause_job") }
                             Btn { objectName: "bridge.jobs.resume"; text: "Resume"; primary: true; visible: !!(root.job && root.job.state === "paused"); onClicked: root.jobAction("resume_job") }
@@ -4209,8 +4297,9 @@ Item {
                     Repeater {
                         model: root.jobsList
                         delegate: Rectangle {
-                            Layout.fillWidth: true; implicitHeight: 40; radius: 6; color: root.pal.backgroundSecondary; border.color: root.cLine
-                            RowLayout {
+                            Layout.fillWidth: true; implicitHeight: root.small ? jobRow.implicitHeight + 2 * root.sp3 : 40; radius: 6; color: root.pal.backgroundSecondary; border.color: root.cLine
+                            Fold {
+                                id: jobRow
                                 anchors.fill: parent; anchors.leftMargin: root.sp3; anchors.rightMargin: root.sp2; spacing: root.sp3
                                 Chip { text: Logic.jobLook(modelData.state, modelData).word; tone: Logic.jobLook(modelData.state, modelData).tone }
                                 Label { text: Logic.capitalized(modelData.kind) + (modelData.dry_run ? " (dry run)" : "") + ", " + modelData.subject; Layout.fillWidth: true; elide: Text.ElideRight; wrapMode: Text.NoWrap }
@@ -4252,7 +4341,7 @@ Item {
                     Repeater {
                         model: root.holdings && root.holdings.accounts ? root.holdings.accounts : []
                         delegate: Card {
-                            RowLayout {
+                            Fold {
                                 Layout.fillWidth: true; spacing: root.sp2
                                 Chip { text: modelData.kind === "private" ? "Private" : "Public"; tone: modelData.kind === "private" ? "ink" : "muted"; glyph: modelData.kind === "private" ? "shield" : "" }
                                 Mono { text: modelData.account; Layout.fillWidth: true }
@@ -4272,13 +4361,13 @@ Item {
                     Note {
                         visible: !!(root.registry && root.registry.vault && root.registry.vault.release_kind === "operator")
                         Label { Layout.fillWidth: true; font.weight: Font.DemiBold; text: "Releases on this vault are signed by the bridge operator" }
-                        Label { Layout.fillWidth: true; text: "An operator-attested demo vault: the operator's attestor key signs each release (no zk proof is checked on Ethereum), within the vault's caps and after its delay. Not trustless. No signing service runs yet, so a burn waits until the operator releases it." }
+                        Label { Layout.fillWidth: true; text: "An operator-attested test vault: the operator's attestor key signs each release (no zk proof is checked on Ethereum), within the vault's caps and after its delay. Not trustless. No signing service runs yet, so a burn waits until the operator releases it." }
                     }
                     Note {
                         objectName: "bridge.redeem.cannotReleaseNote"
                         visible: !!(root.registry && root.registry.vault && !root.registry.vault.exits_possible)
                         Label { Layout.fillWidth: true; font.weight: Font.DemiBold; text: "This deployment cannot release on Ethereum" }
-                        Label { Layout.fillWidth: true; text: (root.registry && root.registry.vault && root.registry.vault.release_note ? root.registry.vault.release_note + " " : "The outbound proof (G2) that tells the vault about Logos burns is not built, and this demo vault's outbound image is a placeholder. ") + (root.namesWallet ? "You can plan a redemption and see the burn your wallet would be asked to approve; it is not proposed, and nothing is burned." : "You can plan a redemption and run it as a dry run; nothing is burned.") }
+                        Label { Layout.fillWidth: true; text: (root.registry && root.registry.vault && root.registry.vault.release_note ? root.registry.vault.release_note + " " : "The outbound proof (G2) that tells the vault about Logos burns is not built, and this test vault's outbound image is a placeholder. ") + (root.namesWallet ? "You can plan a redemption and see the burn your wallet would be asked to approve; it is not proposed, and nothing is burned." : "You can plan a redemption and run it as a dry run; nothing is burned.") }
                         Small { Layout.fillWidth: true; visible: text !== ""; text: root.registry && root.registry.vault && root.registry.vault.release_detail ? root.registry.vault.release_detail : "" }
                     }
                     StateBox {
@@ -4292,7 +4381,7 @@ Item {
                     }
                     Card {
                         Small { text: "Token"; font.weight: Font.DemiBold }
-                        RowLayout {
+                        Fold {
                             spacing: root.sp2
                             Repeater { model: root.tokens; delegate: Option { objectName: "bridge.redeem.token." + modelData.symbol; Layout.fillWidth: false; Layout.preferredWidth: 160; title: modelData.symbol; selected: root.rdmToken === index; onChosen: { root.rdmToken = index; root.rdmPlan = null } } }
                         }
@@ -4310,7 +4399,7 @@ Item {
                             detail: root.tokens.length && root.tokens[root.rdmToken].denoms.length ? "Fee from the vault's fixed menu: " + root.tokens[root.rdmToken].denoms[0].relay_fee_menu.map(function(m, i) { return (i + 1) + ") " + m.pct }).join("  ") + ". The same menu for everyone, so the fee doesn't single you out." : ""
                             onChosen: root.rdmRelay = 1
                         }
-                        RowLayout {
+                        Fold {
                             visible: !!(root.rdmRelay > 0 && root.tokens.length > 0); spacing: root.sp2; Layout.leftMargin: root.sp5
                             Repeater {
                                 model: root.tokens.length && root.tokens[root.rdmToken].denoms.length ? root.tokens[root.rdmToken].denoms[0].relay_fee_menu : []
@@ -4346,7 +4435,7 @@ Item {
                         SubHeading { text: root.rdmPlan ? "Burn " + root.rdmPlan.amount_text + " " + root.rdmPlan.symbol + ", receive " + root.rdmPlan.receive_text + " on Ethereum" : "" }
                         Repeater {
                             model: root.rdmPlan ? root.rdmPlan.pieces : []
-                            delegate: RowLayout {
+                            delegate: Fold {
                                 Layout.fillWidth: true; spacing: root.sp3
                                 Label { text: modelData.denom_text + " " + root.rdmPlan.symbol; font.weight: Font.DemiBold; Layout.preferredWidth: 120 }
                                 Small { text: "from " + Logic.shortId(modelData.from) + " (" + modelData.from_kind + ") · relay fee " + modelData.relay_fee_text + " · you receive " + modelData.receive_text; Layout.fillWidth: true }
@@ -4376,6 +4465,7 @@ Item {
                 // ── Exits ──
                 ColumnLayout {
                     visible: root.section === "exits"; Layout.fillWidth: true; spacing: root.sp4
+                    onImplicitHeightChanged: if (visible) root.pageShifted()
                     RowLayout { Layout.fillWidth: true; Heading { text: "Sent back"; Layout.fillWidth: true } Btn { objectName: "bridge.exits.refresh"; visible: root.exitsList.length > 0; text: root.chainsRefreshing ? "Reading…" : "Refresh"; enabledState: !root.chainsRefreshing; onClicked: root.refreshThen(root.loadExits) } }
                     Note {
                         id: exitsNote
@@ -4386,7 +4476,7 @@ Item {
                         readonly property string detail: root.registry && root.registry.vault && root.registry.vault.release_detail ? root.registry.vault.release_detail : ""
                         Label { Layout.fillWidth: true; font.weight: Font.DemiBold; text: Logic.exitsHeading(root.registry ? root.registry.vault : null) }
                         Label { Layout.fillWidth: true; text: exitsNote.operator
-                            ? "An operator-attested demo vault: the operator's attestor key signs each release (no zk proof is checked on Ethereum), within the vault's caps and after its delay. Not trustless. This app can't release by itself and no signing service runs yet: ask the operator. Then anyone (you, or a relayer paid the fee you chose) can release your exit to the recipient you fixed when burning."
+                            ? "An operator-attested test vault: the operator's attestor key signs each release (no zk proof is checked on Ethereum), within the vault's caps and after its delay. Not trustless. This app can't release by itself and no signing service runs yet: ask the operator. Then anyone (you, or a relayer paid the fee you chose) can release your exit to the recipient you fixed when burning."
                             : exitsNote.note ? exitsNote.note
                             : !(root.registry && root.registry.vault) ? "So this page can't say how far a payout is. What you sent back is safe: it waits for you, and nobody else can take it."
                             : "A release needs the outbound proof (G2), which proves Logos burns to the vault. It is not built, so no exit can be released today. When it exists: the vault records exit roots; after the release delay you, or a relayer paid the fee you chose, prove your exit, and the vault pays the recipient you fixed when burning." }
@@ -4403,6 +4493,7 @@ Item {
                         model: root.liveExits
                         delegate: Card {
                             id: exitCard
+                            Keys.forwardTo: [tabWatch]
                             objectName: "bridge.exits.card." + modelData.id
                             readonly property string xid: modelData.id
                             readonly property var pay: root.payouts[xid] || null
@@ -4410,7 +4501,7 @@ Item {
                             readonly property var step: Logic.payoutStep(pay, early)
                             readonly property bool canSkip: !!(pay && pay.release_delay && pay.release_delay.waiting && !pay.release_delay.override_recorded && pay.settle_offer && pay.settle_offer.available === true && (pay.receipt || pay.settle_offer.helper !== false) && !pay.settle_id && (pay.stage === "recorded" || pay.stage === "proved"))
                             readonly property bool busy: root.payoutBusy[xid] === true
-                            RowLayout {
+                            Fold {
                                 Layout.fillWidth: true
                                 SubHeading { text: modelData.denom_text + " " + modelData.symbol + " → " + Logic.shortId(modelData.eth_to); Layout.fillWidth: true }
                                 Chip {
@@ -4431,16 +4522,18 @@ Item {
                                 objectName: "bridge.exits.early." + exitCard.xid
                                 visible: exitCard.canSkip; tone: "warn"; checked: exitCard.early
                                 text: "Don't wait. Less private: the timing can link this payout to what I sent back."
-                                onToggled: { root.payoutTickedAt = Date.now(); root.setIn("payoutEarly", exitCard.xid, !exitCard.early) }
+                                onToggled: root.setIn("payoutEarly", exitCard.xid, !exitCard.early)
                             }
                             ErrorNote { objectName: "bridge.exits.error." + exitCard.xid; visible: !!root.payoutErrors[exitCard.xid]; code: ""; message: root.payoutErrors[exitCard.xid] || "" }
                             Btn {
                                 objectName: "bridge.exits.act." + exitCard.xid
                                 visible: exitCard.step.act !== ""
+                                readonly property string means: exitCard.step.act + "|" + exitCard.step.button
+                                onMeansChanged: { root.pageChanged(); if (focus) { if (root.section === "exits") exitCard.forceActiveFocus(); else focus = false } }
                                 text: exitCard.busy ? "Working…" : exitCard.step.button; primary: true
                                 enabledState: !exitCard.busy
                                 why: "one moment"
-                                onClicked: root.payoutAct(exitCard.xid)
+                                onClicked: if (!root.tooSoon(exitCard.xid + "|" + means)) root.payoutAct(exitCard.xid)
                             }
                         }
                     }
@@ -4467,7 +4560,7 @@ Item {
                         Small { text: "Copy it from the Names app. Put Public/ in front of a public account."; Layout.fillWidth: true }
                         Field { objectName: "bridge.recover.account"; label: "Logos account to recover"; monoFont: true; text: root.recAccount; onTextChanged: root.recAccount = text }
                         Small { text: "How far to look after the last one found (20 is enough for most people)"; font.weight: Font.DemiBold; Layout.fillWidth: true }
-                        RowLayout {
+                        Fold {
                             Field { objectName: "bridge.recover.gap"; label: "How far to look"; text: root.recGap; onTextChanged: root.recGap = text; Layout.preferredWidth: 120; Layout.fillWidth: false }
                             Item { Layout.fillWidth: true }
                             Btn { objectName: "bridge.recover.scan"; text: root.recBusy ? "Looking…" : "Find my deposits"; primary: true; enabledState: root.recAccount !== "" && !root.recBusy; why: root.recBusy ? "reading the deposits" : "enter your Logos account first"; onClicked: root.recover() }
@@ -4508,7 +4601,7 @@ Item {
                             Layout.fillWidth: true
                             text: Logic.parseRecoverEthDests(root.recEthDests).error
                         }
-                        RowLayout {
+                        Fold {
                             Small { Layout.fillWidth: true; text: "Looks on Ethereum and on Logos. What was already paid out is left out." }
                             Btn {
                                 objectName: "bridge.recover.scanExits"
@@ -4538,7 +4631,7 @@ Item {
                         SubHeading { text: root.recExitsResult ? Logic.plural(recExitsCard.found.length, "transfer", "transfers") + " found" + (root.recExitsResult.added !== undefined ? " (" + root.recExitsResult.added + " added)" : "") : "" }
                         Repeater {
                             model: recExitsCard.found
-                            delegate: RowLayout {
+                            delegate: Fold {
                                 Layout.fillWidth: true
                                 Label { text: modelData.amount; font.weight: Font.DemiBold; Layout.preferredWidth: 120 }
                                 Small { text: Logic.recoverExitStageText(modelData) + (modelData.repair_note ? " (" + modelData.repair_note + ")" : "") + " · to " + Logic.shortId(modelData.recipient) + " · " + modelData.id; Layout.fillWidth: true }
@@ -4579,7 +4672,7 @@ Item {
                         SubHeading { text: "Take back a deposit" }
                         Label { Layout.fillWidth: true; text: "Only for a deposit that never arrived on Logos because the bridge was shut down for good. The Ethereum vault then pays it back to an Ethereum address you choose." }
                         Small { text: "The file the deposit page saved when you deposited"; font.weight: Font.DemiBold; Layout.fillWidth: true }
-                        RowLayout {
+                        Fold {
                             Layout.fillWidth: true
                             Field { id: tbFileField; objectName: "bridge.takeback.file"; label: "Deposit file"; placeholder: "Full path, or paste the file's text"; monoFont: true; text: root.tbField; onTextChanged: root.tbField = text }
                             Btn { objectName: "bridge.takeback.pick"; text: "Choose file"; onClicked: root.pickInto("tbField", "Choose the deposit's file") }
@@ -4602,7 +4695,7 @@ Item {
                                 Small { text: "Pay it to this Ethereum address"; font.weight: Font.DemiBold; Layout.fillWidth: true }
                                 Field { objectName: "bridge.takeback.to"; label: "Ethereum address that gets the money"; placeholder: "0x…"; monoFont: true; text: root.tbTo; onTextChanged: root.tbTo = text; problem: Logic.ethAddressProblem(text) }
                                 Small { text: "The bridge's final list of claims (next-state.bin, published by its operator)"; font.weight: Font.DemiBold; Layout.fillWidth: true }
-                                RowLayout {
+                                Fold {
                                     Layout.fillWidth: true
                                     Field { objectName: "bridge.takeback.state"; label: "Final list of claims"; placeholder: "Full path"; monoFont: true; text: root.tbState; onTextChanged: root.tbState = text }
                                     Btn { objectName: "bridge.takeback.pickState"; text: "Choose file"; onClicked: root.pickInto("tbState", "Choose the bridge's final list of claims") }
@@ -4618,7 +4711,7 @@ Item {
                             id: tbCard
                             objectName: "bridge.takeback.item." + index
                             readonly property string tid: modelData.id
-                            RowLayout {
+                            Fold {
                                 Layout.fillWidth: true
                                 SubHeading { text: "Take back " + (modelData.amount_text || "a deposit"); Layout.fillWidth: true }
                                 Chip { objectName: "bridge.takeback.stage." + index; text: Logic.takeBackLook(modelData.stage).word; tone: Logic.takeBackLook(modelData.stage).tone }
@@ -4628,7 +4721,7 @@ Item {
                             ErrorNote { objectName: "bridge.takeback.itemError." + index; visible: !!modelData.error; code: ""; message: modelData.error || "" }
                             KV { visible: !!modelData.folder; k: "Your proof"; v: modelData.folder || ""; monoValue: true }
                             Small { visible: modelData.stage === "proved"; Layout.fillWidth: true; font.weight: Font.DemiBold; text: "Paste the short proof here once you have it" }
-                            RowLayout {
+                            Fold {
                                 visible: modelData.stage === "proved"; Layout.fillWidth: true
                                 Field { objectName: "bridge.takeback.seal." + index; label: "Short proof"; placeholder: "0x…"; monoFont: true; text: root.tbSeals[tbCard.tid] || ""; onTextChanged: if (text !== (root.tbSeals[tbCard.tid] || "")) root.setIn("tbSeals", tbCard.tid, text) }
                                 Btn { objectName: "bridge.takeback.sealCheck." + index; text: root.tbSealBusy === tbCard.tid ? "Checking…" : "Check it"; enabledState: root.tbSealBusy === "" && !!root.tbSeals[tbCard.tid]; why: "paste it first"; onClicked: root.sealTakeBack(tbCard.tid) }
@@ -4661,7 +4754,7 @@ Item {
                             Layout.fillWidth: true
                             spacing: root.sp2
                             Layout.topMargin: root.sp2
-                            RowLayout {
+                            Fold {
                                 Layout.fillWidth: true
                                 spacing: root.sp3
                                 KV {
@@ -4729,7 +4822,7 @@ Item {
                             KV { k: "Private account"; v: parent.priv !== "" ? Logic.shortId(parent.priv) : "None given yet" }
                             KV { objectName: "bridge.settings.walletTokenSource"; k: "Bridged tokens"; v: Logic.tokenSourceStatus(root.walletState) }
                             Small { visible: !!(root.walletState && root.walletState.problem); text: root.walletState && root.walletState.problem ? root.walletState.problem : ""; color: root.pal.error; Layout.fillWidth: true }
-                            RowLayout {
+                            Fold {
                                 Layout.fillWidth: true
                                 Small { text: "Every request shows in the Names app, and nothing is signed or sent until you approve it there."; Layout.fillWidth: true }
                                 Btn { objectName: "bridge.settings.walletConnect"; text: root.walletBusy ? "Asking…" : root.walletState && root.walletState.connected ? "Connected" : "Connect"; primary: !(root.walletState && root.walletState.connected); enabledState: !root.walletBusy && !(root.walletState && root.walletState.connected); why: root.walletBusy ? "asking your Names Wallet" : "already connected"; onClicked: root.connectWallet() }
@@ -4746,7 +4839,7 @@ Item {
                         Small { visible: root.namesWallet; Layout.fillWidth: true; text: "It reads the chain and builds each claim and burn for your wallet to check; with the Names Wallet it uses a wallet folder of its own that holds nothing, unless you set one below." }
                         Small { text: "Wallet folder"; font.weight: Font.DemiBold }
                         Field { objectName: "bridge.settings.walletDir"; label: "Wallet folder"; text: root.setWallet; onTextChanged: root.setWallet = text; monoFont: true }
-                        RowLayout {
+                        Fold {
                             Layout.fillWidth: true
                             Chip { objectName: "bridge.settings.cliReady"; text: root.cfg && root.cfg.ready.cli ? "Ready" : "Not ready"; tone: root.cfg && root.cfg.ready.cli ? "ok" : "bad" }
                             Small { text: root.cfg && root.cfg.ready.why ? root.cfg.ready.why : ""; Layout.fillWidth: true }
@@ -4788,29 +4881,29 @@ Item {
                     Card {
                         visible: root.admin !== null
                         SubHeading { text: "Freeze on Logos" }
-                        RowLayout {
+                        Fold {
                             spacing: root.sp4
                             Check { objectName: "bridge.admin.freezeMint"; Layout.fillWidth: false; Layout.preferredWidth: 150; text: "Claims (mint)"; checked: root.admMint; tone: "accent"; onToggled: root.admMint = !root.admMint }
                             Check { objectName: "bridge.admin.freezeBurn"; Layout.fillWidth: false; Layout.preferredWidth: 150; text: "Burns"; checked: root.admBurn; tone: "accent"; onToggled: root.admBurn = !root.admBurn }
                         }
-                        RowLayout {
+                        Fold {
                             spacing: root.sp2
                             Option { objectName: "bridge.admin.tokenAll"; Layout.fillWidth: false; Layout.preferredWidth: 140; title: "All tokens"; selected: root.admToken === ""; onChosen: root.admToken = "" }
                             Repeater { model: root.tokens; delegate: Option { objectName: "bridge.admin.token." + modelData.symbol; Layout.fillWidth: false; Layout.preferredWidth: 120; title: modelData.symbol; selected: root.admToken === modelData.symbol; onChosen: root.admToken = modelData.symbol } }
                         }
-                        RowLayout {
+                        Fold {
                             spacing: root.sp2
                             Btn { objectName: "bridge.admin.freezeBtn"; text: root.admLezBusy ? "Checking…" : "Freeze (dry run)"; enabledState: !!(!root.admLezBusy && root.admin && (root.admin.lez.this_wallet_is_freezer || root.admin.lez.this_wallet_is_admin)); why: "this wallet does not hold the freezer key"; onClicked: root.adminDo({ op: "freeze", mint: root.admMint, burn: root.admBurn, token: root.admToken }) }
                             Btn { objectName: "bridge.admin.unfreezeBtn"; text: root.admLezBusy ? "Checking…" : "Unfreeze (dry run)"; enabledState: !!(!root.admLezBusy && root.admin && root.admin.lez.this_wallet_is_admin); why: "only the admin unfreezes"; onClicked: root.adminDo({ op: "unfreeze", mint: root.admMint, burn: root.admBurn, token: root.admToken }) }
                         }
                         SubHeading { text: "Fee float"; Layout.topMargin: root.sp2 }
                         Label { Layout.fillWidth: true; text: root.admin ? "Float " + Logic.group(root.admin.lez.float) + " LEZ, sponsor " + Logic.group(root.admin.lez.sponsor_amount) + " per private claim: " + Logic.plural(root.admin.lez.claims_float_covers, "claim", "claims") + " left." : "" }
-                        RowLayout {
+                        Fold {
                             spacing: root.sp2
                             Field { objectName: "bridge.admin.amount"; label: "Amount in LEZ units"; placeholder: "amount in LEZ units"; text: root.admAmount; onTextChanged: root.admAmount = text; Layout.preferredWidth: 220; Layout.fillWidth: false }
                             Btn { objectName: "bridge.admin.setSponsorBtn"; text: root.admLezBusy ? "Checking…" : "Set sponsor (dry run)"; enabledState: !!(!root.admLezBusy && root.admin && root.admin.lez.this_wallet_is_admin && /^\d+$/.test(root.admAmount)); why: "enter a whole amount"; onClicked: root.adminDo({ op: "set_sponsor", amount: root.admAmount }) }
                         }
-                        RowLayout {
+                        Fold {
                             spacing: root.sp2
                             readonly property string from: { for (var i = 0; i < root.accountsList.length; i++) if (root.accountsList[i].kind === "public") return root.accountsList[i].account; return "" }
                             Btn { objectName: "bridge.admin.fundFloatBtn"; text: root.admLezBusy ? "Checking…" : "Top up the float with that amount (dry run)"; enabledState: !!(!root.admLezBusy && parent.from !== "" && /^\d+$/.test(root.admAmount)); why: parent.from === "" ? "this wallet has no public account" : "enter a whole amount"; onClicked: root.adminDo({ op: "fund_float", amount: root.admAmount, from: parent.from }) }
@@ -4824,7 +4917,7 @@ Item {
                         Small { Layout.fillWidth: true; text: "Through the lez-bridge program with this wallet's keys. In this build each runs as a dry run." }
                         Repeater {
                             model: root.admin ? root.admin.operations.filter(function(o) { return o.side === "lez" }) : []
-                            delegate: RowLayout {
+                            delegate: Fold {
                                 Layout.fillWidth: true; spacing: root.sp3
                                 Label { text: modelData.title; Layout.fillWidth: true }
                                 Chip { text: !modelData.available ? "Needs a key this wallet lacks" : modelData.op === "register_token" ? "Module API only (no form yet)" : "Available"; tone: modelData.available && modelData.op !== "register_token" ? "ok" : "muted" }
@@ -4834,7 +4927,7 @@ Item {
                     Card {
                         objectName: "bridge.admin.ethSettings"
                         visible: root.admin !== null
-                        RowLayout {
+                        Fold {
                             Layout.fillWidth: true
                             SubHeading { text: "On Ethereum: plan a vault action"; Layout.fillWidth: true }
                             Chip { text: "Builds wallet steps"; tone: "ink" }
@@ -5057,7 +5150,7 @@ Item {
                             visible: root.admEthPlan !== null
                             Layout.fillWidth: true; spacing: root.sp2; Layout.topMargin: root.sp2
                             Rectangle { Layout.fillWidth: true; height: 1; color: root.cLine }
-                            RowLayout {
+                            Fold {
                                 Layout.fillWidth: true; spacing: root.sp2
                                 SubHeading { text: root.admEthPlan && root.admEthPlan.kind === "scheduled" ? "Scheduled transaction plan" : "Instant transaction plan"; Layout.fillWidth: true }
                                 Chip {
@@ -5102,7 +5195,7 @@ Item {
                     Card {
                         objectName: "bridge.admin.ethPending"
                         visible: root.admin !== null
-                        RowLayout {
+                        Fold {
                             Layout.fillWidth: true
                             SubHeading { text: "Scheduled actions"; Layout.fillWidth: true }
                             Btn {
@@ -5152,7 +5245,7 @@ Item {
                                 id: pendingRow
                                 Layout.fillWidth: true; spacing: root.sp2; Layout.topMargin: root.sp2
                                 Rectangle { Layout.fillWidth: true; height: 1; color: root.cLine }
-                                RowLayout {
+                                Fold {
                                     Layout.fillWidth: true; spacing: root.sp2
                                     Label { text: modelData.action_name; font.weight: Font.Bold; Layout.fillWidth: true }
                                     Chip {

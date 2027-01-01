@@ -1,0 +1,38 @@
+# FAKE CHAINS: a page that never stands still. A press may be refused once, with a line that says so; the second one works.
+timeout 90000
+include move-in.inc
+click bridge.move.secondary
+set bridge.move.backTo 0x37a46E7334Dd061E0C7E2298247EE9278d0d321F
+click bridge.move.main
+expect bridge.move.card :: root.moveState.step === "backReview"
+click bridge.move.main
+expect bridge.move.card :: root.moveState.step === "back"
+fake act/update {}
+fake act/finalize
+on bridge.move.card :: root.followExits()
+expect bridge.move.card :: root.moveState.step === "backWait"
+scrollto bridge.move.secondary
+wait 4000
+step the page moves up and down twice a second
+on bridge.move.card :: Qt.createQmlObject('import QtQuick; import QtQuick.Layouts; Timer { objectName: "mover"; property int n: 0; interval: 500; running: true; repeat: true; onTriggered: { n += 1; moveTitle.Layout.bottomMargin = n % 2 ? 30 : 0 } }', moveTitle, "mover")
+wait 2200
+press bridge.move.secondary
+wait 1000
+on bridge.move.secondary :: root.moveBackEarlyOpen ? 0 : this.clicked()
+expect bridge.move.secondary :: root.moveBackEarlyOpen === true && this.text === "Keep waiting"
+wait 1000
+step "Keep waiting", on a page that changes its buttons three times a second: refused once, and said; the second press works
+on bridge.move.card :: Qt.createQmlObject('import QtQuick; Timer { interval: 300; running: true; repeat: true; triggeredOnStart: true; onTriggered: root.pageChanged() }', moveTitle, "changer")
+wait 1000
+expect bridge.move.card :: root.settled === false
+on bridge.move.secondary :: (root.refused = "", this.clicked())
+expect bridge.shell.tooSoon :: this.visible && this.said >= 1 && root.moveBackEarlyOpen === true
+shot refused-once
+wait 700
+on bridge.move.secondary :: this.clicked()
+expect bridge.move.secondary :: root.moveBackEarlyOpen === false && root.settled === false
+expectgone bridge.shell.tooSoon
+step two presses in one go are one refusal, not a yes
+on bridge.move.secondary :: (this.clicked(), this.clicked())
+wait 300
+expect bridge.move.secondary :: root.moveBackEarlyOpen === false

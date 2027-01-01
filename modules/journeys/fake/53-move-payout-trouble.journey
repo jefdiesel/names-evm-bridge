@@ -24,8 +24,9 @@ expect bridge.move.card :: root.moveState.step === "backWait"
 click bridge.move.secondary
 click bridge.move.backEarly
 # The page moved under the pointer: a second tap at once is not a yes, and it is said.
-click bridge.move.main
-expect bridge.move.card :: root.moveState.step === "backPay" && root.moveErrorText.indexOf("The page just moved") === 0
+press bridge.move.main
+expect bridge.move.card :: root.moveState.step === "backPay" && root.tooSoonShown === true
+checkfake state.settled === 0
 shot moved
 wait 1000
 click bridge.move.main

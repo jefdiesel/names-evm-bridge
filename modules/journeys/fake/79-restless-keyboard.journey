@@ -1,0 +1,31 @@
+# linux: the real keyboard
+# FAKE CHAINS: the same rule for the keyboard: Enter right after a change is refused and read out, the second Enter works, and
+# a key held down is one press.
+timeout 90000
+include move-in.inc
+click bridge.move.secondary
+set bridge.move.backTo 0x37a46E7334Dd061E0C7E2298247EE9278d0d321F
+click bridge.move.main
+expect bridge.move.card :: root.moveState.step === "backReview"
+click bridge.move.main
+expect bridge.move.card :: root.moveState.step === "back"
+fake act/update {}
+fake act/finalize
+on bridge.move.card :: root.followExits()
+expect bridge.move.card :: root.moveState.step === "backWait"
+scrollto bridge.move.secondary
+wait 4000
+step Enter on a page that keeps changing: refused once, the second works
+enterapp
+on bridge.move.secondary :: this.forceActiveFocus()
+on bridge.move.card :: Qt.createQmlObject('import QtQuick; Timer { objectName: "changer"; interval: 300; running: root.section === "move"; repeat: true; triggeredOnStart: true; onTriggered: root.pageChanged() }', moveTitle, "changer")
+realkey -k Return
+expect bridge.shell.tooSoon :: this.visible && this.said === 1 && root.moveBackEarlyOpen === false
+shot refused
+realkey -k Return
+expect bridge.move.secondary :: root.moveBackEarlyOpen === true && this.activeFocus
+step Enter held down for two seconds is one press
+realkey -P Return -s 2000 -p Return
+wait 500
+expect bridge.shell.tooSoon :: this.said === 2
+expect bridge.move.secondary :: root.moveBackEarlyOpen === true

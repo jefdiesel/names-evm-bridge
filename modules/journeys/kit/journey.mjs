@@ -123,6 +123,8 @@ const soon = async (a) => { for (let i = 0; i < 20 && !(await findVisible(a)); i
 // A person presses what stands still. The inspector works out where the control is, then queues the press: when the page is laid
 // out in between (a button above it went, a text got shorter), the press lands where the control was.
 const still = async (id) => { for (let i = 0, was = ""; i < 30; i++) { const now = String(await evalOn(id, '(function(){ var p = this.mapToItem(null, 0, 0); return [p.x, p.y, this.width, this.height].map(Math.round).join() }).call(this)')); if (now === was) return; was = now; await sleep(60); } };
+// From app 0.2.9: right after the page changed by itself a press does nothing. A person looks first.
+const settled = async (id) => { for (let i = 0; i < 50 && (await evalOn(id, '(function(){ try { return String(root.settled) } catch (e) { return "" } }).call(this)')) === "false"; i++) await sleep(100); };
 let TIMEOUT = 15000;
 const poll = async (what, fn) => {
   const t0 = Date.now(); let last = "";
@@ -133,8 +135,35 @@ const poll = async (what, fn) => {
   throw new Error(`timed out after ${TIMEOUT} ms waiting for ${what}${last ? ` (${last.slice(0, 160)})` : ""}`);
 };
 
+let spot = null, heldKeyboard = null; const misfits = [];
 const cmds = {
-  click: async (a) => { await inView(a); await soon(a); const id = await need(a); await still(id); const r = await insp.send("click", { objectId: id }); if (r.error) throw new Error(r.error); },
+  click: async (a) => { await inView(a); await soon(a); const id = await need(a); await still(id); await settled(id); const r = await insp.send("click", { objectId: id }); if (r.error) throw new Error(r.error); },
+  // press <sel>: at once, without waiting for the page to settle. remember <sel>: note the middle of a control.
+  // pressthere <sel> :: <js>: as soon as <js> holds, press the remembered spot (a hand already on its way).
+  press: async (a) => { const r = await insp.send("click", { objectId: await need(a) }); if (r.error) throw new Error(r.error); },
+  // fits: nothing of the page shown reaches past its right edge, and no line of text is wider than its place.
+  fits: async () => { const id = await findVisible("bridge.sidebar"); if (!id) throw new Error("no bridge.sidebar"); await sleep(400);
+    const bad = await evalOn(id, wrap(`(function(){ var bad = [], right = page.mapToItem(null, page.width, 0).x + 1, edge = root.mapToItem(null, root.width, 0).x + 1, start = root.mapToItem(null, 0, 0).x - 1;
+      function f(i, cut) { if (!i.visible || i.opacity === 0 || i.width === 0) return; var l = i.mapToItem(null, 0, 0).x, r = i.mapToItem(null, i.width, 0).x; var t = typeof i.text === "string" && i.contentWidth !== undefined && i.cursorPosition === undefined && !i.mayEnd;
+        if (!cut && (r > cut0(i) || l < start)) { bad.push((i.objectName || (t ? i.text.slice(0, 40) : String(i).split("(")[0])) + " " + Math.round(l) + ".." + Math.round(r)); return }
+        if (t && i.text !== "" && (i.contentWidth > i.width + 2 || i.truncated)) bad.push("cut text: " + i.text.slice(0, 60)); if (t && i.text !== "") for (var c = i.parent; c && c !== page; c = c.parent) if (c.border && c.border.width > 0 && c.color !== undefined) { var y = i.mapToItem(c, 0, 0).y; if (y < -1 || y + i.height > c.height + 1) bad.push("out of its box: " + i.text.slice(0, 40)); break }
+        for (var k = 0; k < i.children.length; k++) f(i.children[k], i.clip) }
+      function cut0() { return right } f(page, false); right = edge; f(sideCol, false); return root.section + " " + "app " + Math.round(root.width) + ": " + (bad.length ? "BAD " + bad.slice(0, 12).join(" ; ") : "ok") }).call(this)`));
+    console.log("FITS " + bad); if (bad.indexOf(": ok") < 0) { misfits.push(bad); } },
+  fitsall: async () => { if (misfits.length) throw new Error("cut: " + misfits.join(" | ").slice(0, 1500)); },
+  // racepress <n>: how often is a press lost when the page is laid out again right before it? (Settings: a line above Save
+  // grows or shrinks, and Save is pressed at once; `still` waits for the page first, unless a test switches it off.)
+  racepress: async (a) => { const b = await need("bridge.settings.savePayout"), h = (await app.findByProperty("objectName", "bridge.settings.helper")).matches[0].id; let lost = 0;
+    for (let i = 0; i < +a; i++) { await evalOn(b, "(root.setNotice = '')"); await sleep(250); insp.send("evaluate", { objectId: h, expression: `(function(){ this.Layout.topMargin = ${i % 2 ? 0 : 60}; return 1 }).call(this)` });
+      await still(b); await insp.send("click", { objectId: b }); await sleep(600); if (String(await evalOn(b, "root.setNotice")).indexOf("Saved") !== 0) lost++; }
+    console.log(`RACE lost ${lost} of ${a}`); },
+  // pressid <sel> :: <js giving an objectName>: press it at once, wherever it is on the page.
+  pressid: async (a) => { const [sel, js] = split2(a); const n = String(await evalOn(await need(sel), wrap(js))); for (let i = 0; i < 40; i++) { const id = await findShown(n); if (!id) { await sleep(20); continue; } await evalOn(id, SCROLL_INTO_VIEW); const r = await insp.send("click", { objectId: id }); if (r.error) throw new Error(r.error); return; } throw new Error(`no ${n}`); },
+  remember: async (a) => { const id = await need(a); await still(id); spot = JSON.parse(await evalOn(id, '(function(){ var p = this.mapToItem(null, this.width / 2, this.height / 2); return JSON.stringify({ x: Math.round(p.x), y: Math.round(p.y) }) }).call(this)')); console.log("SPOT " + JSON.stringify(spot)); },
+  pressthere: async (a) => { const [sel, js] = split2(a); const id = await need(sel); const t = Date.now(); while (!truthy(await evalOn(id, wrap(js)))) if (Date.now() - t > TIMEOUT) throw new Error(`timed out waiting for ${js}`);
+    const under = `["main","secondary"].map(function(n){ function f(i){ if (i.objectName === "bridge.move." + n) return i; for (var k = 0; k < i.children.length; k++) { var r = f(i.children[k]); if (r) return r } return null }; var b = f(moveCard); var p = b.mapToItem(null, 0, 0); return n + (b.visible ? " " + b.text + " " + [p.x, p.y, b.width, b.height].map(Math.round).join() + (${spot.x} >= p.x && ${spot.x} <= p.x + b.width && ${spot.y} >= p.y && ${spot.y} <= p.y + b.height ? " UNDER" : "") : " hidden") }).join("; ")`;
+    console.log("BEFORE " + await evalOn(id, wrap(under))); const r = await insp.send("click", spot); if (r.error) throw new Error(r.error);
+    await sleep(60); console.log("AFTER " + await evalOn(id, wrap(under))); },
   scrollto: async (a) => { await poll(`${a} to scroll into view`, async () => {
       const id = await findShown(a); if (!id) return false;
       const r = await evalOn(id, SCROLL_INTO_VIEW); if (r !== "ok") throw new Error(`scrollto ${a}: ${r}`);
@@ -190,6 +219,10 @@ const cmds = {
   reopen: async () => { insp.disconnect(); const mac = BCRUN;
     execFileSync("/bin/bash", [mac, "term"], { stdio: "ignore", env: { ...process.env, RUN } }); execFileSync("/bin/bash", [mac, "restart"], { stdio: "ignore", env: { ...process.env, RUN } });
     await sleep(4000); insp = new Inspector(); app = new App(insp); },
+  // waitends: the random wait of a send-back runs out while the app is open (its stored end, in this run's throwaway profile).
+  waitends: async () => { const f = join(process.env.HEADLESS_ROOT, "headless-ui-runs", RUN, "home/.config/logos-lez-bridge/positions.json"); const p = JSON.parse(readFileSync(f, "utf8")); const now = Math.floor(Date.now() / 1000); let n = 0;
+    const walk = (o) => { if (!o || typeof o !== "object") return; if (o.release_after > now) { o.release_delay_s = 1; o.release_base = o.releasable_at ?? o.release_base; o.release_after = o.release_base + 1; n++; } Object.values(o).forEach(walk); };
+    walk(p); if (!n) throw new Error("no stored wait to end"); writeFileSync(f, JSON.stringify(p, null, 2)); console.log(`ended ${n} stored wait(s), app open`); },
   // waitover: close the app, end the random waits stored in this run's throwaway profile, open it again.
   waitover: async () => { insp.disconnect(); const mac = BCRUN; const env = { ...process.env, RUN };
     execFileSync("/bin/bash", [mac, "term"], { stdio: "ignore", env });
@@ -217,6 +250,17 @@ const cmds = {
     while (!done) { const r = String(await evalOn(root, at)); await sleep(120); const again = String(await evalOn(root, at)); if (r === again) { seen.add(r.split("|")[0]); if (r.endsWith("|false") && !off.includes(r)) off.push(r); } }
     console.log(`TABS ${a}: ${seen.size} controls, off screen: ${off.join(", ") || "none"}`);
     if (seen.size < Math.min(12, Math.abs(+a) / 2)) throw new Error(`Tab reached only ${[...seen].join(", ")}`); if (off.length) throw new Error(`off screen: ${off.join(", ")}`); },
+  // keys <text>: typed on the real keyboard (Linux). `type` puts the text into the field itself: it doesn't test the keys.
+  keys: async (a) => { const bin = process.env.WTYPE; if (!bin) throw new Error("no WTYPE: the real keyboard needs Linux"); execFileSync(bin, ["-s", "1500", "-d", "60", a], { stdio: "ignore" }); },
+  // realkey <wtype arguments>: a real key (Linux), e.g. `realkey -k Return`, or held down: `realkey -P Return -s 1500 -p Return`.
+  // The keys start in Basecamp's own bar: `enterapp` presses Tab until they reach the app. A silent wtype stays, so that the seat never
+  // loses its keyboard between two presses.
+  enterapp: async () => { const bin = process.env.WTYPE; if (!bin) throw new Error("no WTYPE: the real keyboard needs Linux");
+    if (!heldKeyboard) { heldKeyboard = spawn(bin, ["-s", "1800000"], { stdio: "ignore" }); heldKeyboard.unref(); process.on("exit", () => heldKeyboard.kill()); await sleep(2000); }
+    const root = await need("bridge.nav.settings"), at = "String(this.Window.activeFocusItem)", first = String(await evalOn(root, at));
+    for (let n = 1; n <= 20; n++) { await cmds.realkey("-k Tab"); if (String(await evalOn(root, at)) !== first) return; }
+    throw new Error("20 Tabs, and the keys are not in the app"); },
+  realkey: async (a) => { const bin = process.env.WTYPE; if (!bin) throw new Error("no WTYPE: the real keyboard needs Linux"); execFileSync(bin, ["-s", "500", ...a.split(/\s+/), "-s", "500"], { stdio: "ignore" }); },
   timeout: async (a) => { TIMEOUT = +a; },
   wait: async (a) => { await sleep(+a); },
   shot: async (a) => { await shot(a); },
@@ -224,6 +268,10 @@ const cmds = {
     if (!RUN) throw new Error("resize needs --run <RUN>");
     const [w, h] = a.split(/\s+/);
     const mac = process.platform === "darwin";
+    if (mac && process.env.OFFSCREEN === "1") { // no window on a screen to resize: the app gets the room it has in such a window
+      const id = await findVisible("bridge.nav.move"); // Basecamp's own side bar and edge take 100 of the width, its tabs 60 of the height
+      const got = await evalOn(id, `(function(){ root.anchors.fill = undefined; root.width = ${+w} - 100; root.height = ${+h} - 60; return root.width + "x" + root.height }).call(this)`);
+      await sleep(800); console.log("RESIZED app " + got); return; }
     execFileSync("/bin/bash", [join(HERE, mac ? "mac/resize-mac.sh" : "resize.sh"), RUN, w, h], { stdio: "ignore" });
     await sleep(800);
   },

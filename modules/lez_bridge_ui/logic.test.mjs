@@ -1485,7 +1485,7 @@ t("Move screen QML wiring, shared QrCode, timers, and QML JS compatibility (R54 
     assert.match(qml, /objectName:\s*"bridge\.move\.amount\." \+ index/)
     assert.match(qml, /objectName:\s*"bridge\.move\.card"[\s\S]{0,200}Layout\.maximumWidth:\s*560/)
     assert.match(qml, /objectName:\s*"bridge\.move\.card"[\s\S]{0,240}Layout\.alignment:\s*Qt\.AlignLeft/)
-    assert.match(qml, /objectName:\s*"bridge\.move\.main"[\s\S]{0,120}visible:\s*root\.moveState\.action !== ""/)
+    assert.match(qml, /objectName:\s*"bridge\.move\.main"[\s\S]{0,120}visible:\s*moveButtons\.hasMain/)
 
     // Shared QrCode component used by both Deposit and Move (no copied Canvas)
     assert.match(qml, /component QrCode:\s*Rectangle/)
@@ -1554,8 +1554,9 @@ t("Part C: Exits 0.8 s tick-ignored notice and Redeem retry fields after restart
 
     // QML wiring for Part C.1 (a second tap when the page just moved is not a yes, and it is said) and Part C.2 (retryJob fills token/amount/ethTo).
     const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8")
-    assert.match(qml, /act === "settle" && early && Date\.now\(\) - payoutTickedAt < 800/)
-    assert.match(qml, /The page just moved under your pointer\. Press Pay me out again if you meant it\./)
+    assert.match(qml, /if \(settled \|\| meant\) \{ refused = ""/)
+    assert.match(qml, /if \(!root\.tooSoon\(exitCard\.xid \+ "\|" \+ means\)\) root\.payoutAct\(exitCard\.xid\)/)
+    assert.match(qml, /moveCanRunMain && !root\.tooSoon\(moveButtons\.means\)\) root\.moveRunAction/)
     assert.match(qml, /Logic\.redeemRetryFields\(job, exitsList, tokens\)/)
 })
 
@@ -2122,9 +2123,9 @@ t("R56 Part C: percentage odds, rejected step text, and disabled main button wit
 
     // QML wiring: disabled main button visible when blockedBy !== "", guarded onClicked and moveRunAction, blockedBy line below button
     const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8")
-    assert.match(qml, /objectName:\s*"bridge\.move\.main"[\s\S]{0,200}visible:\s*root\.moveState\.action !== "" \|\| root\.moveState\.blockedBy !== ""/)
+    assert.match(qml, /hasMain:\s*root\.moveState\.action !== "" \|\| root\.moveState\.blockedBy !== ""/)
     assert.match(qml, /objectName:\s*"bridge\.move\.main"[\s\S]{0,500}why:\s*root\.moveState\.blockedBy/)
-    assert.match(qml, /objectName:\s*"bridge\.move\.main"[\s\S]{0,600}if \(root\.moveCanRunMain\) root\.moveRunAction\(\)/)
+    assert.match(qml, /objectName:\s*"bridge\.move\.main"[\s\S]{0,600}if \(root\.moveCanRunMain && !root\.tooSoon\(moveButtons\.means\)\) root\.moveRunAction\(\)/)
     assert.match(qml, /function moveRunAction\(\)\s*\{\s*if \(!root\.moveCanRunMain\) return/)
     assert.match(qml, /objectName:\s*"bridge\.move\.blockedBy"[\s\S]{0,240}text:\s*root\.moveState\.blockedBy/)
 })

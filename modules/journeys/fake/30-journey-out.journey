@@ -33,9 +33,9 @@ expect bridge.nav.exits :: root.payouts[root.exitsList[0].id].release_delay.wait
 shot recorded
 step the person skips it: a second tap at once is not a yes, a real press pays
 clickid bridge.nav.exits :: "bridge.exits.early." + root.exitsList[0].id
-clickid bridge.nav.exits :: "bridge.exits.act." + root.exitsList[0].id
-expect bridge.nav.exits :: root.payoutErrors[root.exitsList[0].id].indexOf("The page just moved") === 0
-wait 1000
+pressid bridge.nav.exits :: "bridge.exits.act." + root.exitsList[0].id
+expect bridge.nav.exits :: root.tooSoonShown === true && root.payouts[root.exitsList[0].id].stage === "recorded"
+checkfake state.settled === 0
 clickid bridge.nav.exits :: "bridge.exits.act." + root.exitsList[0].id
 expect bridge.nav.exits :: root.payouts[root.exitsList[0].id].stage === "proving"
 shot making-proof

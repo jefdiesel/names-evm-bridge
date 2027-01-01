@@ -1,0 +1,181 @@
+# FAKE CHAINS: every page in a small window: 390 and 482 wide the menu is above the page, and nothing is cut; the same at 1280.
+# Money is on both sides and on its way back, so that the pages have something to show.
+timeout 90000
+include move-in.inc
+click bridge.move.secondary
+set bridge.move.backTo 0x37a46E7334Dd061E0C7E2298247EE9278d0d321F
+click bridge.move.main
+expect bridge.move.card :: root.moveState.step === "backReview"
+fits
+click bridge.move.main
+expect bridge.move.card :: root.moveState.step === "back"
+fake act/update {}
+fake act/finalize
+on bridge.move.card :: root.followExits()
+expect bridge.move.card :: root.moveState.step === "backWait"
+step 390 wide
+resize 390 844
+wait 1200
+click bridge.nav.move
+wait 900
+fits
+shot 390-move
+click bridge.nav.home
+wait 900
+fits
+shot 390-home
+click bridge.nav.registry
+wait 900
+fits
+shot 390-registry
+click bridge.nav.deposit
+wait 900
+fits
+shot 390-deposit
+click bridge.nav.pending
+wait 900
+fits
+shot 390-pending
+click bridge.nav.claimfile
+wait 900
+fits
+shot 390-claimfile
+click bridge.nav.holdings
+wait 900
+fits
+shot 390-holdings
+click bridge.nav.redeem
+wait 900
+fits
+shot 390-redeem
+click bridge.nav.exits
+wait 900
+fits
+shot 390-exits
+click bridge.nav.proving
+wait 900
+fits
+shot 390-proving
+click bridge.nav.recover
+wait 900
+fits
+shot 390-recover
+click bridge.nav.settings
+wait 900
+fits
+shot 390-settings
+click bridge.nav.admin
+wait 900
+fits
+shot 390-admin
+step 482 wide
+resize 482 900
+wait 1200
+click bridge.nav.move
+wait 900
+fits
+shot 482-move
+click bridge.nav.home
+wait 900
+fits
+shot 482-home
+click bridge.nav.registry
+wait 900
+fits
+shot 482-registry
+click bridge.nav.deposit
+wait 900
+fits
+shot 482-deposit
+click bridge.nav.pending
+wait 900
+fits
+shot 482-pending
+click bridge.nav.claimfile
+wait 900
+fits
+shot 482-claimfile
+click bridge.nav.holdings
+wait 900
+fits
+shot 482-holdings
+click bridge.nav.redeem
+wait 900
+fits
+shot 482-redeem
+click bridge.nav.exits
+wait 900
+fits
+shot 482-exits
+click bridge.nav.proving
+wait 900
+fits
+shot 482-proving
+click bridge.nav.recover
+wait 900
+fits
+shot 482-recover
+click bridge.nav.settings
+wait 900
+fits
+shot 482-settings
+click bridge.nav.admin
+wait 900
+fits
+shot 482-admin
+step 1280 wide
+resize 1280 900
+wait 1200
+click bridge.nav.move
+wait 900
+fits
+shot 1280-move
+click bridge.nav.home
+wait 900
+fits
+shot 1280-home
+click bridge.nav.registry
+wait 900
+fits
+shot 1280-registry
+click bridge.nav.deposit
+wait 900
+fits
+shot 1280-deposit
+click bridge.nav.pending
+wait 900
+fits
+shot 1280-pending
+click bridge.nav.claimfile
+wait 900
+fits
+shot 1280-claimfile
+click bridge.nav.holdings
+wait 900
+fits
+shot 1280-holdings
+click bridge.nav.redeem
+wait 900
+fits
+shot 1280-redeem
+click bridge.nav.exits
+wait 900
+fits
+shot 1280-exits
+click bridge.nav.proving
+wait 900
+fits
+shot 1280-proving
+click bridge.nav.recover
+wait 900
+fits
+shot 1280-recover
+click bridge.nav.settings
+wait 900
+fits
+shot 1280-settings
+click bridge.nav.admin
+wait 900
+fits
+shot 1280-admin
+fitsall

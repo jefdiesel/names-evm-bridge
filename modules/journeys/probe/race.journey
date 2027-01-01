@@ -1,0 +1,8 @@
+# FAKE CHAINS: a thousand presses on a button that moves right before the press. Measures the test player, not the app.
+timeout 60000
+eval backend.loadUiModule('lez_bridge_ui')
+expect bridge.nav.settings :: root.cfg !== null && root.registry !== null
+click bridge.nav.settings
+wait 800
+scrollto bridge.settings.savePayout
+racepress 1000
