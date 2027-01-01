@@ -1555,8 +1555,8 @@ t("Part C: Exits 0.8 s tick-ignored notice and Redeem retry fields after restart
     // QML wiring for Part C.1 (a second tap when the page just moved is not a yes, and it is said) and Part C.2 (retryJob fills token/amount/ethTo).
     const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8")
     assert.match(qml, /if \(settled \|\| meant\) \{ refused = ""/)
-    assert.match(qml, /if \(!root\.tooSoon\(exitCard\.xid \+ "\|" \+ means\)\) root\.payoutAct\(exitCard\.xid\)/)
-    assert.match(qml, /moveCanRunMain && !root\.tooSoon\(moveButtons\.means\)\) root\.moveRunAction/)
+    assert.match(qml, /if \(!root\.tooSoon\(\[exitCard\.xid, means, modelData\.eth_to, modelData\.receive_text, modelData\.relay_fee_text\]\.join\("\|"\)\)\) root\.payoutAct\(exitCard\.xid\)/)
+    assert.match(qml, /moveCanRunMain && !root\.tooSoon\("main\|" \+ moveButtons\.shape \+ moveButtons\.facts\)\) root\.moveRunAction/)
     assert.match(qml, /Logic\.redeemRetryFields\(job, exitsList, tokens\)/)
 })
 
@@ -2125,7 +2125,7 @@ t("R56 Part C: percentage odds, rejected step text, and disabled main button wit
     const qml = readFileSync(new URL("./qml/Main.qml", import.meta.url), "utf8")
     assert.match(qml, /hasMain:\s*root\.moveState\.action !== "" \|\| root\.moveState\.blockedBy !== ""/)
     assert.match(qml, /objectName:\s*"bridge\.move\.main"[\s\S]{0,500}why:\s*root\.moveState\.blockedBy/)
-    assert.match(qml, /objectName:\s*"bridge\.move\.main"[\s\S]{0,600}if \(root\.moveCanRunMain && !root\.tooSoon\(moveButtons\.means\)\) root\.moveRunAction\(\)/)
+    assert.match(qml, /objectName:\s*"bridge\.move\.main"[\s\S]{0,600}if \(root\.moveCanRunMain && !root\.tooSoon\("main\|" \+ moveButtons\.shape \+ moveButtons\.facts\)\) root\.moveRunAction\(\)/)
     assert.match(qml, /function moveRunAction\(\)\s*\{\s*if \(!root\.moveCanRunMain\) return/)
     assert.match(qml, /objectName:\s*"bridge\.move\.blockedBy"[\s\S]{0,240}text:\s*root\.moveState\.blockedBy/)
 })
@@ -2228,6 +2228,39 @@ t("on its way: complete names its chain, the estimate follows the chain, nothing
     const form = L.moveStep({ registry: { deposits_open: { ok: true } }, connected: true, accounts: [{}], now: T, back: { open: true, tokens: [{ symbol: "ETH", denoms: [{ denom_text: "0.01", held: true, count: 1 }] }], denom: 0, to: "" } })
     assert.deepEqual([form.step, form.button, form.action, form.blockedBy], ["backAmount", "Continue", "", "Type the Ethereum address first."])
 })
+t("the app's own looking is silent only while it works: a failure, or three minutes without an answer, is said", () => {
+    const now = new Date(2027, 0, 1, 10, 50).getTime(), good = now - 20000, dep = { step: "waiting", depositId: "dep-1" }, pay = { step: "backPay", exitId: "r-0" }
+    assert.equal(L.lookText(dep, { deposits: good }, {}, now), "")
+    assert.match(L.lookText(dep, { deposits: good }, { deposits: true }, now), /^The chains can't be read right now\. Last read at .*49.*\.$/)
+    assert.equal(L.lookText(dep, {}, { deposits: true }, now), "The chains can't be read right now.")
+    assert.match(L.lookText(dep, { deposits: now - 181000 }, {}, now), /^Last read at .*\. Trying again\.$/)
+    // The older of the two reads counts, and only what this page shows
+    assert.match(L.lookText(pay, { exits: good, "pay:r-0": now - 400000 }, {}, now), /^Last read at /)
+    assert.equal(L.lookText(pay, { exits: good, "pay:r-0": good }, { deposits: true, "pay:r-9": true }, now), "")
+    assert.match(L.lookText(pay, { exits: good }, { "pay:r-0": true }, now), /^The chains can't be read right now\. Last read at /)
+    assert.equal(L.lookText({ step: "amount" }, {}, { deposits: true }, now), "")
+    assert.equal(L.unreadReply({ deposits: [{ stage: "waiting" }] }), false)
+    assert.equal(L.unreadReply({ deposits: [{ stage: "waiting" }, { stage: "unknown" }] }), true)
+    assert.equal(L.unreadReply({ exits: [{ arrival: { stage: "unread" } }] }), true)
+    assert.equal(L.unreadReply({ stage: "burned", busy: true, note: "Ethereum can't be reached" }), true)
+    const why = "The proof helper on this computer could not be checked against this bridge (the Ethereum RPC http://x failed). Try again in a minute."
+    assert.equal(L.unreadReply({ stage: "recorded", settle_offer: { helper: false, helper_reason: why } }), true)
+    assert.equal(L.unreadReply({ stage: "recorded", settle_offer: { helper: false, helper_reason: "This computer has no proof helper." } }), false)
+    assert.match(L.payoutStep({ stage: "recorded", settle_offer: { helper: false, helper_reason: why } }, false).text, /Ethereum can't be read right now, so the app couldn't check/)
+    assert.doesNotMatch(L.payoutStep({ stage: "recorded", settle_offer: { helper: false, helper_reason: why } }, false).text, /http/)
+    assert.equal(L.unreadReply({ stage: "recorded", busy: true, note: "The Ethereum vault has not seen this exit root yet; checking again in 9 s." }), false)
+})
+
+t("another address, amount or fee is another press; a later arrival time is not", () => {
+    const st = { step: "backPay", exitId: "r-0", gets: "0.00995 ETH, after the fee", title: "a" }, of = (x, to) => L.moveFacts({ ...st, ...x }, to || "0x1", null, null, "")
+    assert.equal(of({}), of({ title: "b", text: "c" }))
+    for (const other of [of({}, "0x2"), of({ gets: "0.0098 ETH, after the fee" }), of({ exitId: "r-1" })]) assert.notEqual(other, of({}))
+    const review = (p) => L.moveFacts({ step: "backReview", planId: "p" }, "0x1", p, null, "")
+    assert.notEqual(review({ receive_text: "1 ETH", relay_fee_text: "0.1" }), review({ receive_text: "1 ETH", relay_fee_text: "0.2" }))
+    assert.notEqual(L.moveFacts({ step: "amount" }, "", null, null, "fee 1"), L.moveFacts({ step: "amount" }, "", null, null, "fee 2"))
+    assert.notEqual(L.moveFacts({ step: "claim", depositId: "d" }, "", null, { can: true, fee: "1" }, ""), L.moveFacts({ step: "claim", depositId: "d" }, "", null, { can: true, fee: "2" }, ""))
+})
+
 console.log(n, "passed")
 
 t("the corner never calls a test chain or this computer's own data live", () => {

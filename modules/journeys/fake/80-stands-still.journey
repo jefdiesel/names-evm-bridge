@@ -1,0 +1,40 @@
+# FAKE CHAINS: while the chains are read every half minute and nothing is new, the page a person is about to press on stands still: no button
+# moves, changes its words or goes grey, and no press is refused for nothing. Up to 0.2.9 a line above the buttons blinked each time.
+timeout 90000
+include move-in.inc
+click bridge.move.secondary
+set bridge.move.backTo 0x37a46E7334Dd061E0C7E2298247EE9278d0d321F
+click bridge.move.main
+expect bridge.move.card :: root.moveState.step === "backReview"
+click bridge.move.main
+expect bridge.move.card :: root.moveState.step === "back"
+step nobody pays out: looked at twice, nothing new
+fake set {"settle":false}
+fake act/update {}
+fake act/finalize
+click bridge.move.secondary
+expect bridge.move.card :: root.moveState.title === "Nobody pays out right now"
+wait 2500
+on bridge.move.card :: Qt.createQmlObject('import QtQuick; Item { objectName: "stillness"; width: 1; height: 1; property string moved: ""; property int looks: 0; property var was: null; Connections { target: root; function onSettledChanged() { if (!root.settled) parent.moved += "a pause for nothing; " } } Timer { interval: 16; running: true; repeat: true; onTriggered: { var n = [Math.round(moveMain.mapToItem(null, 0, 0).y), Math.round(moveQuiet.mapToItem(null, 0, 0).y), moveMain.text, moveMain.enabledState, moveQuiet.text, moveQuiet.enabledState, moveMain.focus].join(" | "); if (parent.was !== null && n !== parent.was) parent.moved += parent.was + " > " + n + "; "; parent.was = n; parent.looks += 1 } } }', moveTitle, "stillness")
+wait 76000
+dump stillness :: this.looks + " looks. " + this.moved
+expect stillness :: this.looks > 1000 && this.moved === ""
+on stillness :: (this.objectName = "", this.destroy(), 1)
+step "Check now" itself moves nothing either
+wait 1500
+on bridge.move.card :: Qt.createQmlObject('import QtQuick; Item { objectName: "pressed"; width: 1; height: 1; property string moved: ""; property int looks: 0; property var was: null; Connections { target: root; function onSettledChanged() { if (!root.settled) parent.moved += "a pause for nothing; " } } Timer { interval: 16; running: true; repeat: true; onTriggered: { var n = [Math.round(moveMain.mapToItem(null, 0, 0).y), Math.round(moveQuiet.mapToItem(null, 0, 0).y), moveMain.text, moveMain.enabledState, ""].join(" | "); if (parent.was !== null && n !== parent.was) parent.moved += parent.was + " > " + n + "; "; parent.was = n; parent.looks += 1 } } }', moveTitle, "pressed")
+click bridge.move.secondary
+wait 4000
+dump pressed :: this.looks + " looks. " + this.moved
+expect pressed :: this.moved === ""
+expect bridge.move.checked :: this.text.indexOf("Checked at ") === 0
+step the random wait: looked at twice, nothing new
+fake set {"settle":true}
+click bridge.move.secondary
+expect bridge.move.card :: root.moveState.step === "backWait"
+wait 2500
+on bridge.move.card :: Qt.createQmlObject('import QtQuick; Item { objectName: "stillness"; width: 1; height: 1; property string moved: ""; property int looks: 0; property var was: null; Connections { target: root; function onSettledChanged() { if (!root.settled) parent.moved += "a pause for nothing; " } } Timer { interval: 16; running: true; repeat: true; onTriggered: { var n = [Math.round(moveMain.mapToItem(null, 0, 0).y), Math.round(moveQuiet.mapToItem(null, 0, 0).y), moveMain.text, moveMain.enabledState, moveQuiet.text, moveQuiet.enabledState, moveMain.focus].join(" | "); if (parent.was !== null && n !== parent.was) parent.moved += parent.was + " > " + n + "; "; parent.was = n; parent.looks += 1 } } }', moveTitle, "stillness")
+wait 76000
+dump stillness :: this.looks + " looks. " + this.moved
+expect stillness :: this.looks > 1000 && this.moved === ""
+on stillness :: (this.objectName = "", this.destroy(), 1)

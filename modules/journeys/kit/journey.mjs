@@ -125,6 +125,7 @@ const soon = async (a) => { for (let i = 0; i < 20 && !(await findVisible(a)); i
 const still = async (id) => { for (let i = 0, was = ""; i < 30; i++) { const now = String(await evalOn(id, '(function(){ var p = this.mapToItem(null, 0, 0); return [p.x, p.y, this.width, this.height].map(Math.round).join() }).call(this)')); if (now === was) return; was = now; await sleep(60); } };
 // From app 0.2.9: right after the page changed by itself a press does nothing. A person looks first.
 const settled = async (id) => { for (let i = 0; i < 50 && (await evalOn(id, '(function(){ try { return String(root.settled) } catch (e) { return "" } }).call(this)')) === "false"; i++) await sleep(100); };
+const refusals = async () => { try { const m = (await app.findByProperty("objectName", "bridge.shell.tooSoon")).matches || []; return m.length ? Number(await evalOn(m[0].id, "this.said")) || 0 : 0; } catch { return 0; } };
 let TIMEOUT = 15000;
 const poll = async (what, fn) => {
   const t0 = Date.now(); let last = "";
@@ -137,7 +138,9 @@ const poll = async (what, fn) => {
 
 let spot = null, heldKeyboard = null; const misfits = [];
 const cmds = {
-  click: async (a) => { await inView(a); await soon(a); const id = await need(a); await still(id); await settled(id); const r = await insp.send("click", { objectId: id }); if (r.error) throw new Error(r.error); },
+  click: async (a) => { await inView(a); await soon(a); const id = await need(a); await still(id); await settled(id); const before = await refusals(); const r = await insp.send("click", { objectId: id }); if (r.error) throw new Error(r.error);
+    // The page moved between our look and the press: the app refuses it and says so. A person would meet that too, so the page is to be fixed, not the test.
+    await sleep(150); if (await refusals() > before) throw new Error(`the app refused the press on ${a}: the page had just changed by itself`); },
   // press <sel>: at once, without waiting for the page to settle. remember <sel>: note the middle of a control.
   // pressthere <sel> :: <js>: as soon as <js> holds, press the remembered spot (a hand already on its way).
   press: async (a) => { const r = await insp.send("click", { objectId: await need(a) }); if (r.error) throw new Error(r.error); },
@@ -160,6 +163,8 @@ const cmds = {
   // pressid <sel> :: <js giving an objectName>: press it at once, wherever it is on the page.
   pressid: async (a) => { const [sel, js] = split2(a); const n = String(await evalOn(await need(sel), wrap(js))); for (let i = 0; i < 40; i++) { const id = await findShown(n); if (!id) { await sleep(20); continue; } await evalOn(id, SCROLL_INTO_VIEW); const r = await insp.send("click", { objectId: id }); if (r.error) throw new Error(r.error); return; } throw new Error(`no ${n}`); },
   remember: async (a) => { const id = await need(a); await still(id); spot = JSON.parse(await evalOn(id, '(function(){ var p = this.mapToItem(null, this.width / 2, this.height / 2); return JSON.stringify({ x: Math.round(p.x), y: Math.round(p.y) }) }).call(this)')); console.log("SPOT " + JSON.stringify(spot)); },
+  // where <sel>: it is still where `remember` found it.
+  where: async (a) => { const id = await need(a); const p = JSON.parse(await evalOn(id, '(function(){ var p = this.mapToItem(null, this.width / 2, this.height / 2); return JSON.stringify({ x: Math.round(p.x), y: Math.round(p.y) }) }).call(this)')); if (Math.abs(p.y - spot.y) > 1) throw new Error(`${a} moved from ${spot.y} to ${p.y}`); },
   pressthere: async (a) => { const [sel, js] = split2(a); const id = await need(sel); const t = Date.now(); while (!truthy(await evalOn(id, wrap(js)))) if (Date.now() - t > TIMEOUT) throw new Error(`timed out waiting for ${js}`);
     const under = `["main","secondary"].map(function(n){ function f(i){ if (i.objectName === "bridge.move." + n) return i; for (var k = 0; k < i.children.length; k++) { var r = f(i.children[k]); if (r) return r } return null }; var b = f(moveCard); var p = b.mapToItem(null, 0, 0); return n + (b.visible ? " " + b.text + " " + [p.x, p.y, b.width, b.height].map(Math.round).join() + (${spot.x} >= p.x && ${spot.x} <= p.x + b.width && ${spot.y} >= p.y && ${spot.y} <= p.y + b.height ? " UNDER" : "") : " hidden") }).join("; ")`;
     console.log("BEFORE " + await evalOn(id, wrap(under))); const r = await insp.send("click", spot); if (r.error) throw new Error(r.error);

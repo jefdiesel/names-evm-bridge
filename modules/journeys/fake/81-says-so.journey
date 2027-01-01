@@ -1,0 +1,65 @@
+# FAKE CHAINS: the app looks at the chains by itself and shows nothing of it (80), but not when that fails: the kept line says so, and the
+# buttons stay where they are. And a real change under the hand still counts: another address or amount is another press.
+timeout 90000
+include move-in.inc
+click bridge.move.secondary
+set bridge.move.backTo 0x37a46E7334Dd061E0C7E2298247EE9278d0d321F
+click bridge.move.main
+expect bridge.move.card :: root.moveState.step === "backReview"
+click bridge.move.main
+expect bridge.move.card :: root.moveState.step === "back"
+step "Keep waiting", and the wait ends at that moment
+fake act/update {}
+fake act/finalize
+on bridge.move.card :: root.followExits()
+expect bridge.move.card :: root.moveState.step === "backWait"
+click bridge.move.secondary
+expect bridge.move.secondary :: this.text === "Keep waiting"
+on bridge.move.secondary :: this.forceActiveFocus()
+waitends
+on bridge.move.card :: root.followExits()
+expect bridge.move.card :: root.moveState.step === "backPay" && root.moveState.button === "Pay me out"
+wait 2500
+step another address, right before the press: refused, and nothing is paid
+on bridge.move.main :: (root.exitsList = root.exitsList.map(function(e) { return Object.assign({}, e, { eth_to: "0x000000000000000000000000000000000000dEaD" }) }), this.clicked())
+expect bridge.shell.tooSoon :: this.visible && this.said === 1
+checkfake state.settled === 0
+expect bridge.move.goesTo :: this.v.indexOf("dEaD") > 0
+shot other-address
+step pressed, and the address changes back before the second press: that is another press again
+on bridge.move.main :: (root.exitsList = root.exitsList.map(function(e) { return Object.assign({}, e, { eth_to: "0x37a46E7334Dd061E0C7E2298247EE9278d0d321F" }) }), root.refusedAt = Date.now() - 1000, this.clicked())
+expect bridge.shell.tooSoon :: this.said === 2
+checkfake state.settled === 0
+wait 2500
+step another amount after the fee: refused
+on bridge.move.main :: (root.payouts = Object.keys(root.payouts).reduce(function(o, k) { o[k] = Object.assign({}, root.payouts[k]); return o }, {}), root.exitsList = root.exitsList.map(function(e) { return Object.assign({}, e, { receive_text: "0.005 ETH" }) }), this.clicked())
+expect bridge.shell.tooSoon :: this.said === 3
+checkfake state.settled === 0
+shot other-amount
+step the same on Sent back: another address is another press
+click bridge.nav.exits
+expect bridge.nav.exits :: root.section === "exits"
+wait 2500
+on bridge.nav.exits :: (root.exitsList = root.exitsList.map(function(e) { return Object.assign({}, e, { eth_to: "0x000000000000000000000000000000000000dEaD" }) }), 1)
+pressid bridge.nav.exits :: "bridge.exits.act." + root.exitsList[0].id
+expect bridge.shell.tooSoon :: this.said === 4
+checkfake state.settled === 0
+click bridge.nav.move
+expect bridge.move.card :: root.moveState.step === "backPay"
+step Ethereum can't be read: said in the kept line, and no button moves
+on bridge.move.card :: root.loadExits()
+wait 3000
+remember bridge.move.main
+fake set {"eth_offline":true}
+expect bridge.move.checked :: /^The chains can't be read right now\. Last read at /.test(this.text)
+expect bridge.move.card :: root.moveState.step === "backPay" && root.moveState.button === "Pay me out"
+shot unread
+where bridge.move.main
+step it can be read again: the line goes, its place stays
+fake set {"eth_offline":false}
+expect bridge.move.checked :: this.text === " "
+where bridge.move.main
+step no answer for over three minutes: said too
+on bridge.move.card :: (root.lookGood = ({ exits: Date.now() - 200000 }), 1)
+expect bridge.move.checked :: /^Last read at .*\. Trying again\.$/.test(this.text)
+shot old

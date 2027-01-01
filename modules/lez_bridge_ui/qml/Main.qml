@@ -408,6 +408,18 @@ Item {
     // "Check now" on Move: when, and what the screen said then. Said only while that is still what it says.
     property real moveCheckedAt: 0
     property string moveCheckedStep: ""
+    // What the person asked for with "Check now", until it is answered. The app's own looking, every half minute, shows nothing: no
+    // button changes its name for it and no line comes or goes, or the page would move under a hand that is about to press.
+    property string asked: ""
+    // When its own looking last read the chains, and whether the last try failed: by "deposits", "exits", and "pay:" + the exit's id.
+    property var lookGood: ({})
+    property var lookBad: ({})
+    function looked(key, ok) { if (ok) setIn("lookGood", key, Date.now()); if (!!lookBad[key] === !!ok) setIn("lookBad", key, !ok) }
+    readonly property string lookText: Logic.lookText(moveState, lookGood, lookBad, now)
+    // Sent back's list as its buttons mean it (the rows are made anew on each look, so the list itself is watched)
+    readonly property string exitsFacts: exitsList.map(function(e) { return [e.id, e.eth_to, e.receive_text, e.relay_fee_text].join("|") }).join("\n")
+    onExitsFactsChanged: if (section === "exits") pageChanged()
+    readonly property bool checking: asked !== "" || chainsRefreshing
     function moveChecked() { moveCheckedAt = Date.now(); moveCheckedStep = moveState.step + "|" + moveState.title }
     TextEdit { id: clipHelper; visible: false }
     // Every control that takes the focus sends its keys here first: Tab and Backtab are noted, and go on as always.
@@ -722,9 +734,9 @@ Item {
     function loadDeposits() {
         if (depositsPolling) { depositsAgain = true; return } // asked while an older read runs: read once more after it
         depositsPolling = true
-        var done = function() { root.depositsPolling = false; if (root.depositsAgain) { root.depositsAgain = false; root.loadDeposits() } }
-        call("deposits", [], function(v) { deposits = v; depositsError = ""; done() },
-             function(e) { depositsError = e; done() })
+        var done = function() { root.depositsPolling = false; if (!root.depositsAgain && root.asked === "deposits") root.asked = ""; if (root.depositsAgain) { root.depositsAgain = false; root.loadDeposits() } }
+        call("deposits", [], function(v) { deposits = v; depositsError = ""; looked("deposits", !Logic.unreadReply(v)); done() },
+             function(e) { depositsError = e; looked("deposits", false); done() })
     }
     property bool depositsAgain: false
     // A page's Refresh button: both chains read again first, then the page's own list against that.
@@ -787,7 +799,7 @@ Item {
             if (section === "move") ensureMoveAccount()
         })
     }
-    function loadExits() { call("exits", [], function(v) { exitsList = v.exits || []; exitsGate = v.gate || null; followExits() }) }
+    function loadExits() { call("exits", [], function(v) { exitsList = v.exits || []; exitsGate = v.gate || null; looked("exits", !Logic.unreadReply(v)); followExits() }, function(e) { looked("exits", false) }) }
     readonly property var liveExits: Logic.shownExits(exitsList)
     // Payouts of burned private withdrawals, by exits() id: followed by themselves, no button to find first.
     property var payouts: ({})
@@ -804,11 +816,18 @@ Item {
             if (e.can_follow && !(was && was.stage === "released")) payoutCall(e.id, "exit_follow", [e.id])
         }
     }
+    property var payoutFollowing: ({})
+    property var payoutAsks: ({}) // how often the person asked: what a look from before that says is old, and not shown
     function payoutCall(id, method, args) {
-        if (payoutBusy[id]) return
-        setIn("payoutBusy", id, true)
+        var follow = method === "exit_follow", flag = follow ? "payoutFollowing" : "payoutBusy"
+        if (payoutBusy[id] || (follow && payoutFollowing[id])) return
+        if (!follow) setIn("payoutAsks", id, (payoutAsks[id] || 0) + 1)
+        var asks = payoutAsks[id] || 0
+        setIn(flag, id, true)
         call(method, args, function(v) {
-            setIn("payoutBusy", id, false)
+            setIn(flag, id, false)
+            if (follow) looked("pay:" + id, !Logic.unreadReply(v))
+            if (follow && (payoutAsks[id] || 0) !== asks) return
             var had = payouts[id], moved = !had || had.stage !== v.stage || String(had.settle_id || "") !== String(v.settle_id || "")
             if (method !== "exit_follow" || moved || payoutRefused[id] !== true) { setIn("payoutErrors", id, ""); setIn("payoutRefused", id, false) }
             if (v.needs === "prover") { setIn("payoutThenAsk", id, false); setIn("payoutErrors", id, v.message || ""); return }
@@ -816,6 +835,8 @@ Item {
             if (v.release_code) { root.copyText(v.release_link || v.release_code); setIn("payoutErrors", id, "") }
             var old = payouts[id]
             if (!v.settle_offer && old && old.settle_offer) v.settle_offer = old.settle_offer
+            // One failed look says nothing about the helper: what was known stays, and the kept line tells of the failure.
+            if (old && old.settle_offer && Logic.helperUnread(v.settle_offer)) v.settle_offer = Object.assign({}, v.settle_offer, { helper: old.settle_offer.helper, helper_reason: old.settle_offer.helper_reason })
             if (v.stage === "released" && old && old.stage !== "released") root.moveJustPaid = id
             if (v.stage) setIn("payouts", id, v)
             if (payoutThenAsk[id] === true && v.stage !== "proving") {
@@ -823,7 +844,10 @@ Item {
                 if (v.stage === "proved") payoutAct(id)
             }
         }, function(e) {
-            setIn("payoutBusy", id, false); setIn("payoutThenAsk", id, false)
+            setIn(flag, id, false)
+            if (follow) looked("pay:" + id, false)
+            if (follow && (payoutAsks[id] || 0) !== asks) return
+            setIn("payoutThenAsk", id, false)
             if (method === "exit_follow" && payoutRefused[id] === true) return
             setIn("payoutErrors", id, e); setIn("payoutRefused", id, method !== "exit_follow")
         }, 150000)
@@ -936,7 +960,7 @@ Item {
         if (id === "" || needsPolling) return
         needsPolling = true
         call(Logic.walletRequestMethod(manual), [id], function(v) {
-            needsPolling = false
+            needsPolling = false; if (root.asked === "needs") root.asked = ""
             walletNeedsState = v.state || ""
             if (v.state === "approved" || v.state === "done") {
                 var again = walletRetry
@@ -944,7 +968,7 @@ Item {
                 loadWallet()
                 if (again) again()
             }
-        }, function(e) { needsPolling = false })
+        }, function(e) { needsPolling = false; if (root.asked === "needs") root.asked = "" })
     }
     Timer {
         interval: 2500; repeat: true
@@ -1145,13 +1169,13 @@ Item {
         if (!jobId || jobPolling) return
         jobPolling = true
         call("job", [jobId], function(v) {
-            jobPolling = false
+            jobPolling = false; if (root.asked === "job") root.asked = ""
             var ended = job && job.id === v.id && job.state === "running" && v.state !== "running"
             var moved = job && job.id === v.id && (job.state !== v.state || job.phase !== v.phase || job.waiting_for_block !== v.waiting_for_block)
             job = v
             if (moved) loadJobs()                         // the list and the badges say so at once
             if (ended) { loadDeposits(); loadExits(); loadHoldings() }
-        }, function(e) { jobPolling = false; jobError = e })
+        }, function(e) { jobPolling = false; if (root.asked === "job") root.asked = ""; jobError = e })
     }
     Timer {
         interval: 2500; repeat: true
@@ -2543,9 +2567,10 @@ Item {
 
                         Small {
                             objectName: "bridge.move.checked"
-                            visible: text !== "" && root.moveCheckedStep === root.moveState.step + "|" + root.moveState.title && root.now - root.moveCheckedAt > 1000 && !root.needsPolling && !root.depositsPolling && !root.chainsRefreshing
+                            readonly property bool fresh: root.moveCheckedAt > 0 && root.moveCheckedStep === root.moveState.step + "|" + root.moveState.title
+                            visible: fresh || root.moveState.depositId !== "" && root.moveState.step !== "done" && root.moveState.step !== "send" || String(root.moveState.step).indexOf("back") === 0 && !!root.moveState.exitId || ["checkNeeds", "checkDeposits", "checkExits"].indexOf(moveQuiet.mode) >= 0 // its place is kept
                             Layout.fillWidth: true
-                            text: Logic.checkedText(root.moveCheckedAt, !!(root.moveState.way && root.moveState.way.moved))
+                            text: root.checking && fresh ? "Checking…" : root.lookText !== "" ? root.lookText : !fresh ? " " : Logic.checkedText(root.moveCheckedAt, !!(root.moveState.way && root.moveState.way.moved))
                         }
                         // On its way back: where it goes, and that recovery needs that address
                         Note {
@@ -3133,11 +3158,16 @@ Item {
                             Layout.topMargin: root.sp3
                             readonly property bool hasMain: root.moveState.action !== "" || root.moveState.blockedBy !== ""
                             implicitHeight: moveQuiet.mode !== "" ? moveQuiet.y + moveQuiet.height : hasMain ? moveMain.height : 0
-                            readonly property string means: [root.moveState.step, root.moveState.action, root.moveState.button].join("|")
+                            readonly property string means: [root.moveState.step, root.moveState.action, root.moveState.label].join("|")
                             readonly property string shape: means + "|" + moveQuiet.mode
-                            onShapeChanged: root.pageChanged()
+                            onShapeChanged: if (root.section === "move") root.pageChanged()
+                            // What a press on them is about: the address, the amount that arrives, the fee, which deposit or send-back. A change
+                            // is a change of the page, unless the person just chose another amount.
+                            readonly property string facts: Logic.moveFacts(root.moveState, root.moveBackRecipient, root.moveBackActivePlan, root.claimRelayFee, root.moveAmount !== "" ? Logic.moveInFeeText(root.moveFees[root.moveAmount] || null, root.moveAmount) : "")
+                            property string factsAmount: ""
+                            onFactsChanged: { var chose = factsAmount !== root.moveAmount; factsAmount = root.moveAmount; if (root.section === "move" && !chose) root.pageChanged() }
                             readonly property int place: Math.round(y) + Math.round(moveCard.y)
-                            onPlaceChanged: root.pageShifted()
+                            onPlaceChanged: if (root.section === "move") root.pageShifted()
                             // Nor does the keyboard: what had the focus as one thing doesn't keep it as another.
                             onMeansChanged: if (moveMain.focus) { if (root.section === "move") moveTitle.forceActiveFocus(); else moveMain.focus = false }
                             Btn {
@@ -3149,7 +3179,7 @@ Item {
                                 text: root.moveState.action === "copy" && root.admCopiedKey === "move:request" ? "Copied" : root.moveState.button
                                 enabledState: root.moveCanRunMain
                                 why: root.moveState.blockedBy
-                                onClicked: { if (root.moveCanRunMain && !root.tooSoon(moveButtons.means)) root.moveRunAction() }
+                                onClicked: { if (root.moveCanRunMain && !root.tooSoon("main|" + moveButtons.shape + moveButtons.facts)) root.moveRunAction() }
                             }
                             Btn {
                                 id: moveQuiet
@@ -3183,18 +3213,18 @@ Item {
                                     : mode === "backKeepWaiting" ? "Keep waiting"
                                     : mode === "backEarlyToggle" ? (root.moveBackEarlyOpen ? "Keep waiting" : "Skip the random wait (less private)")
                                     : mode === "early" ? (root.moveClaimEarlyOpen ? "Keep waiting" : "Receive now (less private)")
-                                    : mode === "checkNeeds" ? (root.needsPolling ? "Working…" : "Check now")
-                                    : mode === "checkDeposits" ? (root.depositsPolling ? "Working…" : "Check now")
-                                    : mode === "checkJob" ? (root.jobPolling ? "Working…" : "Check now")
+                                    : mode === "checkNeeds" ? (root.asked === "needs" ? "Working…" : "Check now")
+                                    : mode === "checkDeposits" ? (root.checking ? "Working…" : "Check now")
+                                    : mode === "checkJob" ? (root.asked === "job" ? "Working…" : "Check now")
                                     : mode === "checkExits" ? (root.chainsRefreshing ? "Working…" : "Check now")
                                     : ""
-                                enabledState: mode === "checkNeeds" ? !root.needsPolling
-                                    : mode === "checkDeposits" ? !root.depositsPolling && !root.chainsRefreshing
-                                    : mode === "checkJob" ? !root.jobPolling
+                                enabledState: mode === "checkNeeds" ? root.asked !== "needs"
+                                    : mode === "checkDeposits" ? !root.checking
+                                    : mode === "checkJob" ? root.asked !== "job"
                                     : mode === "checkExits" ? !root.chainsRefreshing
                                     : true
                                 onClicked: {
-                                    if (root.tooSoon("quiet|" + mode)) return
+                                    if (root.tooSoon("quiet|" + moveButtons.shape + moveButtons.facts)) return
                                     if (mode === "reset") { root.depShown = -1; root.depMade = ({}); root.depError = "" }
                                     else if (mode === "sendBack") { root.openMoveBack() }
                                     else if (mode === "backClose") { root.moveBackOpen = false; root.rdmPlan = null; root.rdmError = ""; root.rdmConfirm = false }
@@ -3215,8 +3245,8 @@ Item {
                                             root.setIn("payoutEarly", root.moveBackExitId, false)
                                         }
                                     }
-                                    else if (mode === "checkNeeds") { root.moveChecked(); root.pollNeeds(true) }
-                                    else if (mode === "checkDeposits") { root.moveChecked(); root.refreshThen(root.loadDeposits) }
+                                    else if (mode === "checkNeeds") { root.moveChecked(); root.asked = "needs"; root.pollNeeds(true); if (!root.needsPolling) root.asked = "" }
+                                    else if (mode === "checkDeposits") { root.moveChecked(); root.asked = "deposits"; root.refreshThen(root.loadDeposits) }
                                     else if (mode === "checkExits") { root.moveChecked(); root.refreshThen(root.loadExits) }
                                     else if (mode === "early") {
                                         if (root.moveClaimEarlyOpen) {
@@ -3232,7 +3262,7 @@ Item {
                                             root.planClaim(d, false, true)
                                         }
                                     }
-                                    else if (mode === "checkJob") { root.pollJob() }
+                                    else if (mode === "checkJob") { root.asked = "job"; root.pollJob(); if (!root.jobPolling) root.asked = "" }
                                 }
                             }
                         }
@@ -4529,11 +4559,11 @@ Item {
                                 objectName: "bridge.exits.act." + exitCard.xid
                                 visible: exitCard.step.act !== ""
                                 readonly property string means: exitCard.step.act + "|" + exitCard.step.button
-                                onMeansChanged: { root.pageChanged(); if (focus) { if (root.section === "exits") exitCard.forceActiveFocus(); else focus = false } }
+                                onMeansChanged: { if (root.section === "exits") root.pageChanged(); if (focus) { if (root.section === "exits") exitCard.forceActiveFocus(); else focus = false } }
                                 text: exitCard.busy ? "Working…" : exitCard.step.button; primary: true
                                 enabledState: !exitCard.busy
                                 why: "one moment"
-                                onClicked: if (!root.tooSoon(exitCard.xid + "|" + means)) root.payoutAct(exitCard.xid)
+                                onClicked: if (!root.tooSoon([exitCard.xid, means, modelData.eth_to, modelData.receive_text, modelData.relay_fee_text].join("|"))) root.payoutAct(exitCard.xid)
                             }
                         }
                     }

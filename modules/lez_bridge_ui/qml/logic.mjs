@@ -1047,7 +1047,7 @@ export function payoutStep(p, early) {
     if (p.stage === "releasable") return { word: "Ready", tone: "ink", text: text, act: "code", button: "Copy the release code" }
     if (p.stage === "recorded" || p.stage === "proved") {
         var why = p.settle && p.settle.error ? String(p.settle.error) + " " : p.prove_error ? "The proof stopped: " + String(p.prove_error.message || p.prove_error) + " " : ""
-        if (offer.helper === false && !p.receipt) return { word: "Needs the proof helper", tone: "warn", text: "Ethereum knows about this withdrawal. It does not expire, and nobody else can take it. " + (offer.helper_reason || "This computer has no proof helper."), act: "", button: "" }
+        if (offer.helper === false && !p.receipt) return { word: "Needs the proof helper", tone: "warn", text: "Ethereum knows about this withdrawal. It does not expire, and nobody else can take it. " + helperWhy(offer), act: "", button: "" }
         if (offer.available !== true) return { word: "Recorded on Ethereum", tone: "ink", text: why + "Ethereum knows about this withdrawal, but this bridge has no payout service right now. Your tokens are safe: only you can release them, and nobody can take them. " + finishAloneText(p) + (offer.reason && !/has no payout service/.test(offer.reason) ? " " + offer.reason : ""), act: p.receipt || offer.helper === undefined ? "" : "prove", button: p.receipt || offer.helper === undefined ? "" : "Make the proof" }
         var d = p.release_delay
         if (d && d.waiting && !d.override_recorded && !early)
@@ -1949,6 +1949,50 @@ export function shownExits(exits) {
 
 // After "Check now" with the same step still on screen: when it was checked, so the press had an answer.
 // `news`: the screen already tells of a change (a late or cancelled update), so "nothing new" would contradict it.
+// The helper wasn't found wrong: the chain it is checked against couldn't be read.
+export function helperUnread(offer) { return !!offer && offer.helper === false && /could not be checked against this bridge/.test(String(offer.helper_reason || "")) }
+function helperWhy(offer) {
+    if (helperUnread(offer)) return "Ethereum can't be read right now, so the app couldn't check the proof helper on this computer. Try again in a minute."
+    return offer.helper_reason || "This computer has no proof helper."
+}
+
+// A reply of the app's own looking ("deposits", "exits" or one payout) that couldn't read a chain, though it came.
+export function unreadReply(v) {
+    if (!v || helperUnread(v.settle_offer)) return true
+    if (v.busy === true) return !/has not seen this exit root yet/.test(String(v.note || ""))
+    return (v.deposits || []).some(function(d) { return d && d.stage === "unknown" })
+        || (v.exits || []).some(function(e) { return !!(e && e.arrival && e.arrival.stage === "unread") })
+}
+
+// The app looks at the chains by itself and shows nothing while it does. When that fails, or hasn't worked for three
+// minutes, the line in the kept place says so. `good`, `bad`: by what was read ("deposits", "exits", "pay:" + exit id).
+export function lookText(state, good, bad, now) {
+    var st = state || {}, g = good || {}, b = bad || {}
+    var back = !!st.exitId || String(st.step || "").indexOf("back") === 0
+    if (!back && !st.depositId) return ""
+    var keys = back ? ["exits", "pay:" + st.exitId] : ["deposits"]
+    var failed = false, last = 0
+    for (var i = 0; i < keys.length; i++) {
+        if (b[keys[i]] === true) failed = true
+        var t = Number(g[keys[i]]) || 0
+        if (t > 0 && (last === 0 || t < last)) last = t
+    }
+    var at = last > 0 ? localClock(new Date(last)) : ""
+    if (failed) return "The chains can't be read right now." + (at !== "" ? " Last read at " + at + "." : "")
+    if (last > 0 && Number(now) - last > 180000) return "Last read at " + at + ". Trying again."
+    return ""
+}
+
+// What a press on Move's buttons is about, as one text: another address, amount, fee, deposit or send-back is another press.
+export function moveFacts(state, recipient, plan, relayFee, feeIn) {
+    var st = state || {}, step = String(st.step || ""), p = plan || {}, out = [st.depositId || "", st.exitId || "", st.planId || "", st.gets || ""]
+    if (step.indexOf("back") === 0) out.push(recipient || "")
+    if (step === "backReview") out.push(p.receive_text || "", p.relay_fee_text || "", p.burned_text || "")
+    if (step === "claim") out.push(relayFee ? JSON.stringify(relayFee) : "")
+    if (step === "amount") out.push(feeIn || "")
+    return out.join("|")
+}
+
 export function checkedText(atMs, news) {
     if (!(Number(atMs) > 0)) return ""
     return "Checked at " + localClock(new Date(Number(atMs))) + (news ? ". This is how it stands now." : ". Nothing new yet.")
@@ -2062,6 +2106,7 @@ export function moveStep(input) {
             title: title,
             text: text,
             button: btn,
+            label: button || "", // what the button is, also while it says "Working…"
             action: act,
             blockedBy: blk,
             tone: tone,
@@ -2141,7 +2186,7 @@ export function moveStep(input) {
         // 3. No helper that fits this bridge: nobody can pay out, and no service is offered the secret instead.
         if (recorded && offer.helper === false && !pay.receipt) {
             return after(backStep("back", "This computer can't make your proof yet",
-                "Ethereum has your " + amt + ". It does not expire, and nobody else can take it. " + (offer.helper_reason || "This computer has no proof helper."),
+                "Ethereum has your " + amt + ". It does not expire, and nobody else can take it. " + helperWhy(offer),
                 "Check again", "helper", "muted", waits ? 3 : 4, row.id, row.plan))
         }
         // 4. No payout service right now: the proof can still be made, and the person can finish alone.
