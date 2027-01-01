@@ -58,7 +58,10 @@ shot offline-390
 dump bridge.move.checked :: this.height + " high"
 expect bridge.move.card :: root.moveState.action !== "claim"
 fits
+# A hand on "Check now" at the moment the page comes back: that button is then "Receive now (less private)", and the press is refused.
+on bridge.move.checked :: Qt.createQmlObject('import QtQuick; Item { Connections { target: moveQuiet; function onTextChanged() { if (moveQuiet.text.indexOf("Receive now") === 0) Qt.callLater(moveQuiet.clicked) } } }', moveTitle, "hand")
 fake set {"eth_offline":false}
 expect bridge.move.checked :: this.text === " "
 expect bridge.move.card :: root.moveState.step === "waiting"
+expect bridge.move.card :: tooSoonBox.said === 1 && root.moveClaimEarlyOpen === false
 shot back-390
