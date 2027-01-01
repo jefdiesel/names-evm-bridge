@@ -1951,6 +1951,14 @@ export function shownExits(exits) {
 // `news`: the screen already tells of a change (a late or cancelled update), so "nothing new" would contradict it.
 // The helper wasn't found wrong: the chain it is checked against couldn't be read.
 export function helperUnread(offer) { return !!offer && offer.helper === false && /could not be checked against this bridge/.test(String(offer.helper_reason || "")) }
+// The same for the payout service: it wasn't found wrong either. (The module compares again before it hands over anything.)
+export function serviceUnread(offer) { return !!offer && offer.available === false && /while Ethereum can't be read/.test(String(offer.reason || "")) }
+export function keptOffer(old, offer) {
+    var out = Object.assign({}, offer)
+    if (helperUnread(offer)) { out.helper = old.helper; out.helper_reason = old.helper_reason }
+    if (serviceUnread(offer)) { out.available = old.available; out.reason = old.reason }
+    return out
+}
 function helperWhy(offer) {
     if (helperUnread(offer)) return "Ethereum can't be read right now, so the app couldn't check the proof helper on this computer. Try again in a minute."
     return offer.helper_reason || "This computer has no proof helper."
@@ -1958,7 +1966,7 @@ function helperWhy(offer) {
 
 // A reply of the app's own looking ("deposits", "exits" or one payout) that couldn't read a chain, though it came.
 export function unreadReply(v) {
-    if (!v || helperUnread(v.settle_offer)) return true
+    if (!v || helperUnread(v.settle_offer) || serviceUnread(v.settle_offer)) return true
     if (v.busy === true) return !/has not seen this exit root yet/.test(String(v.note || ""))
     return (v.deposits || []).some(function(d) { return d && d.stage === "unknown" })
         || (v.exits || []).some(function(e) { return !!(e && e.arrival && e.arrival.stage === "unread") })
@@ -2193,8 +2201,8 @@ export function moveStep(input) {
         if (recorded && offer.available !== true) {
             var canProve = !pay.receipt && offer.helper === true
             var none = noPayoutService(s.registry)
-            var closed = backStep(canProve ? "backPay" : "back", none ? "Ethereum has it: you finish it yourself" : "Nobody pays out right now",
-                "Ethereum knows about your withdrawal, but " + (none ? "this bridge has no payout service yet" : "no payout service is open right now") + ". Your " + amt + " is safe. Only you can ask for it. Check again later" + (offer.finish_alone ? ", or finish alone." : "."),
+            var closed = backStep(canProve ? "backPay" : "back", none ? "Ethereum has it: you finish it yourself" : serviceUnread(offer) ? "The payout service can't be checked right now" : "Nobody pays out right now",
+                "Ethereum knows about your withdrawal, but " + (none ? "this bridge has no payout service yet" : serviceUnread(offer) ? "the app can't read Ethereum to check the payout service" : "no payout service is open right now") + ". Your " + amt + " is safe. Only you can ask for it. Check again later" + (offer.finish_alone ? ", or finish alone." : "."),
                 canProve ? "Make the proof" : "", canProve ? "backPay" : "", "muted", waits ? 3 : 4, row.id, row.plan)
             closed.alone = finishAloneText(pay)
             return after(closed)

@@ -835,8 +835,8 @@ Item {
             if (v.release_code) { root.copyText(v.release_link || v.release_code); setIn("payoutErrors", id, "") }
             var old = payouts[id]
             if (!v.settle_offer && old && old.settle_offer) v.settle_offer = old.settle_offer
-            // One failed look says nothing about the helper: what was known stays, and the kept line tells of the failure.
-            if (old && old.settle_offer && Logic.helperUnread(v.settle_offer)) v.settle_offer = Object.assign({}, v.settle_offer, { helper: old.settle_offer.helper, helper_reason: old.settle_offer.helper_reason })
+            // One failed look says nothing about the helper or the service: what was known stays, and the kept line tells of the failure.
+            if (old && old.settle_offer && v.settle_offer) v.settle_offer = Logic.keptOffer(old.settle_offer, v.settle_offer)
             if (v.stage === "released" && old && old.stage !== "released") root.moveJustPaid = id
             if (v.stage) setIn("payouts", id, v)
             if (payoutThenAsk[id] === true && v.stage !== "proving") {

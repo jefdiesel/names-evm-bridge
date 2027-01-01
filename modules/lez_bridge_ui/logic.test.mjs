@@ -2251,6 +2251,27 @@ t("the app's own looking is silent only while it works: a failure, or three minu
     assert.equal(L.unreadReply({ stage: "recorded", busy: true, note: "The Ethereum vault has not seen this exit root yet; checking again in 9 s." }), false)
 })
 
+t("what the app takes for a failed look are the module's own sentences", () => {
+    // If this fails, a sentence was reworded in the module: change it in logic.mjs too (helperUnread, serviceUnread, unreadReply).
+    const rs = readFileSync(new URL("../lez_bridge/rust-lib/src/sendback.rs", import.meta.url), "utf8")
+    const said = (start) => { const m = [...rs.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((x) => x[1]).filter((x) => x.startsWith(start)); assert.ok(m.length > 0, "the module no longer says: " + start); return m }
+    for (const x of said("The proof helper on this computer could not be")) assert.equal(L.helperUnread({ helper: false, helper_reason: x }), true)
+    for (const x of said("The payout service can't be compared")) assert.equal(L.serviceUnread({ available: false, reason: x }), true)
+    for (const x of said("The Ethereum vault has not seen this exit root yet; checking")) assert.equal(L.unreadReply({ busy: true, note: x }), false)
+    for (const x of said("The proof helper on this computer did not start")) assert.equal(L.helperUnread({ helper: false, helper_reason: x }), false)
+    for (const x of said("This bridge has no payout service.")) assert.equal(L.serviceUnread({ available: false, reason: x }), false)
+})
+
+t("one failed look keeps what was known of the helper and the service; a real no replaces it", () => {
+    const good = { available: true, helper: true, finish_alone: "x" }, noRead = { available: false, reason: "The payout service can't be compared with this bridge while Ethereum can't be read. Try again in a minute.", helper: false, helper_reason: "The proof helper on this computer could not be checked against this bridge (x). Try again in a minute.", finish_alone: "y" }
+    const kept = L.keptOffer(good, noRead)
+    assert.deepEqual([kept.available, kept.helper, kept.finish_alone], [true, true, "y"])
+    const no = { available: false, reason: "This bridge has no payout service.", helper: false, helper_reason: "This computer has no proof helper." }
+    assert.deepEqual(L.keptOffer(good, no), no)
+    assert.equal(L.unreadReply({ stage: "recorded", settle_offer: noRead }), true)
+    assert.equal(L.unreadReply({ stage: "recorded", settle_offer: no }), false)
+})
+
 t("another address, amount or fee is another press; a later arrival time is not", () => {
     const st = { step: "backPay", exitId: "r-0", gets: "0.00995 ETH, after the fee", title: "a" }, of = (x, to) => L.moveFacts({ ...st, ...x }, to || "0x1", null, null, "")
     assert.equal(of({}), of({ title: "b", text: "c" }))
