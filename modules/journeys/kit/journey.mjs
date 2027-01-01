@@ -224,6 +224,11 @@ const cmds = {
   reopen: async () => { insp.disconnect(); const mac = BCRUN;
     execFileSync("/bin/bash", [mac, "term"], { stdio: "ignore", env: { ...process.env, RUN } }); execFileSync("/bin/bash", [mac, "restart"], { stdio: "ignore", env: { ...process.env, RUN } });
     await sleep(4000); insp = new Inspector(); app = new App(insp); },
+  // oldbridgedeposit: close the app, put a copy of the stored deposit in this run's throwaway profile as one made on a bridge this app doesn't know, open it again.
+  oldbridgedeposit: async () => { insp.disconnect(); const env = { ...process.env, RUN }; execFileSync("/bin/bash", [BCRUN, "term"], { stdio: "ignore", env });
+    const f = join(process.env.HEADLESS_ROOT, "headless-ui-runs", RUN, "home/.config/logos-lez-bridge/positions.json"); const p = JSON.parse(readFileSync(f, "utf8")); if (!p.deposits.length) throw new Error("no stored deposit");
+    p.deposits.push({ ...p.deposits[0], id: "dep-00000000beef", commitment: "0x" + "be".repeat(32), deployment: "a-bridge-of-long-ago" }); writeFileSync(f, JSON.stringify(p, null, 2));
+    execFileSync("/bin/bash", [BCRUN, "restart"], { stdio: "ignore", env }); await sleep(4000); insp = new Inspector(); app = new App(insp); },
   // waitends: the random wait of a send-back runs out while the app is open (its stored end, in this run's throwaway profile).
   waitends: async () => { const f = join(process.env.HEADLESS_ROOT, "headless-ui-runs", RUN, "home/.config/logos-lez-bridge/positions.json"); const p = JSON.parse(readFileSync(f, "utf8")); const now = Math.floor(Date.now() / 1000); let n = 0;
     const walk = (o) => { if (!o || typeof o !== "object") return; if (o.release_after > now) { o.release_delay_s = 1; o.release_base = o.releasable_at ?? o.release_base; o.release_after = o.release_base + 1; n++; } Object.values(o).forEach(walk); };

@@ -2239,9 +2239,11 @@ t("the app's own looking is silent only while it works: a failure, or three minu
     assert.equal(L.lookText(pay, { exits: good, "pay:r-0": good }, { deposits: true, "pay:r-9": true }, now), "")
     assert.match(L.lookText(pay, { exits: good }, { "pay:r-0": true }, now), /^The chains can't be read right now\. Last read at /)
     assert.equal(L.lookText({ step: "amount" }, {}, { deposits: true }, now), "")
-    assert.equal(L.unreadReply({ deposits: [{ stage: "waiting" }] }), false)
-    assert.equal(L.unreadReply({ deposits: [{ stage: "waiting" }, { stage: "unknown" }] }), true)
-    assert.equal(L.unreadReply({ exits: [{ arrival: { stage: "unread" } }] }), true)
+    // Row by row: another deposit that can't be read is not this page's business, and a first read is no failure
+    assert.deepEqual(L.readRows({ deposits: [{ id: "a", stage: "waiting" }, { id: "b", stage: "unknown" }, { id: "c", stage: "unknown", reading: true }] }), [{ key: "dep:a", ok: true }, { key: "dep:b", ok: false }])
+    assert.deepEqual(L.readRows({ exits: [{ id: "x", arrival: { stage: "unread" } }, { id: "y" }] }), [{ key: "exit:x", ok: false }, { key: "exit:y", ok: true }])
+    assert.equal(L.lookText(dep, { deposits: good, "dep:dep-1": good }, { "dep:dep-2": true }, now), "")
+    assert.match(L.lookText(dep, { deposits: good, "dep:dep-1": good }, { "dep:dep-1": true }, now), /^The chains can't be read right now\. Last read at /)
     assert.equal(L.unreadReply({ stage: "burned", busy: true, note: "Ethereum can't be reached" }), true)
     const why = "The proof helper on this computer could not be checked against this bridge (the Ethereum RPC http://x failed). Try again in a minute."
     assert.equal(L.unreadReply({ stage: "recorded", settle_offer: { helper: false, helper_reason: why } }), true)

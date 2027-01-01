@@ -1964,21 +1964,28 @@ function helperWhy(offer) {
     return offer.helper_reason || "This computer has no proof helper."
 }
 
-// A reply of the app's own looking ("deposits", "exits" or one payout) that couldn't read a chain, though it came.
+// Which rows of "deposits" or "exits" were read and which weren't, each by itself: an old deposit this app can't read says
+// nothing about the one on the page. One that is still being read for the first time is neither.
+export function readRows(v) {
+    var out = []
+    ;((v && v.deposits) || []).forEach(function(d) { if (d && !d.reading) out.push({ key: "dep:" + d.id, ok: d.stage !== "unknown" }) })
+    ;((v && v.exits) || []).forEach(function(e) { if (e) out.push({ key: "exit:" + e.id, ok: !(e.arrival && e.arrival.stage === "unread") }) })
+    return out
+}
+
+// The answer about one payout that couldn't read a chain, though it came.
 export function unreadReply(v) {
     if (!v || helperUnread(v.settle_offer) || serviceUnread(v.settle_offer)) return true
-    if (v.busy === true) return !/has not seen this exit root yet/.test(String(v.note || ""))
-    return (v.deposits || []).some(function(d) { return d && d.stage === "unknown" })
-        || (v.exits || []).some(function(e) { return !!(e && e.arrival && e.arrival.stage === "unread") })
+    return v.busy === true && !/has not seen this exit root yet/.test(String(v.note || ""))
 }
 
 // The app looks at the chains by itself and shows nothing while it does. When that fails, or hasn't worked for three
-// minutes, the line in the kept place says so. `good`, `bad`: by what was read ("deposits", "exits", "pay:" + exit id).
+// minutes, the line in the kept place says so. `good`, `bad`: by what was read, as Main.qml's lookGood has it.
 export function lookText(state, good, bad, now) {
     var st = state || {}, g = good || {}, b = bad || {}
     var back = !!st.exitId || String(st.step || "").indexOf("back") === 0
     if (!back && !st.depositId) return ""
-    var keys = back ? ["exits", "pay:" + st.exitId] : ["deposits"]
+    var keys = back ? ["exits", "exit:" + st.exitId, "pay:" + st.exitId] : ["deposits", "dep:" + st.depositId]
     var failed = false, last = 0
     for (var i = 0; i < keys.length; i++) {
         if (b[keys[i]] === true) failed = true

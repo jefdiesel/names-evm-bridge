@@ -1,7 +1,7 @@
 {
   "name": "lez_bridge_ui",
   "display_name": "LEZ Bridge",
-  "version": "0.2.10",
+  "version": "0.2.11",
   "type": "ui_qml",
   "category": "finance",
   "description": "Move ERC-20 tokens and ETH between Ethereum and LEZ privately: deposit, claim, redeem, recover, and administer the bridge",

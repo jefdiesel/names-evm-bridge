@@ -411,10 +411,11 @@ Item {
     // What the person asked for with "Check now", until it is answered. The app's own looking, every half minute, shows nothing: no
     // button changes its name for it and no line comes or goes, or the page would move under a hand that is about to press.
     property string asked: ""
-    // When its own looking last read the chains, and whether the last try failed: by "deposits", "exits", and "pay:" + the exit's id.
+    // When its own looking last read the chains, and whether the last try failed: by "deposits", "exits" (the whole list), and by one row of them: "dep:", "exit:", "pay:" + its id.
     property var lookGood: ({})
     property var lookBad: ({})
     function looked(key, ok) { if (ok) setIn("lookGood", key, Date.now()); if (!!lookBad[key] === !!ok) setIn("lookBad", key, !ok) }
+    function lookedRows(v) { Logic.readRows(v).forEach(function(r) { looked(r.key, r.ok) }) }
     readonly property string lookText: Logic.lookText(moveState, lookGood, lookBad, now)
     // Sent back's list as its buttons mean it (the rows are made anew on each look, so the list itself is watched)
     readonly property string exitsFacts: exitsList.map(function(e) { return [e.id, e.eth_to, e.receive_text, e.relay_fee_text].join("|") }).join("\n")
@@ -735,7 +736,7 @@ Item {
         if (depositsPolling) { depositsAgain = true; return } // asked while an older read runs: read once more after it
         depositsPolling = true
         var done = function() { root.depositsPolling = false; if (!root.depositsAgain && root.asked === "deposits") root.asked = ""; if (root.depositsAgain) { root.depositsAgain = false; root.loadDeposits() } }
-        call("deposits", [], function(v) { deposits = v; depositsError = ""; looked("deposits", !Logic.unreadReply(v)); done() },
+        call("deposits", [], function(v) { deposits = v; depositsError = ""; looked("deposits", true); lookedRows(v); done() },
              function(e) { depositsError = e; looked("deposits", false); done() })
     }
     property bool depositsAgain: false
@@ -799,7 +800,7 @@ Item {
             if (section === "move") ensureMoveAccount()
         })
     }
-    function loadExits() { call("exits", [], function(v) { exitsList = v.exits || []; exitsGate = v.gate || null; looked("exits", !Logic.unreadReply(v)); followExits() }, function(e) { looked("exits", false) }) }
+    function loadExits() { call("exits", [], function(v) { exitsList = v.exits || []; exitsGate = v.gate || null; looked("exits", true); lookedRows(v); followExits() }, function(e) { looked("exits", false) }) }
     readonly property var liveExits: Logic.shownExits(exitsList)
     // Payouts of burned private withdrawals, by exits() id: followed by themselves, no button to find first.
     property var payouts: ({})

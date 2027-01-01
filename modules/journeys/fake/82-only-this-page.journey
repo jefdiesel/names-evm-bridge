@@ -1,0 +1,64 @@
+# FAKE CHAINS: "The chains can't be read right now" is said about what is on the page, and only when a look failed: not for another deposit
+# this app can't read, nor while the chains are read for the first time. At 390 wide the line takes two rows, and nothing is cut.
+# Known: while Ethereum can't be read, a deposit's page goes back to "Checking your 0.01 ETH" with "Check now", and forth again after.
+timeout 90000
+step connect, send 0.01 ETH and claim it at once, all on Move
+eval backend.loadUiModule('lez_bridge_ui')
+expect bridge.move.card :: root.section === "move" && root.moveState.step !== "loading"
+click bridge.move.main
+checkfake state.requests.some(r => r.kind === "access")
+fake act/others {"count":4}
+fake act/approve
+expect bridge.move.card :: root.accountsList.length > 0 && root.moveState.step === "amount"
+scrollto bridge.move.main
+fake set {"auto_approve":true}
+click bridge.move.main
+expect bridge.move.card :: root.moveState.step === "send" && root.depRequest !== null
+# Below the fold when the "no way back" warning stands above it.
+scrollto bridge.move.main
+sendrequest bridge.move.card :: root.depRequest.steps
+fake act/eth_blocks {"count":400}
+fake act/light_client {"age_s":900}
+timeout 90000
+expect bridge.move.card :: root.moveState.step === "waiting"
+step a second deposit, made on a bridge this app doesn't know: the one on the page is fine, and nothing is said
+oldbridgedeposit
+eval backend.loadUiModule('lez_bridge_ui')
+expect bridge.move.card :: root.moveState.step === "waiting" && root.deposits.deposits.some(function(d) { return d.stage === "unknown" && !d.reading })
+on bridge.move.card :: Qt.createQmlObject('import QtQuick; Item { objectName: "lines"; width: 1; height: 1; property string seen: ""; property int looks: 0; property int reading: 0; property string steps: ""; Timer { interval: 50; running: true; repeat: true; onTriggered: { parent.looks += 1; if (root.deposits && root.deposits.deposits.some(function(d) { return !!d.reading })) { parent.reading += 1; var st = root.moveState.step + "/" + (root.moveState.depositId !== ""); if (parent.steps.indexOf(st) < 0) parent.steps += st + " " } if (root.lookText !== "" && parent.seen.indexOf(root.lookText) < 0) parent.seen += root.lookText + "; " } } }', moveTitle, "lines")
+wait 40000
+dump lines :: this.looks + " looks. " + this.seen + JSON.stringify(root.lookBad)
+expect lines :: this.looks > 500 && this.seen === ""
+shot second-deposit
+step a long first read after a restart: still reading is not a failure
+# 100,000 new blocks with a new deposit at their end, and slow answers: the vault's list takes more than one look to read.
+fake act/eth_blocks {"count":100000}
+fake act/others {"count":1}
+fake act/eth_blocks {"count":400}
+fake act/light_client {"age_s":900}
+fake set {"eth_delay_ms":3000}
+reopen
+eval backend.loadUiModule('lez_bridge_ui')
+expect bridge.move.card :: root.section === "move"
+on bridge.move.card :: Qt.createQmlObject('import QtQuick; Item { objectName: "lines"; width: 1; height: 1; property string seen: ""; property int looks: 0; property int reading: 0; property string steps: ""; Timer { interval: 50; running: true; repeat: true; onTriggered: { parent.looks += 1; if (root.deposits && root.deposits.deposits.some(function(d) { return !!d.reading })) { parent.reading += 1; var st = root.moveState.step + "/" + (root.moveState.depositId !== ""); if (parent.steps.indexOf(st) < 0) parent.steps += st + " " } if (root.lookText !== "" && parent.seen.indexOf(root.lookText) < 0) parent.seen += root.lookText + "; " } } }', moveTitle, "lines")
+timeout 180000
+expect lines :: this.reading > 20
+expect bridge.move.card :: !root.deposits.reading && root.moveState.depositId !== ""
+timeout 90000
+dump lines :: this.looks + " looks, " + this.reading + " while reading at " + this.steps + ": " + this.seen + JSON.stringify(root.lookBad)
+expect lines :: this.seen === ""
+fake set {"eth_delay_ms":0}
+step a real failure, at 390 wide: said in full, and it goes when the chains are back
+resize 390 844
+wait 3000
+expect bridge.move.checked :: this.text === " "
+fake set {"eth_offline":true}
+expect bridge.move.checked :: this.text.indexOf("The chains can't be read right now.") === 0
+shot offline-390
+dump bridge.move.checked :: this.height + " high"
+expect bridge.move.card :: root.moveState.action !== "claim"
+fits
+fake set {"eth_offline":false}
+expect bridge.move.checked :: this.text === " "
+expect bridge.move.card :: root.moveState.step === "waiting"
+shot back-390
